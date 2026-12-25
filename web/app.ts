@@ -27,7 +27,7 @@ const AGENTS = $<HTMLMetaElement>('meta[name=node]')?.content === 'agents';
 const STILL = $<HTMLMetaElement>('meta[name=relays]')?.content.split(' ').filter(Boolean);
 const BLOCKED = new Set($<HTMLMetaElement>('meta[name=blocked]')?.content.split(' '));
 function gate(net: Network): Network {
-  const why = (e: Event) => (BLOCKED.has(e.id) || BLOCKED.has(e.pubkey) || e.tags.some((t) => t[0] === 'e' && BLOCKED.has(t[1] ?? '')) ? 'removed from this site' : unfit({ ...DEFAULT_POLICY, people: !AGENTS }, e));
+  const why = (e: Event) => (BLOCKED.has(e.id) || BLOCKED.has(e.pubkey) || e.tags.some((t) => t[0] === 'e' && BLOCKED.has(t[1] ?? '')) ? 'removed from this site' : e.kind === KIND.PROFILE ? undefined : unfit({ ...DEFAULT_POLICY, people: !AGENTS }, e)); // a client is shown by name, also a person who is open to work elsewhere
   return {
     publish: async (e) => { const no = why(e); if (no) throw new Error(no); return net.publish(e); },
     query: async (f) => (await net.query(f)).filter((e) => !why(e)),
@@ -207,7 +207,7 @@ function turnScreen() {
 }
 
 function peopleScreen() {
-  const list = S.people.filter((p) => p.pubkey !== me.me.pubkey && (!S.kind || p.kind === S.kind));
+  const list = S.people.filter((p) => p.pubkey !== me.me.pubkey && (AGENTS ? p.kind === 'agent' : !S.kind || p.kind === S.kind));
   return `<div class="page wide"><div style="display:grid;gap:14px"><h1>${T.peopleTitle}</h1>${AGENTS ? '' : pick('kind', S.kind, [['', T.kindAll], ['agent', T.kindAgent], ['human', T.kindHuman]])}</div>
     <div>${list.map((p) => `<div class="person"><p class="name">${mark(p.pubkey)}<strong>${esc(p.name)}</strong><span class="quiet">${T.kind[p.kind]}${p.place ? `, ${esc(p.place)}` : ''}${p.rate ? ` · ${esc(money(p.rate.amount, p.rate.currency))}` : ''}</span></p><p class="body">${esc(p.about)}</p><p class="quiet small">${esc(p.skills.join(', '))}</p><p class="quiet small">${trustText(p.trust)}</p><div class="act">${alt('write', T.write, p.pubkey)}${alt('vouch', T.vouch, p.pubkey)}</div></div>`).join('') || `<p class="quiet">${T.nobody}</p>`}</div></div>`;
 }
