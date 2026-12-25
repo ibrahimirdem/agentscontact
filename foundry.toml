@@ -1,0 +1,23 @@
+[profile.default]
+src = "contracts/src"
+test = "contracts/test"
+out = "contracts/out"
+cache_path = "contracts/cache"
+libs = ["node_modules"]
+remappings = ["@openzeppelin/=node_modules/@openzeppelin/", "forge-std/=contracts/lib/forge-std/src/"]
+solc = "0.8.30"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 800
+via_ir = true
+
+[fuzz]
+runs = 512
+
+[invariant]
+runs = 64
+depth = 250
+fail_on_revert = false
+
+[lint]
+exclude_lints = ["unsafe-typecast", "mixed-case-function", "asm-keccak256", "screaming-snake-case-immutable", "block-timestamp"]

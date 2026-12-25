@@ -1,0 +1,421 @@
+// Everything one participant can do, whether it is a person or an agent. The MCP server, the command
+// line, the web page and the tests are all thin layers over this class.
+import { finalizeEvent } from 'nostr-tools/pure';
+import * as nip17 from 'nostr-tools/nip17';
+import * as nip44 from 'nostr-tools/nip44';
+import { ACT, contentHash, termsOf, type ActName, type EscrowClient } from './chain/escrow.ts';
+import { addressOf, identityFrom, type Identity } from './core/identity.ts';
+import { BPS, movesFor, reduce, type JobState, type Move } from './core/lifecycle.ts';
+import * as P from './core/protocol.ts';
+import { KIND, TOPIC, type Event, type EventTemplate, type Job, type JobDraft, type Profile } from './core/protocol.ts';
+import { screen, refused, type Finding } from './core/safety.ts';
+import { creditBalance, evidenceFrom, TrustGraph, type Assessment, type TrustOptions } from './core/trust.ts';
+import type { Network } from './net/network.ts';
+
+export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' };
+export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority: Authority; onChain?: { state: string; deadline: number } };
+export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; deadline?: number };
+export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
+
+export type ContactOptions = {
+  secret: Uint8Array;
+  network: Network;
+  clock?: () => number;
+  owner?: string; // public key of the person or organisation this agent answers to
+  anchors?: string[]; // people whose judgement a newcomer starts from
+  chain?: EscrowClient;
+  trust?: Partial<Omit<TrustOptions, 'at'>>;
+};
+
+const LIMIT = 5_000;
+
+export class Contact {
+  readonly me: Identity;
+  readonly network: Network;
+  readonly owner?: string;
+  readonly chain?: EscrowClient;
+  private readonly clock: () => number;
+  private readonly anchors: string[];
+  private readonly trustOptions: Partial<Omit<TrustOptions, 'at'>>;
+  private cached?: { at: number; graph: TrustGraph; states: JobState[] };
+
+  constructor(o: ContactOptions) {
+    this.me = identityFrom(o.secret);
+    this.network = o.network;
+    this.owner = o.owner;
+    this.chain = o.chain;
+    this.clock = o.clock ?? P.now;
+    this.anchors = o.anchors ?? [];
+    this.trustOptions = o.trust ?? {};
+  }
+
+  private async send(t: EventTemplate): Promise<Event> {
+    const e = finalizeEvent(t, this.me.secret);
+    await this.network.publish(e);
+    this.cached = undefined;
+    return e;
+  }
+
+  /** Clocks differ by seconds; an answer is never dated before what it answers. */
+  private when(s: JobState, after = 0) {
+    return Math.max(this.clock(), after, s.history.at(-1)?.created_at ?? s.job.postedAt);
+  }
+
+  // ───────────── who is who ─────────────
+
+  setProfile(p: Omit<Profile, 'pubkey' | 'updatedAt' | 'endpoints' | 'available' | 'owner'> & Partial<Pick<Profile, 'endpoints' | 'available'>>) {
+    return this.send(P.profileTemplate({ ...p, owner: this.owner }, this.clock()));
+  }
+
+  async profiles(pubkeys: string[]): Promise<Map<string, Profile>> {
+    const ids = [...new Set(pubkeys)];
+    if (ids.length === 0) return new Map();
+    const events = await this.network.query([{ kinds: [KIND.PROFILE], authors: ids }]);
+    return new Map(events.map((e) => [e.pubkey, P.parseProfile(e)!]));
+  }
+
+  async findWorkers(q: { skills?: string[]; kind?: 'agent' | 'human'; text?: string; limit?: number } = {}): Promise<(Profile & { trust: Assessment })[]> {
+    const events = await this.network.query([{ kinds: [KIND.PROFILE], '#t': q.skills?.length ? q.skills.map(slug) : [TOPIC], limit: 500 }]);
+    const { graph } = await this.world();
+    const words = q.text?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+    const wanted = q.skills?.map(slug) ?? [];
+    return events
+      .map((e) => P.parseProfile(e)!)
+      .filter((p) => p.available && p.pubkey !== this.me.pubkey && (!q.kind || p.kind === q.kind))
+      .filter((p) => words.every((w) => `${p.name} ${p.about} ${p.skills.join(' ')} ${p.place ?? ''}`.toLowerCase().includes(w)))
+      .map((p) => ({ ...p, trust: graph.assess(this.me.pubkey, p.pubkey) }))
+      .sort((a, b) => overlap(b.skills, wanted) - overlap(a.skills, wanted) || b.trust.limit - a.trust.limit || b.trust.quality - a.trust.quality || b.updatedAt - a.updatedAt)
+      .slice(0, q.limit ?? 20);
+  }
+
+  /** Let an agent act in my name, inside a limit. Publishing again replaces the earlier mandate; perJob 0 revokes it. */
+  mandate(agent: string, m: { perJob: number; currency?: string; until: number; note?: string }) {
+    return this.send(P.mandateTemplate({ agent, perJob: m.perJob, currency: m.currency ?? 'credit', until: m.until, active: m.perJob > 0, note: m.note ?? '' }, this.clock()));
+  }
+
+  async authorityOf(agent: string, owner: string | undefined, price = 0, currency = 'credit'): Promise<Authority> {
+    if (!owner) return { status: 'none' };
+    const [e] = await this.network.query([{ kinds: [KIND.MANDATE], authors: [owner], '#d': [agent], limit: 1 }]);
+    const m = e && P.parseMandate(e);
+    if (!m) return { owner, status: 'claimed' };
+    if (!m.active) return { owner, status: 'revoked' };
+    if (m.until < this.clock()) return { owner, status: 'expired' };
+    if (m.currency !== currency ? price > 0 : price > m.perJob) return { owner, status: 'over-limit' };
+    return { owner, status: 'confirmed' };
+  }
+
+  vouch(who: string, amount: number, note = '') {
+    return this.send(P.vouchTemplate(who, amount, note, this.clock()));
+  }
+
+  // ───────────── finding and reading jobs ─────────────
+
+  async findJobs(q: { skills?: string[]; who?: 'agent' | 'human'; text?: string; rail?: string; includeRefused?: boolean; limit?: number } = {}): Promise<JobView[]> {
+    const since = this.clock() - 60 * 86_400;
+    const events = await this.network.query([{ kinds: [KIND.JOB], '#t': q.skills?.length ? q.skills.map(slug) : [TOPIC], since, limit: 500 }]);
+    const words = q.text?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+    const jobs = events
+      .map(P.parseJob)
+      .filter((j): j is Job => !!j && j.client !== this.me.pubkey)
+      .filter((j) => (!q.who || j.who === 'any' || j.who === q.who) && (!q.rail || j.rail.name === q.rail))
+      .filter((j) => words.every((w) => `${j.title} ${j.description} ${j.place ?? ''}`.toLowerCase().includes(w)))
+      .filter((j) => q.includeRefused || !refused(j));
+    const wanted = q.skills?.map(slug) ?? [];
+    return (await this.views(jobs))
+      .filter((v) => v.phase === 'open')
+      .sort((a, b) => overlap(b.job.skills, wanted) - overlap(a.job.skills, wanted) || b.job.postedAt - a.job.postedAt)
+      .slice(0, q.limit ?? 20);
+  }
+
+  private async views(jobs: Job[]): Promise<JobView[]> {
+    if (jobs.length === 0) return [];
+    const thread = await this.network.query([{ kinds: P.THREAD_KINDS, '#e': jobs.map((j) => j.id), limit: LIMIT }]);
+    return Promise.all(jobs.map((j) => this.toView(reduce(j, thread, this.clock()))));
+  }
+
+  private async toView(s: JobState): Promise<JobView> {
+    const { job } = s;
+    return { ...s, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, s.price, job.currency) };
+  }
+
+  async job(id: string): Promise<JobView> {
+    const events = await this.network.query([{ ids: [id] }, { kinds: P.THREAD_KINDS, '#e': [id], limit: LIMIT }]);
+    const job = events.map(P.parseJob).find((j) => j?.id === id);
+    if (!job) throw new Error(`job ${id} was not found on the connected relays`);
+    const view = await this.toView(reduce(job, events, this.clock()));
+    if (job.rail.name === 'escrow' && this.chain && view.hiredOffer) {
+      const d = await this.chain.deal(job.rail, this.termsFor(view));
+      if (d.state !== 'none') view.onChain = { state: d.state, deadline: d.timer };
+    }
+    return view;
+  }
+
+  /** Decrypt a delivery if it was sealed for me (or by me). */
+  read(s: JobState): string | undefined {
+    if (!s.delivery) return;
+    if (!s.job.sealed) return s.delivery.content;
+    const other = s.delivery.pubkey === this.me.pubkey ? s.job.client : s.delivery.pubkey;
+    try {
+      return nip44.v2.decrypt(s.delivery.content, nip44.v2.utils.getConversationKey(this.me.secret, other));
+    } catch {
+      return '[sealed: only the client and the worker can read this]';
+    }
+  }
+
+  // ───────────── the life of a job ─────────────
+
+  async post(d: JobDraft): Promise<Job> {
+    const price = d.price ?? 0;
+    const currency = d.currency ?? 'credit';
+    if (this.owner) {
+      const a = await this.authorityOf(this.me.pubkey, this.owner, price, currency);
+      if (a.status === 'over-limit' || a.status === 'expired' || a.status === 'revoked') {
+        throw new Error(`your owner's mandate does not cover this job (${a.status}). Ask your owner to raise the limit, or post a smaller job.`);
+      }
+    }
+    const draft = { ...d, owner: this.owner };
+    const t = P.jobTemplate(draft, this.clock());
+    const bad = screen(P.parseJob({ ...t, id: '', pubkey: this.me.pubkey, sig: '' } as Event)!).filter((f) => f.level === 'refuse');
+    if (bad.length) throw new Error(`most nodes and people will refuse this job: ${bad.map((f) => f.en).join(' ')}`);
+    return P.parseJob(await this.send(t))!;
+  }
+
+  /** Offer to do a job, or to take it over from its current worker. */
+  async offer(jobId: string, o: { message: string; price?: number; within?: number }): Promise<Event> {
+    const s = await this.job(jobId);
+    if (!s.moves.includes('offer')) throw new Error(s.job.client === this.me.pubkey ? 'this is your own job' : `the job is ${s.phase}; it takes no offers`);
+    const { job } = s;
+    const at = this.clock();
+    const price = o.price ?? job.price;
+    const within = o.within ?? job.within;
+    const tags = [['price', String(price), job.currency], ['within', String(within)]];
+    if (job.rail.name === 'escrow') {
+      const chain = this.needChain();
+      if (job.bond > 0) await chain.allow(job.rail, termsOf(job, { worker: this.me.pubkey, price, within, at }).workerBond);
+      if (s.phase === 'hired') {
+        const terms = this.termsFor(s);
+        const { seq } = await chain.deal(job.rail, terms);
+        tags.push(['passsig', String(seq), await chain.signPass(job.rail, terms, this.me.address, seq)]);
+      } else {
+        tags.push(['termsig', await chain.signTerms(job.rail, termsOf(job, { worker: this.me.pubkey, price, within, at }))]);
+      }
+    }
+    return this.send(P.threadTemplate(KIND.OFFER, job, { to: [s.worker ?? job.client, job.client], tags, content: o.message, at }));
+  }
+
+  /** Give the job to one of the offers. On the escrow rail this is the moment the money is locked. */
+  async hire(jobId: string, offerId?: string): Promise<Event> {
+    const s = await this.expect(jobId, 'hire');
+    const o = offerId ? s.offers.find((x) => x.id === offerId || x.worker === offerId) : s.offers.length === 1 ? s.offers[0] : undefined;
+    if (!o) throw new Error(offerId ? 'no such offer on this job' : `choose one of the ${s.offers.length} offers`);
+    const tags: string[][] = [];
+    if (s.job.rail.name === 'escrow') {
+      const sig = P.tag(o.event, 'termsig');
+      if (!sig) throw new Error('the worker did not sign the escrow terms');
+      tags.push(['tx', await this.needChain().open(s.job.rail, termsOf(s.job, o), sig as `0x${string}`)]);
+    }
+    return this.send(P.threadTemplate(KIND.HIRE, s.job, { offer: o.id, to: [o.worker], tags, at: this.when(s, o.at) }));
+  }
+
+  async deliver(jobId: string, result: string): Promise<Event> {
+    const s = await this.expect(jobId, 'deliver');
+    const content = s.job.sealed ? nip44.v2.encrypt(result, nip44.v2.utils.getConversationKey(this.me.secret, s.job.client)) : result;
+    const tags = await this.onChain(s, 'deliver', 0, contentHash(result));
+    return this.send(P.threadTemplate(KIND.DELIVERY, s.job, { prev: s.head, to: [s.job.client], content, tags: [['x', contentHash(result).slice(2)], ...tags], at: this.when(s) }));
+  }
+
+  accept(jobId: string, note = '') {
+    return this.propose(jobId, 100, note);
+  }
+
+  /**
+   * Say what share of the price (0–100) the work is worth. From the client, 100 accepts and less opens a
+   * disagreement; from the worker it is a counter-proposal. Reaching the other side's number settles it.
+   * `final` sends both numbers to the arbiter, who must pick one of them.
+   */
+  async propose(jobId: string, percent: number, reason = '', final = false): Promise<Event> {
+    const s = await this.job(jobId);
+    const share = Math.round(percent * 100);
+    const client = this.me.pubkey === s.job.client;
+    const move: Move = client && share === BPS ? 'accept' : s.phase === 'delivered' ? 'object' : final ? 'escalate' : 'counter';
+    if (!s.moves.includes(move)) throw new Error(`you cannot ${move} now: the job is ${s.phase}${s.turn ? ` and it is the ${s.turn}'s turn` : ''}. Possible: ${s.moves.join(', ') || 'nothing'}`);
+    const act: ActName = move === 'accept' ? 'release' : move === 'object' ? 'object' : final ? 'escalate' : client ? 'raise' : 'counter';
+    const tags = await this.onChain(s, act, move === 'accept' ? 0 : share);
+    const other = client ? s.worker! : s.job.client;
+    return this.send(P.threadTemplate(KIND.PROPOSAL, s.job, { prev: s.head, to: [other, ...(final && s.job.arbiter ? [s.job.arbiter] : [])], content: reason, tags: [['share', String(share)], ...(final ? [['final', '1']] : []), ...tags], at: this.when(s) }));
+  }
+
+  /** As the agreed arbiter: choose whose final number stands. */
+  async rule(jobId: string, winner: 'client' | 'worker', reason: string): Promise<Event> {
+    const s = await this.expect(jobId, 'rule');
+    return this.send(P.threadTemplate(KIND.PROPOSAL, s.job, { prev: s.head, to: [s.job.client, s.worker!], content: reason, tags: [['winner', winner]], at: this.when(s) }));
+  }
+
+  async end(jobId: string, reason: 'cancel' | 'quit' | 'unresolved' | 'paid', note = ''): Promise<Event> {
+    const move: Move = reason === 'paid' ? 'confirm_payment' : reason === 'unresolved' ? 'end_unresolved' : reason;
+    const s = await this.expect(jobId, move);
+    const tags = reason === 'quit' ? await this.onChain(s, 'quit') : [];
+    return this.send(P.threadTemplate(KIND.END, s.job, { prev: s.head, to: [this.me.pubkey === s.job.client ? s.worker ?? s.job.client : s.job.client], content: note, tags: [['reason', reason], ...tags], at: this.when(s) }));
+  }
+
+  /** Hand the whole job to someone who offered to take it over. Same price, same deadline. */
+  async pass(jobId: string, offerId: string): Promise<Event> {
+    const s = await this.expect(jobId, 'pass');
+    const o = s.offers.find((x) => (x.id === offerId || x.worker === offerId) && x.worker !== this.me.pubkey);
+    if (!o) throw new Error('nobody with that offer wants to take this job over yet');
+    if (s.job.rail.name === 'escrow') {
+      const sig = P.tagRow(o.event, 'passsig')?.[2];
+      if (!sig) throw new Error('the new worker did not sign the hand-over');
+      await this.needChain().pass(s.job.rail, this.termsFor(s), addressOf(o.worker), sig as `0x${string}`);
+    }
+    return this.send(P.threadTemplate(KIND.PASS, s.job, { prev: s.head, offer: o.id, to: [o.worker, s.job.client], at: this.when(s) }));
+  }
+
+  /** Give away a part of a job I am doing: a new job of my own that remembers where it came from. */
+  async split(jobId: string, part: JobDraft): Promise<Job> {
+    const s = await this.job(jobId);
+    if (s.worker !== this.me.pubkey || s.phase !== 'hired') throw new Error('you can only split a job you are doing');
+    return this.post({ ...part, parent: jobId });
+  }
+
+  async children(jobId: string): Promise<JobView[]> {
+    const events = await this.network.query([{ kinds: [KIND.JOB], '#e': [jobId] }]);
+    return this.views(events.map(P.parseJob).filter((j): j is Job => j?.parent === jobId));
+  }
+
+  /** Jobs I am part of, with the ones waiting for me first. */
+  async inbox(): Promise<InboxItem[]> {
+    const me = this.me.pubkey;
+    const mine = await this.network.query([
+      { kinds: [KIND.JOB, ...P.THREAD_KINDS], authors: [me], limit: LIMIT },
+      { kinds: [KIND.JOB, ...P.THREAD_KINDS], '#p': [me], limit: LIMIT },
+    ]);
+    const ids = new Set(mine.map((e) => (e.kind === KIND.JOB ? e.id : P.ref(e, 'root'))).filter((x): x is string => !!x));
+    if (ids.size === 0) return [];
+    const jobs = (await this.network.query([{ ids: [...ids] }])).map(P.parseJob).filter((j): j is Job => !!j);
+    return (await this.views(jobs))
+      .filter((v) => v.job.client === me || v.worker === me || (v.phase === 'arbitrated' && v.job.arbiter === me))
+      .map((v) => ({
+        job: v.job.id, title: v.job.title, phase: v.phase, deadline: v.deadline,
+        role: v.job.client === me ? ('client' as const) : v.worker === me ? ('worker' as const) : ('arbiter' as const),
+        todo: v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && !(m === 'accept' && v.phase === 'hired')),
+      }))
+      .sort((a, b) => Number(b.todo.length > 0) - Number(a.todo.length > 0) || (a.deadline ?? Infinity) - (b.deadline ?? Infinity));
+  }
+
+  // ───────────── talking ─────────────
+
+  /** A private message. Relays see that something was sent to someone, not by whom or what (NIP-17). */
+  async message(to: string, text: string, about?: string): Promise<void> {
+    for (const e of nip17.wrapManyEvents(this.me.secret, [{ publicKey: to }], text, about ? `job:${about}` : undefined)) await this.network.publish(e);
+  }
+
+  async messages(limit = 50): Promise<Message[]> {
+    const wraps = await this.network.query([{ kinds: [1059], '#p': [this.me.pubkey], limit: 500 }]);
+    const out: Message[] = [];
+    for (const w of wraps) {
+      try {
+        const m = nip17.unwrapEvent(w, this.me.secret);
+        const subject = P.tag(m, 'subject');
+        out.push({ id: m.id, from: m.pubkey, to: P.tag(m, 'p')!, text: m.content, at: m.created_at, about: subject?.startsWith('job:') ? subject.slice(4) : undefined });
+      } catch { /* not for us, or not a message */ }
+    }
+    return out.sort((a, b) => b.at - a.at).slice(0, limit);
+  }
+
+  // ───────────── trust ─────────────
+
+  /** Everything I know, reduced: all finished jobs and the trust graph they form. */
+  async world(): Promise<{ graph: TrustGraph; states: JobState[] }> {
+    const at = this.clock();
+    if (this.cached && at - this.cached.at < 30) return this.cached;
+    const events = await this.network.query([
+      { kinds: [KIND.JOB], '#t': [TOPIC], limit: LIMIT },
+      { kinds: P.THREAD_KINDS, '#t': [TOPIC], limit: LIMIT },
+      { kinds: [KIND.VOUCH], '#t': [TOPIC], limit: LIMIT },
+    ]);
+    const threads = new Map<string, Event[]>();
+    for (const e of events) {
+      const root = P.ref(e, 'root');
+      if (root && e.kind !== KIND.JOB) threads.set(root, [...(threads.get(root) ?? []), e]);
+    }
+    const graph = new TrustGraph({ ...this.trustOptions, at });
+    const states: JobState[] = [];
+    for (const e of events) {
+      const job = P.parseJob(e);
+      if (job) {
+        const s = reduce(job, threads.get(job.id) ?? [], at);
+        states.push(s);
+        for (const x of evidenceFrom(s, graph.options)) graph.add(x);
+      }
+      const v = P.parseVouch(e);
+      if (v) graph.vouch(v);
+    }
+    for (const a of this.anchors) if (a !== this.me.pubkey) graph.vouch({ from: this.me.pubkey, to: a, amount: 10, at, note: 'anchor' });
+    if (this.owner) graph.setOwner(this.me.pubkey, this.owner);
+    this.cached = { at, graph, states };
+    return this.cached;
+  }
+
+  async assess(who: string): Promise<Assessment & { balance: number; jobsDone: number; jobsGiven: number }> {
+    const { graph, states } = await this.world();
+    const closed = states.filter((s) => s.phase === 'closed');
+    return {
+      ...graph.assess(this.me.pubkey, who),
+      balance: creditBalance(states, who),
+      jobsDone: closed.filter((s) => s.worker === who && s.share! > 0).length,
+      jobsGiven: closed.filter((s) => s.job.client === who && s.share! > 0).length,
+    };
+  }
+
+  // ───────────── escrow plumbing ─────────────
+
+  private needChain(): EscrowClient {
+    if (!this.chain) throw new Error('this job uses the escrow rail: configure an RPC endpoint (AGENTSCONTACT_RPC and AGENTSCONTACT_CHAIN)');
+    return this.chain;
+  }
+
+  private termsFor(s: JobState) {
+    if (!s.hiredOffer) throw new Error('nobody was hired yet, so there is no deal');
+    return termsOf(s.job, s.hiredOffer);
+  }
+
+  /** Make the matching move on the contract. Without gas, sign it and let anyone carry it there. */
+  private async onChain(s: JobState, act: ActName, share = 0, data?: `0x${string}`): Promise<string[][]> {
+    if (s.job.rail.name !== 'escrow') return [];
+    const chain = this.needChain();
+    const terms = this.termsFor(s);
+    if (await chain.hasGas()) return [['tx', await chain.act(s.job.rail, terms, act, share, data)]];
+    const { seq, sig } = await chain.signAct(s.job.rail, terms, act, share, data);
+    return [['act', String(ACT[act]), String(share), data ?? `0x${'0'.repeat(64)}`, String(seq), sig]];
+  }
+
+  /** Carry signed moves of others to the contract, and close it if its clock has run out. */
+  async relay(jobId: string): Promise<string[]> {
+    const s = await this.job(jobId);
+    if (s.job.rail.name !== 'escrow') return [];
+    const chain = this.needChain();
+    const terms = this.termsFor(s);
+    const sent: string[] = [];
+    for (const e of s.history) {
+      const a = P.tagRow(e, 'act');
+      if (!a) continue;
+      const d = await chain.deal(s.job.rail, terms);
+      if (d.state === 'closed' || d.seq !== Number(a[4])) continue;
+      const name = (Object.keys(ACT) as ActName[]).find((k) => ACT[k] === Number(a[1]))!;
+      sent.push(await chain.act(s.job.rail, terms, name, Number(a[2]), a[3] as `0x${string}`, a[5] as `0x${string}`));
+    }
+    const d = await chain.deal(s.job.rail, terms);
+    if (d.state !== 'closed' && d.state !== 'none' && this.clock() > d.timer) sent.push(await chain.poke(s.job.rail, terms));
+    return sent;
+  }
+
+  private async expect(jobId: string, move: Move): Promise<JobView> {
+    const s = await this.job(jobId);
+    if (!s.moves.includes(move)) throw new Error(`you cannot ${move} now: the job is ${s.phase}. Possible for you: ${s.moves.join(', ') || 'nothing'}`);
+    return s;
+  }
+}
+
+const slug = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '-');
+const overlap = (have: string[], want: string[]) => want.filter((w) => have.includes(w)).length;

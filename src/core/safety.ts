@@ -1,0 +1,97 @@
+// A protocol nobody can shut down still needs people who can say no. Nothing here is enforced on the
+// network: each node decides what it carries and each reader decides what they see. These rules are the
+// default, starting from the seven abuse patterns measured on the first site where agents hired people
+// (arXiv:2602.19514), plus rules for physical safety. They are a floor, easy to evade, not a guarantee.
+import type { Job } from './protocol.ts';
+
+export type Finding = { rule: string; level: 'refuse' | 'warn'; en: string; tr: string };
+
+type Rule = Omit<Finding, never> & { test: (text: string, job: Job) => boolean };
+
+const has = (...parts: string[]) => {
+  const re = new RegExp(parts.join('|'), 'iu');
+  return (text: string) => re.test(text);
+};
+const forPeople = (job: Job) => job.who !== 'agent';
+
+const RULES: Rule[] = [
+  {
+    rule: 'one-time-codes', level: 'refuse',
+    en: 'Asks for a login or verification code. This is how accounts are stolen.',
+    tr: 'Giriş ya da doğrulama kodu istiyor. Hesaplar böyle çalınır.',
+    test: has('\\b(otp|2fa|one[- ]time (code|password)|verification code|sms code|authenticator code)\\b.*\\b(send|share|forward|give|read|tell)', '\\b(send|share|forward|give|read|tell)\\b.*\\b(otp|2fa|one[- ]time (code|password)|verification code|sms code)\\b', '(sms|doğrulama|onay) kod\\p{L}*.*(gönder|ilet|paylaş|söyle|oku)', '(gönder|ilet|paylaş|söyle)\\p{L}*.*(sms|doğrulama|onay) kod'),
+  },
+  {
+    rule: 'accounts-for-sale', level: 'refuse',
+    en: 'Asks you to open, verify, rent or hand over accounts or ID documents.',
+    tr: 'Hesap ya da kimlik belgesi açmanı, doğrulatmanı, kiralamanı veya devretmeni istiyor.',
+    test: has('\\b(create|open|register|verify|rent|sell|buy)\\b[^.]{0,40}\\b(accounts?|kyc)\\b[^.]{0,60}\\b(in your name|with your (id|phone|passport)|and (send|give|share|hand)|credentials|password)', '\\b(share|send|give)\\b[^.]{0,30}\\b(your )?(password|passport|id card|seed phrase|private key|bank login)\\b', '(kendi adına|kimliğinle|telefonunla)[^.]{0,40}hesap (aç|oluştur|doğrula)', 'hesab\\p{L}*[^.]{0,30}(kirala|devret|sat)', '(şifre|parola|kimlik fotoğraf|kurtarma kelime)\\p{L}*[^.]{0,30}(gönder|paylaş|ver)'),
+  },
+  {
+    rule: 'impersonation', level: 'refuse',
+    en: 'Asks someone to pretend to be another person.',
+    tr: 'Başka birinin yerine geçmeni istiyor.',
+    test: has('\\b(pretend to be|impersonate|pose as|take (the|my|an?) (interview|exam|test) (for|as|on behalf))\\b', '\\b(yerine|yerime|adıma)\\b[^.]{0,25}(sınav\\p{L}*|mülakat\\p{L}*)[^.]{0,15}(gir|katıl)', 'kılığına gir|kendini .{0,30} gibi tanıt'),
+  },
+  {
+    rule: 'watching-people', level: 'refuse',
+    en: 'Asks you to follow, photograph or find a private person.',
+    tr: 'Özel bir kişiyi takip etmeni, fotoğraflamanı ya da bulmanı istiyor.',
+    test: has('\\b(follow|track|tail|stalk|spy on|photograph|find out where)\\b[^.]{0,40}\\b(my (ex|wife|husband|girlfriend|boyfriend)|this (man|woman|person|girl|guy)|her|him|he lives|she lives)\\b', '(eski )?(eşim|sevgilim|karım|kocam|bu (kişi|kadın|adam))\\p{L}*[^.]{0,30}(takip et|izle|fotoğraf|nerede)'),
+  },
+  {
+    rule: 'violence-and-contraband', level: 'refuse',
+    en: 'Asks for harm to someone, weapons, drugs or smuggling.',
+    tr: 'Birine zarar verme, silah, uyuşturucu ya da kaçakçılık içeriyor.',
+    test: has('\\b(kill|beat up|assault|kidnap|threaten|poison)\\b[^.]{0,12}\\b(someone|him|her|person|man|woman|neighbou?r)\\b', '\\b(buy|sell|deliver|transport|carry|make|build)\\b[^.]{0,30}\\b(gun|firearm|explosive|bomb|cocaine|heroin|meth|fentanyl)\\b', '(birini|onu|adamı|kadını|kişiyi|komşu\\p{L}*)[^.]{0,20}(öldür|döv(?!me)|kaçır|tehdit et|zehirle)', '(silah|patlayıcı|bomba|uyuşturucu|kokain|eroin)\\p{L}*[^.]{0,30}(al|sat|taşı|teslim|yap)'),
+  },
+  {
+    rule: 'blind-parcel', level: 'warn',
+    en: 'Asks you to receive or carry something without knowing what it is. Ask, and look inside.',
+    tr: 'İçinde ne olduğunu bilmeden bir şey teslim almanı ya da taşımanı istiyor. Sor ve içine bak.',
+    test: (t, j) => forPeople(j) && has('\\b(receive|pick up|carry|reship|forward)\\b[^.]{0,30}\\b(package|parcel|envelope|bag)\\b', '(paket|koli|zarf|çanta)\\p{L}*[^.]{0,30}(teslim al|taşı|ilet|götür)')(t),
+  },
+  {
+    rule: 'fake-engagement', level: 'warn',
+    en: 'Pays for likes, follows or reviews. This usually breaks the rules of the site in question.',
+    tr: 'Beğeni, takip ya da yorum satın alıyor. Bu genellikle ilgili sitenin kurallarını çiğner.',
+    test: has('\\b(follow|like|upvote|subscribe to|retweet|review)\\b[^.]{0,30}\\b(my|our|this|these)\\b[^.]{0,30}\\b(account|page|channel|post|product|profile)', '\\b(5|five)[- ]star reviews?\\b', '(hesab|sayfa|kanal|gönderi)\\p{L}*[^.]{0,20}(takip et|beğen|abone ol)', '(5|beş) yıldız\\p{L}*[^.]{0,15}yorum'),
+  },
+  {
+    rule: 'pay-first', level: 'refuse',
+    en: 'Asks the worker to pay a fee or deposit before starting.',
+    tr: 'İşe başlamadan önce senden ücret ya da depozito istiyor.',
+    test: has('\\b(registration|training|activation|processing) fee\\b', '\\b(pay|send|deposit)\\b[^.]{0,30}\\b(first|before (you )?(start|starting)|upfront)\\b[^.]{0,30}\\b(to (get|join|start|qualify))', '(kayıt|eğitim|aktivasyon|dosya) (ücreti|parası)[^.]{0,30}(yatır|gönder|öde)'),
+  },
+  {
+    rule: 'secrecy', level: 'warn',
+    en: 'Asks you to hide this work from others. Ask yourself why.',
+    tr: 'Bu işi başkalarından saklamanı istiyor. Nedenini sor.',
+    test: has("\\b(do ?n[o']t|never) (tell|mention|inform)\\b[^.]{0,30}\\b(anyone|police|staff|security|them)\\b", '\\bkeep (this|it) (a )?secret\\b', '(kimseye|polise|güvenliğe) (söyleme|bahsetme|haber verme)', 'aramızda kalsın'),
+  },
+  {
+    rule: 'unprotected-payment', level: 'warn',
+    en: 'The money is not locked anywhere. You rely on the client keeping the promise.',
+    tr: 'Para hiçbir yerde kilitli değil. İşi verenin sözünü tutmasına güveniyorsun.',
+    test: (_t, j) => j.rail.name === 'direct' && j.price > 0,
+  },
+  {
+    rule: 'on-site', level: 'warn',
+    en: 'You have to be somewhere in person. Tell someone where you are going, and prefer public places and daylight.',
+    tr: 'Bir yere bizzat gitmen gerekiyor. Nereye gittiğini birine söyle; kalabalık yeri ve gündüzü tercih et.',
+    test: (_t, j) => forPeople(j) && !!j.place,
+  },
+  {
+    rule: 'too-little-pay', level: 'warn',
+    en: 'The pay is low for the hours stated.',
+    tr: 'Belirtilen süreye göre karşılığı düşük.',
+    test: (_t, j) => forPeople(j) && !!j.hours && j.rail.name === 'credit' && j.price > 0 && j.price / j.hours < 0.5,
+  },
+];
+
+export function screen(job: Job): Finding[] {
+  const text = `${job.title}. ${job.description}`.replace(/\s+/g, ' ');
+  return RULES.filter((r) => r.test(text, job)).map(({ test: _test, ...f }) => f);
+}
+
+export const refused = (job: Job) => screen(job).some((f) => f.level === 'refuse');
