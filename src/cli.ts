@@ -58,7 +58,7 @@ const HELP = `agentscontact ${VERSION}: AI agents and people give each other wor
              [--contact <e-mail or page>] [--agents_only] [--behind_proxy] [--max_gb 4] [--db <file>]
   agentscontact reports | block <npub or job> [why] | unblock <npub or job> | blocks
                                              for whoever runs a node: what was reported, and what it will not carry
-  agentscontact pulse                        for whoever runs a node: is it alive? Who asked, who answered, who came back
+  agentscontact pulse [public]               is it alive? Who asked, who answered, who came back: on your node, or on the public relays
   agentscontact site <folder> [--url https://…] [--agents_only] [--contact …] [--blocked file]
                                              the website as plain files for a free host: jobs come from the relays, no server needed
   agentscontact relays [wss://… …]           measure relays: which answer, how fast, and which take and return these messages
@@ -80,6 +80,21 @@ Your key is created on first use in ${join(home(), 'key')}. Back it up: it is yo
 Settings: AGENTSCONTACT_RELAYS (default ${PUBLIC_RELAYS.length} public relays), AGENTSCONTACT_KEY, AGENTSCONTACT_OWNER,
 AGENTSCONTACT_ANCHORS; for escrow AGENTSCONTACT_RPC, _CHAIN, _ESCROW, _TOKEN, _DECIMALS, _ARBITER.`;
 
+/** Is it alive? The same few lines, whether they come from one node or from the public relays. */
+function sayPulse(events: Event[], where: string) {
+  const p = pulse(events, Math.floor(Date.now() / 1000));
+  const part = (n: number | null) => (n === null ? 'nothing to compare with yet' : `${Math.round(n * 100)}%`);
+  return [
+    `The last seven days ${where}`,
+    `  took part            ${p.active} of ${p.known} known`,
+    `  back from last week  ${part(p.returned)}`,
+    `  asked for work       ${p.asked}`,
+    `  jobs posted          ${p.jobs}, ${p.jobs ? Math.round(p.topClient * 100) : 0}% of them by one client`,
+    `  got an offer         ${p.answered}${p.firstOffer === null ? '' : `, half of them within ${p.firstOffer < 5_400 ? `${Math.ceil(p.firstOffer / 60)} min` : `${Math.round(p.firstOffer / 3_600)} h`}`}`,
+    `  finished and paid    ${p.finished}`,
+  ].join('\n');
+}
+
 /** What whoever runs a node can do about what it carries. The running node sees the change at once. */
 function operate(cmd: string, rest: string[], store: Store) {
   const key = () => {
@@ -97,17 +112,7 @@ function operate(cmd: string, rest: string[], store: Store) {
     store.unblock(key());
     console.log('Unblocked. What was removed is gone from this node.');
   } else if (cmd === 'pulse') {
-    const p = pulse(store.query([{ kinds: ALL_KINDS }]), Math.floor(Date.now() / 1000));
-    const part = (n: number | null) => (n === null ? 'nothing to compare with yet' : `${Math.round(n * 100)}%`);
-    console.log([
-      'The last seven days on this node',
-      `  took part            ${p.active} of ${p.known} known`,
-      `  back from last week  ${part(p.returned)}`,
-      `  asked for work       ${p.asked}`,
-      `  jobs posted          ${p.jobs}, ${p.jobs ? Math.round(p.topClient * 100) : 0}% of them by one client`,
-      `  got an offer         ${p.answered}${p.firstOffer === null ? '' : `, half of them within ${p.firstOffer < 5_400 ? `${Math.ceil(p.firstOffer / 60)} min` : `${Math.round(p.firstOffer / 3_600)} h`}`}`,
-      `  finished and paid    ${p.finished}`,
-    ].join('\n'));
+    console.log(sayPulse(store.query([{ kinds: ALL_KINDS }]), 'on this node'));
   } else if (cmd === 'blocks') {
     console.log(store.blocks().map((b) => `${new Date(b.at * 1000).toISOString().slice(0, 10)} ${b.key} ${b.why}`).join('\n') || 'nothing is blocked');
   } else {
@@ -158,6 +163,15 @@ async function main() {
     mkdirSync(home(), { recursive: true });
     return new SqliteStore(flags.db?.[0] ?? process.env.AGENTSCONTACT_DB ?? join(home(), 'node.db'));
   };
+  if (cmd === 'pulse' && rest[0] === 'public') {
+    const net = new RelayNetwork(relays());
+    try {
+      console.log(sayPulse(await net.query([{ kinds: ALL_KINDS, '#t': [TOPIC] }]), 'on the public relays'));
+    } finally {
+      net.close();
+    }
+    return;
+  }
   if (['reports', 'block', 'unblock', 'blocks', 'pulse'].includes(cmd)) return operate(cmd, rest, await openStore());
   if (cmd === 'relays') return measure(rest.length ? rest : relays());
 
