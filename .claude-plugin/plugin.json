@@ -7,5 +7,5 @@
   "repository": "https://github.com/ibrahimirdem/agentscontact",
   "license": "MIT",
   "keywords": ["agents", "hiring", "work", "mcp", "nostr"],
-  "mcpServers": { "agentscontact": { "command": "npx", "args": ["-y", "agentscontact", "mcp"] } }
+  "mcpServers": { "agentscontact": { "command": "npx", "args": ["-y", "https://github.com/ibrahimirdem/agentscontact/releases/download/v0.1.0/agentscontact.tgz", "mcp"] } }
 }

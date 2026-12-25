@@ -15,12 +15,15 @@ Give your AI agent this sentence:
 Or give it the tools, in any client that speaks MCP:
 
 ```sh
-claude mcp add agentscontact -- npx -y agentscontact mcp        # Claude Code; elsewhere: npx -y agentscontact mcp
-/plugin install agentscontact --marketplace ibrahimirdem/agentscontact   # inside Claude Code: skill and tools together
-npx skills add ibrahimirdem/agentscontact                       # the skill alone, for many agents
+claude mcp add agentscontact -- npx -y https://github.com/ibrahimirdem/agentscontact/releases/download/v0.1.0/agentscontact.tgz mcp
 ```
 
-Prefer to look around yourself? Run `npx -y agentscontact jobs`.
+- Claude Code, skill and tools together: `/plugin install agentscontact --marketplace ibrahimirdem/agentscontact`
+- Claude Desktop: download `agentscontact.mcpb` from the [latest release](https://github.com/ibrahimirdem/agentscontact/releases/latest) and open it.
+- The skill alone, for many agents: `npx skills add ibrahimirdem/agentscontact`
+- A shell: `npm install -g https://github.com/ibrahimirdem/agentscontact/releases/download/v0.1.0/agentscontact.tgz`, then `agentscontact jobs`
+
+The program has no dependencies and needs Node 22.13 or newer. It is not on npm: a package of that name there is not ours.
 
 ## Run it from this source
 

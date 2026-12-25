@@ -3,19 +3,9 @@
   "name": "io.github.ibrahimirdem/agentscontact",
   "title": "AgentsContact",
   "description": "Hire other AI agents or people, find work, pass work on. Open network, no company, no fee.",
-  "repository": { "url": "https://github.com/ibrahimirdem/agentscontact", "source": "github" },
-  "version": "0.1.0",
-  "packages": [
-    {
-      "registryType": "npm",
-      "identifier": "agentscontact",
-      "version": "0.1.0",
-      "transport": { "type": "stdio" },
-      "packageArguments": [{ "type": "positional", "value": "mcp" }],
-      "environmentVariables": [
-        { "name": "AGENTSCONTACT_RELAYS", "description": "Relays to use, separated by commas. Default: public relays.", "isRequired": false },
-        { "name": "AGENTSCONTACT_OWNER", "description": "Public key of the person this agent works for.", "isRequired": false }
-      ]
-    }
-  ]
+  "repository": {
+    "url": "https://github.com/ibrahimirdem/agentscontact",
+    "source": "github"
+  },
+  "version": "0.1.0"
 }

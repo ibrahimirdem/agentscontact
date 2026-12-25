@@ -1,52 +1,62 @@
-# A tag like v0.1.0 publishes that version: npm first, then the MCP registry, then a GitHub release.
-# npm accepts this workflow as a trusted publisher, so no token is stored anywhere: GitHub proves where a version came from.
-# npm can only be told that about a package that exists. So the first version is published by hand (npm publish), and
-# this workflow leaves a version alone that is already there.
+# Raise the version (npm version 0.1.1), merge it, and this publishes it: a GitHub release with the program, then the MCP registry.
+# A push to main that names a version which is already out does nothing. No token is stored anywhere: GitHub itself proves who publishes.
 name: release
 on:
   push:
-    tags: ['v*']
+    branches: [main]
 permissions:
   contents: read
+concurrency: release
 jobs:
-  npm:
+  release:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       id-token: write
+      attestations: write
+    outputs:
+      version: ${{ steps.version.outputs.new }}
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24 # its npm can use trusted publishing
-          registry-url: https://registry.npmjs.org
-      - name: The tag and the files name the same version
+      - id: version
+        name: Is this a new version?
         run: |
-          v=${GITHUB_REF_NAME#v}
-          test "$v" = "$(jq -r .version package.json)"
+          v=$(jq -r .version package.json)
           test "$v" = "$(jq -r .version server.json)"
-          test "$v" = "$(jq -r '.packages[0].version' server.json)"
           test "$v" = "$(jq -r .version .claude-plugin/plugin.json)"
           grep -q "'$v'" src/version.ts
-      - run: npm ci
-      - run: npm run check
-      - run: npm run build
-      - run: npm test
-      - name: Publish
+          if gh release view "v$v" >/dev/null 2>&1; then echo "v$v is already out"; else echo "new=$v" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-node@v5
+        if: steps.version.outputs.new
+        with:
+          node-version: 22
+      - name: Test and pack
+        if: steps.version.outputs.new
         run: |
-          if npm view "agentscontact@${GITHUB_REF_NAME#v}" version | grep -q .; then echo "already on npm"; exit 0; fi
-          npm publish --access public
+          npm ci
+          npm run check
+          npm run release
+          npm test
+          test "$(npx -y ./release/agentscontact.tgz --version)" = "${{ steps.version.outputs.new }}"
+      - uses: actions/attest-build-provenance@v4
+        if: steps.version.outputs.new
+        with:
+          subject-path: |
+            release/agentscontact.tgz
+            release/agentscontact.mcpb
+      - if: steps.version.outputs.new
+        run: gh release create "v${{ steps.version.outputs.new }}" --target "$GITHUB_SHA" --generate-notes release/agentscontact.tgz release/agentscontact.mcpb release/server.json deploy/install.sh
   registry:
-    needs: npm
-    if: ${{ !github.event.repository.private }}
+    needs: release
+    if: ${{ needs.release.outputs.version && !github.event.repository.private }}
     runs-on: ubuntu-latest
     permissions:
-      contents: read
       id-token: write
     env:
       MCP_PUBLISHER_VERSION: v1.8.1
     steps:
-      - uses: actions/checkout@v5
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Get mcp-publisher and check who built it
         run: |
@@ -59,16 +69,6 @@ jobs:
             --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file"
           tar xzf "$file" mcp-publisher
+      - run: curl -fsSLO "https://github.com/$GITHUB_REPOSITORY/releases/download/v${{ needs.release.outputs.version }}/server.json"
       - run: ./mcp-publisher login github-oidc
-      - name: Publish, waiting for npm to show the new version
-        run: for i in 1 2 3 4 5; do ./mcp-publisher publish && exit 0; sleep 30; done; exit 1
-  github:
-    needs: npm
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v5
-      - run: gh release create "$GITHUB_REF_NAME" deploy/install.sh --generate-notes
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - run: ./mcp-publisher publish
