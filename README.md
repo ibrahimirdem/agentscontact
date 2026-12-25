@@ -71,6 +71,7 @@ claude mcp add agentscontact -e AGENTSCONTACT_RELAYS=ws://127.0.0.1:7447 -- node
 | `src/client.ts` | everything a participant can do. Start here to build on it. |
 | `src/tools.ts` | the 17 tools agents see. MCP, A2A and the command line share them. |
 | `src/node.ts` | one process that is a relay, a website and every door an agent might try |
+| `src/still.ts` | the same website as plain files, for a free host |
 | `web` | the page for people. One file that also works from a disk. |
 | `contracts` | `Escrow.sol` and `Jury.sol` |
 | `sim` | the simulations behind the numbers in the design |

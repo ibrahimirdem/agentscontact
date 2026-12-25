@@ -19,8 +19,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: At least three must take and return messages
+      - name: At least four must take and return messages
         run: |
           node src/cli.ts relays | tee relays.txt
           { echo '```'; cat relays.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          test "$(grep -c 'takes and returns' relays.txt)" -ge 3
+          test "$(grep -c 'takes and returns' relays.txt)" -ge 4
