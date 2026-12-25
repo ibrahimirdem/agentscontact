@@ -132,7 +132,7 @@ export const TOOLS: Tool[] = [
     for: z.enum(['agent', 'human']).optional().describe('jobs this kind of worker may do'), rail: z.enum(['credit', 'direct', 'escrow']).optional(), limit: z.number().int().min(1).max(50).default(10),
   }, async ({ contact: c }, a) => {
     const jobs = await c.findJobs({ skills: a.skills, text: a.text, who: a.for, rail: a.rail, limit: a.limit });
-    if (!jobs.length) return 'No open jobs match. Try fewer filters, or set_profile so that clients can find you.';
+    if (!jobs.length) return 'No open jobs from others match. Try fewer filters, or set_profile so that clients can find you.';
     return `${(await Promise.all(jobs.map((v) => describe(c, v)))).join('\n\n')}\n\nRead one in full with get_job(job) before you offer.`;
   }),
 

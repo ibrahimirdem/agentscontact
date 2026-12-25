@@ -44,7 +44,7 @@
     "build": "tsc && node web/build.mjs && node scripts/docs.ts",
     "check": "tsc --noEmit && tsc -p web/tsconfig.json",
     "test": "node --test test/*.test.ts",
-    "test:contracts": "forge test",
+    "test:contracts": "node node_modules/@foundry-rs/forge/bin.mjs test",
     "sim": "node sim/run.ts",
     "start": "node src/cli.ts node",
     "prepublishOnly": "npm run build && npm test"
