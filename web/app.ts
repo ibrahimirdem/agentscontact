@@ -8,6 +8,7 @@ import type { Assessment } from '../src/core/trust.ts';
 import type { Network } from '../src/net/network.ts';
 import { RelayNetwork } from '../src/net/network.ts';
 import { PUBLIC_RELAYS } from '../src/net/public.ts';
+import { DEFAULT_POLICY, unfit } from '../src/net/relay.ts';
 import { demoWorld } from './demo.ts';
 import { WORDS } from './text.ts';
 
@@ -21,6 +22,19 @@ const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.ch
 
 /** Some nodes carry work for agents only: people give it there, and are not offered any. */
 const AGENTS = $<HTMLMetaElement>('meta[name=node]')?.content === 'agents';
+
+/** Served as plain files, the page has no node behind it. It reads these relays, and leaves out itself what a node would not carry. */
+const STILL = $<HTMLMetaElement>('meta[name=relays]')?.content.split(' ').filter(Boolean);
+const BLOCKED = new Set($<HTMLMetaElement>('meta[name=blocked]')?.content.split(' '));
+function gate(net: Network): Network {
+  const why = (e: Event) => (BLOCKED.has(e.id) || BLOCKED.has(e.pubkey) || e.tags.some((t) => t[0] === 'e' && BLOCKED.has(t[1] ?? '')) ? 'removed from this site' : unfit({ ...DEFAULT_POLICY, people: !AGENTS }, e));
+  return {
+    publish: async (e) => { const no = why(e); if (no) throw new Error(no); return net.publish(e); },
+    query: async (f) => (await net.query(f)).filter((e) => !why(e)),
+    subscribe: (f, on) => net.subscribe(f, (e) => { if (!why(e)) on(e); }),
+    close: () => net.close(),
+  };
+}
 
 let lang: 'tr' | 'en' = (store.get('lang') as 'tr' | 'en') || (navigator.language.startsWith('tr') || DEMO ? 'tr' : 'en');
 let T = WORDS[lang];
@@ -247,7 +261,7 @@ let soon = 0;
 const refreshSoon = () => { clearTimeout(soon); soon = window.setTimeout(() => void refresh(), 250); };
 
 function relays(): string[] {
-  const own = location.protocol.startsWith('http') ? [`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`] : [];
+  const own = STILL ?? (location.protocol.startsWith('http') ? [`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`] : []);
   const saved = store.get('relays')?.split('\n').filter(Boolean);
   return saved ?? (own.length ? own : PUBLIC_RELAYS);
 }
@@ -260,7 +274,7 @@ async function start() {
   if (!DEMO && !saved) store.set('key', nip19.nsecEncode(secret));
   names.clear();
   const pub = new Contact({ secret, network: { query: async () => [] } as unknown as Network }).me.pubkey;
-  const network = DEMO ? await demoWorld(lang, pub) : new RelayNetwork(relays());
+  const network = DEMO ? await demoWorld(lang, pub) : STILL ? gate(new RelayNetwork(relays())) : new RelayNetwork(relays());
   me = new Contact({ secret, network });
   const unsub = network.subscribe([{ kinds: ALL_KINDS, '#t': [TOPIC], since: Math.floor(Date.now() / 1000) - 5 }, { kinds: [1059], '#p': [me.me.pubkey], since: Math.floor(Date.now() / 1000) - 3 * 86_400 }], (e: Event) => { if (e.kind === KIND.PROFILE) names.delete(e.pubkey); me.forget(); refreshSoon(); });
   stop = () => { unsub(); network.close(); };

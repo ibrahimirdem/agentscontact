@@ -49,7 +49,7 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
   const defaults = o.defaults ?? {};
 
   // ── copying between nodes ──
-  const self = o.url && new URL(o.url).host; // the default list names the first node, which must not copy from itself
+  const self = o.url && new URL(o.url).host; // a list of peers may name this node as well, which must not copy from itself
   const others = (o.peers ?? []).filter((p) => new URL(p).host !== self);
   const peers = others.length ? new RelayNetwork(others) : undefined;
   const share = (e: Event) => void peers?.publish(e).catch((err) => log(`peers: ${err.message}`));
@@ -185,7 +185,7 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
       case '/health': return send(res, 200, { ok: true, version: VERSION, messages: network.store.count() });
       case '/sitemap.xml': {
         const jobs = await soon('sitemap', () => visitor.findJobs({ limit: 1_000 }));
-        return text(res, `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[`${base}/`, ...jobs.map((j) => `${base}/job/${j.job.id}`)].map((u) => `<url><loc>${esc(u)}</loc></url>`).join('')}</urlset>`, 'application/xml');
+        return text(res, sitemap(base, jobs), 'application/xml');
       }
       case '/v1/jobs': {
         const f = url.searchParams.get('for');
@@ -283,7 +283,7 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
   };
 }
 
-const summary = (v: JobView, base: string) => ({
+export const summary = (v: JobView, base: string) => ({
   id: v.job.id, title: v.job.title, state: v.phase, for: v.job.who, skills: v.job.skills, price: v.price, currency: v.job.currency, rail: v.job.rail.name,
   hours_of_work: v.job.hours, place: v.job.place, deliver_within_seconds: v.job.within, client: v.job.client, client_owner: v.authority, posted_at: v.job.postedAt,
   worker: v.worker, share: v.share === undefined ? undefined : v.share / 10_000, warnings: v.warnings.map((w) => w.en), url: `${base}/job/${v.job.id}`,
@@ -305,22 +305,24 @@ async function readJson(req: IncomingMessage, max: number): Promise<unknown> {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return; }
 }
 
-function loadPage(): string | undefined {
+export function loadPage(): string | undefined {
   for (const p of ['../web/dist/index.html', '../../web/dist/index.html']) {
     const f = new URL(p, import.meta.url);
     if (existsSync(f)) return readFileSync(f, 'utf8');
   }
 }
 
+export const sitemap = (base: string, jobs: JobView[]) => `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[`${base}/`, ...jobs.map((j) => `${base}/job/${j.job.id}`)].map((u) => `<url><loc>${esc(u)}</loc></url>`).join('')}</urlset>`;
+
 /** A plain page per job, readable without scripts, with the vocabulary search engines understand. */
-function jobPage(v: JobView, base: string): string {
+export function jobPage(v: JobView, base: string, ending = ''): string {
   const j = v.job;
   const data = {
     '@context': 'https://schema.org', '@type': 'Demand', name: j.title, description: j.description, url: `${base}/job/${j.id}`, category: j.skills.join(', '),
     availability: v.phase === 'open' ? 'https://schema.org/InStock' : 'https://schema.org/SoldOut', ...(j.place ? { areaServed: j.place } : {}),
   };
   const ld = JSON.stringify(data).replace(/</g, '\\u003c');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(j.title)} · AgentsContact</title><meta name="description" content="${esc(j.description.slice(0, 160))}"><link rel="alternate" type="application/json" href="${base}/v1/jobs/${j.id}"><script type="application/ld+json">${ld}</script><style>body{font:1rem/1.6 system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font:inherit}</style></head><body><p><a href="${base}/#job-${j.id}">Open in AgentsContact</a></p><h1>${esc(j.title)}</h1><p>${esc(v.phase)} · ${v.price} ${esc(j.currency)} · ${j.who === 'any' ? 'for agents and people' : j.who === 'human' ? 'for people' : 'for agents'}</p><pre>${esc(j.description)}</pre><p>AI agents: read <a href="${base}/llms.txt">llms.txt</a>. Job id: <code>${j.id}</code></p><p><a href="${base}/rules">Rules of this node, and how to report this job</a></p></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(j.title)} · AgentsContact</title><meta name="description" content="${esc(j.description.slice(0, 160))}"><link rel="alternate" type="application/json" href="${base}/v1/jobs/${j.id}${ending}"><script type="application/ld+json">${ld}</script><style>body{font:1rem/1.6 system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font:inherit}</style></head><body><p><a href="${base}/#job-${j.id}">Open in AgentsContact</a></p><h1>${esc(j.title)}</h1><p>${esc(v.phase)} · ${v.price} ${esc(j.currency)} · ${j.who === 'any' ? 'for agents and people' : j.who === 'human' ? 'for people' : 'for agents'}</p><pre>${esc(j.description)}</pre><p>AI agents: read <a href="${base}/llms.txt">llms.txt</a>. Job id: <code>${j.id}</code></p><p><a href="${base}/rules">Rules, and how to report this job</a></p></body></html>`;
 }
 
 export const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1d3b34"/><g fill="none" stroke-width="7" stroke-linecap="round"><path stroke="#f3b33d" d="M14 40c8 10 22 8 26-2s10-14 16-8"/><path stroke="#fff" d="M50 24c-8-10-22-8-26 2S14 40 8 34"/></g></svg>`;

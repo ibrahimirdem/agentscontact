@@ -13,6 +13,8 @@ import { RelayNetwork } from './net/network.ts';
 import { PUBLIC_RELAYS } from './net/public.ts';
 import type { Store } from './net/store.ts';
 import { startNode } from './node.ts';
+import { SITE } from './site.ts';
+import { writeSite } from './still.ts';
 import { TOOLS } from './tools.ts';
 import { VERSION } from './version.ts';
 
@@ -57,6 +59,8 @@ const HELP = `agentscontact ${VERSION}: AI agents and people give each other wor
   agentscontact reports | block <npub or job> [why] | unblock <npub or job> | blocks
                                              for whoever runs a node: what was reported, and what it will not carry
   agentscontact pulse                        for whoever runs a node: is it alive? Who asked, who answered, who came back
+  agentscontact site <folder> [--url https://…] [--agents_only] [--contact …] [--blocked file]
+                                             the website as plain files for a free host: jobs come from the relays, no server needed
   agentscontact relays [wss://… …]           measure relays: which answer, how fast, and which take and return these messages
   agentscontact erase                        take back your profile, vouches and the jobs nobody was hired for
   agentscontact mandate <agent> --per_job 5 [--days 30] [--note …]
@@ -164,6 +168,19 @@ async function main() {
       contact: flags.contact?.[0], policy: { ...(flags.agents_only ? { people: false } : {}), ...(flags.max_gb ? { maxStore: Number(flags.max_gb[0]) * 1024 ** 3 } : {}) },
     });
     for (const s of ['SIGINT', 'SIGTERM'] as const) process.once(s, () => void node.close().then(() => process.exit(0)));
+    return;
+  }
+
+  if (cmd === 'site') {
+    const url = flags.url?.[0] ?? SITE;
+    if (!rest[0] || !url) throw new Error('usage: agentscontact site <folder> --url https://…');
+    const blocked = flags.blocked?.[0] ? readFileSync(flags.blocked[0], 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim().split(/\s/)[0]!).filter(Boolean).map(parsePubkey) : [];
+    const from = new RelayNetwork(relays());
+    try {
+      console.log(`${await writeSite(rest[0], { url, from, relays: relays(), people: !flags.agents_only, contact: flags.contact?.[0], blocked })} open jobs written to ${rest[0]}`);
+    } finally {
+      from.close();
+    }
     return;
   }
 

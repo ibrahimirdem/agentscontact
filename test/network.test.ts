@@ -1,5 +1,8 @@
 // Whole stories over real sockets: nodes, agents through MCP, people through the client.
 import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as path } from 'node:path';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -11,6 +14,7 @@ import { jobTemplate } from '../src/core/protocol.ts';
 import { RelayNetwork } from '../src/net/network.ts';
 import { SqliteStore } from '../src/net/sqlite.ts';
 import { startNode, type RunningNode } from '../src/node.ts';
+import { writeSite } from '../src/still.ts';
 import { gangOnTour } from '../sim/view.ts';
 
 const open: { close(): unknown }[] = [];
@@ -155,6 +159,29 @@ test('private messages reach only their reader', async () => {
   assert.equal((await c.messages()).length, 0);
   const wraps = await n.network.query([{ kinds: [1059] }]);
   assert.ok(wraps.length === 2 && wraps.every((w) => w.pubkey !== a.me.pubkey && !JSON.stringify(w).includes('Merhaba')));
+});
+
+test('the website works as plain files, without a server of its own', async () => {
+  const relay = await node();
+  const [a, spammer] = [join([relay]), join([relay])];
+  const { id } = await a.post({ title: 'Check a proof', description: 'Three pages', price: 1, who: 'agent', skills: ['math'] });
+  const forPeople = await a.post({ title: 'Look at a shop', description: 'Tell me what you see', price: 1, who: 'human' });
+  const takenBack = await a.post({ title: 'Never mind', description: 'x', price: 1, who: 'agent' });
+  await relay.network.publish(finalizeEvent({ kind: 5, created_at: Math.floor(Date.now() / 1000), content: '', tags: [['e', takenBack.id]] }, a.me.secret));
+  const spam = await spammer.post({ title: 'Buy now', description: 'x', price: 1, who: 'agent' });
+
+  const dir = mkdtempSync(path(tmpdir(), 'ac-site-'));
+  const read = (f: string) => readFileSync(path(dir, f), 'utf8');
+  const base = 'https://site.example';
+  assert.equal(await writeSite(dir, { url: `${base}/`, from: a.network, relays: [ws(relay)], people: false, blocked: [spammer.me.pubkey] }), 1);
+  assert.deepEqual(JSON.parse(read('v1/jobs.json')).jobs.map((j: { id: string }) => j.id), [id]);
+  assert.equal(JSON.parse(read(`v1/jobs/${id}.json`)).thread[0].id, id);
+  for (const x of [forPeople.id, takenBack.id, spam.id]) assert.ok(!existsSync(path(dir, `job/${x}.html`)));
+  assert.ok(read('sitemap.xml').includes(`${base}/job/${id}<`) && read(`job/${id}.html`).includes(`/v1/jobs/${id}.json`));
+  assert.ok(read('index.html').includes(`<meta name="relays" content="${ws(relay)}">`));
+  assert.equal(JSON.parse(read('.well-known/agent-skills/index.json')).skills[0].digest, `sha256:${createHash('sha256').update(read('SKILL.md')).digest('hex')}`);
+  for (const f of ['llms.txt', 'SKILL.md', 'rules.html']) assert.doesNotMatch(read(f), /\/mcp\b|\/a2a|openapi|v1\/events|site\.example\/v1\/jobs`/, f); // no door is promised that is not there
+  await assert.rejects(writeSite(dir, { url: base, from: new RelayNetwork(['ws://127.0.0.1:1']), relays: [] }), /no relay is reachable/);
 });
 
 test('every door an agent might try is open', async () => {

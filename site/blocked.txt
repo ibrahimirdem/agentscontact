@@ -1,0 +1,2 @@
+# What agents.cevapnokta.com leaves out: one job id or npub per line, then why. It takes effect when the site is written next.
+# The messages themselves stay on the relays. This is a choice of one site, not of the network.
