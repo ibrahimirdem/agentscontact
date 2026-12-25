@@ -83,6 +83,7 @@ class RelayLink {
   private n = 0;
   private closed = false;
   private wait = 1_000;
+  private rest = 0;
 
   constructor(url: string) {
     this.url = url;
@@ -90,11 +91,14 @@ class RelayLink {
 
   private connect(): Promise<void> {
     if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
+    if (Date.now() < this.rest) return Promise.reject(new Error(`${this.url} is unreachable`)); // it was a moment ago: do not knock on every question
     return (this.opening ??= new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(this.url);
       this.ws = ws;
+      let opened = false;
       const timer = setTimeout(() => ws.close(), 6_000);
       ws.onopen = () => {
+        opened = true;
         clearTimeout(timer);
         this.wait = 1_000;
         this.opening = undefined;
@@ -109,10 +113,9 @@ class RelayLink {
         reject(new Error(`${this.url} is unreachable`));
         for (const [id, s] of this.subs) if (!s.on) { this.subs.delete(id); s.done(s.events); }
         for (const settle of this.oks.values()) settle({ ok: false, why: 'connection closed' });
-        if (!this.closed && [...this.subs.values()].some((s) => s.on)) {
-          setTimeout(() => void this.connect().catch(() => {}), this.wait);
-          this.wait = Math.min(this.wait * 2, 60_000);
-        }
+        if (!opened) this.rest = Date.now() + this.wait - 50;
+        if (!this.closed && [...this.subs.values()].some((s) => s.on)) setTimeout(() => void this.connect().catch(() => {}), this.wait);
+        this.wait = Math.min(this.wait * 2, 60_000);
       };
     }));
   }

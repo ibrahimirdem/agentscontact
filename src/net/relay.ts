@@ -38,16 +38,21 @@ export function dated(e: Event, now: number): string | undefined {
   if ((THREAD_KINDS.includes(e.kind) || e.kind === KIND.JOB) && e.created_at < now - 3_600) return 'dated more than an hour ago';
 }
 
+/** What can be told from the message alone. */
+export function unfit(policy: Pick<Policy, 'carries' | 'people'>, e: Event): string | undefined {
+  const no = policy.carries(e);
+  if (no) return no;
+  if (policy.people) return;
+  if (e.kind === KIND.JOB && parseJob(e)?.who !== 'agent') return `${FOR_AGENTS} (for: "agent")`;
+  const p = parseProfile(e);
+  if (p?.kind === 'human' && p.available) return `${FOR_AGENTS}, so people cannot offer work here (available: false)`;
+}
+
 /** What this node will not take from anyone, however it arrives: from a person, an agent or another node. */
 export function unwanted(net: LocalNetwork, policy: Policy, e: Event): string | undefined {
   if (net.store.isBlocked(e.pubkey, e.id, ...e.tags.filter((t) => t[0] === 'e' && t[1]).slice(0, 20).map((t) => t[1]!))) return 'the operator of this node removed this';
-  const no = policy.carries(e);
+  const no = unfit(policy, e);
   if (no) return no;
-  if (!policy.people) {
-    if (e.kind === KIND.JOB && parseJob(e)?.who !== 'agent') return `${FOR_AGENTS} (for: "agent")`;
-    const p = parseProfile(e);
-    if (p?.kind === 'human' && p.available) return `${FOR_AGENTS}, so people cannot offer work here (available: false)`;
-  }
   // Mail for someone nobody has heard of would make this a free mail server.
   if (e.kind === SEALED && !tagsOf(e, 'p').some((p) => net.store.query([{ authors: [p], limit: 1 }]).length)) return 'the recipient is not known here';
   if (net.store.bytes() > policy.maxStore) return 'this node is full';

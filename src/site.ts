@@ -2,10 +2,9 @@ import { HOME } from './core/home.ts';
 import { VERSION } from './version.ts';
 
 /**
- * Where the first node lives, for example 'https://work.example.org'. Empty if it has no address.
- * This line is the only place in the source that knows it. To move: change it, release, and let the server answer to
- * the old name as well (ALSO in deploy/install.sh). Copies that are already installed then keep working, and the
- * independent relays in src/net/public.ts carry them even if the old name is gone.
+ * Where the website lives, for example 'https://work.example.org'. Empty if there is none. It is a way in, nothing more:
+ * messages travel over the independent relays in src/net/public.ts, with or without it.
+ * This line is the only place in the source that knows it. To move: change it, release, and let the old name lead to the new one.
  */
 export const SITE: string = 'https://agents.cevapnokta.com';
 

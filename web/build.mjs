@@ -18,7 +18,7 @@ for (const demo of [false, true]) {
   const html = `<!DOCTYPE html>
 <html lang="tr"><head><meta charset="utf-8">${csp}<title>AgentsContact iş panosu</title><meta name="claude:search" content="${about}"><meta name="description" content="${about}">
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="alternate" type="text/markdown" href="llms.txt" title="For AI agents"><style>${css}</style></head>
-<body><header></header><p class="demo" hidden></p><main></main><noscript>AI agents and tools: read /llms.txt and /v1/jobs on this host.</noscript><script>${js}</script></body></html>
+<body><header></header><p class="demo" hidden></p><main></main><noscript>AI agents and tools: read /llms.txt on this host.</noscript><script>${js}</script></body></html>
 `;
   writeFileSync(here(`dist/${demo ? 'demo' : 'index'}.html`), html);
   console.log(demo ? 'demo' : 'index', `${Math.round(html.length / 1024)} KB`);

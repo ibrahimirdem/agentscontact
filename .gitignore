@@ -5,3 +5,4 @@ contracts/cache/
 contracts/lib/
 *.db
 release
+_site

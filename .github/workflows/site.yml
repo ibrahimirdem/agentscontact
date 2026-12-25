@@ -1,0 +1,35 @@
+# agents.cevapnokta.com is plain files on GitHub Pages: nothing to rent, nothing to keep running. The page reads the relays itself;
+# this run renews what programs and search engines read. GitHub stops hourly runs after 60 days without a commit and says so by mail.
+name: site
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency: site
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node src/cli.ts site _site --agents_only --contact "https://github.com/$GITHUB_REPOSITORY/issues" --blocked site/blocked.txt
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+          include-hidden-files: true
+      - id: deploy
+        uses: actions/deploy-pages@v5
