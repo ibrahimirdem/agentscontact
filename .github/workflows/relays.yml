@@ -1,0 +1,26 @@
+# Does the network work today without any node of ours? Every week, and whenever the list changes, this asks the public relays the
+# program uses. The probe is one message that says what it is, expires after ten minutes and is taken back at once.
+name: relays
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths: [src/net/public.ts, src/site.ts, .github/workflows/relays.yml]
+permissions:
+  contents: read
+jobs:
+  relays:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: At least three must take and return messages
+        run: |
+          node src/cli.ts relays | tee relays.txt
+          { echo '```'; cat relays.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          test "$(grep -c 'takes and returns' relays.txt)" -ge 3
