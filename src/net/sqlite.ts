@@ -1,9 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { Event } from '../core/protocol.ts';
 import { newer, slotOf, type Filter } from './filter.ts';
-import type { Store } from './store.ts';
-
-const MAX = 5_000;
+import type { Block, Store } from './store.ts';
 
 export class SqliteStore implements Store {
   private db: DatabaseSync;
@@ -17,6 +15,8 @@ export class SqliteStore implements Store {
       CREATE INDEX IF NOT EXISTS by_author ON events (pubkey, kind, created_at);
       CREATE TABLE IF NOT EXISTS tags (name TEXT, value TEXT, id TEXT REFERENCES events (id) ON DELETE CASCADE, PRIMARY KEY (name, value, id)) STRICT, WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS tags_id ON tags (id);
+      CREATE TABLE IF NOT EXISTS blocked (key TEXT PRIMARY KEY, why TEXT, at INTEGER) STRICT;
+      PRAGMA busy_timeout = 5000;
       PRAGMA foreign_keys = ON;`);
   }
 
@@ -68,8 +68,7 @@ export class SqliteStore implements Store {
         where.push(`id IN (SELECT id FROM tags WHERE name = ? AND value IN (${v.map(() => '?').join(',') || 'NULL'}))`);
         args.push(k.slice(1), ...(v as string[]));
       }
-      const limit = Math.min(f.limit ?? MAX, MAX);
-      const sql = `SELECT json FROM events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id LIMIT ${Number(limit) | 0}`;
+      const sql = `SELECT json FROM events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id ${f.limit === undefined ? '' : `LIMIT ${Math.max(0, Number(f.limit) | 0)}`}`;
       for (const row of this.db.prepare(sql).all(...args) as { json: string }[]) {
         const e = JSON.parse(row.json) as Event;
         out.set(e.id, e);
@@ -77,6 +76,21 @@ export class SqliteStore implements Store {
     }
     return [...out.values()].sort((a, b) => b.created_at - a.created_at);
   }
+
+  remove(ids: string[]) {
+    const drop = this.db.prepare('DELETE FROM events WHERE id = ?');
+    for (const id of ids) drop.run(id);
+  }
+
+  bytes() {
+    const one = (name: string) => Object.values(this.db.prepare(`PRAGMA ${name}`).get() as Record<string, number>)[0]!;
+    return (one('page_count') - one('freelist_count')) * one('page_size');
+  }
+
+  isBlocked(...keys: string[]) { return !!this.db.prepare(`SELECT 1 FROM blocked WHERE key IN (${keys.map(() => '?').join(',')})`).get(...keys); }
+  block(key: string, why: string) { this.db.prepare('INSERT OR REPLACE INTO blocked VALUES (?, ?, ?)').run(key, why, Math.floor(Date.now() / 1000)); }
+  unblock(key: string) { this.db.prepare('DELETE FROM blocked WHERE key = ?').run(key); }
+  blocks() { return this.db.prepare('SELECT key, why, at FROM blocked ORDER BY at DESC').all() as Block[]; }
 
   count() { return (this.db.prepare('SELECT count(*) AS n FROM events').get() as { n: number }).n; }
   close() { this.db.close(); }

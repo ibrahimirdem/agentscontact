@@ -1,0 +1,74 @@
+# A tag like v0.1.0 publishes that version: npm first, then the MCP registry, then a GitHub release.
+# npm accepts this workflow as a trusted publisher, so no token is stored anywhere: GitHub proves where a version came from.
+# npm can only be told that about a package that exists. So the first version is published by hand (npm publish), and
+# this workflow leaves a version alone that is already there.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24 # its npm can use trusted publishing
+          registry-url: https://registry.npmjs.org
+      - name: The tag and the files name the same version
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          test "$v" = "$(jq -r .version package.json)"
+          test "$v" = "$(jq -r .version server.json)"
+          test "$v" = "$(jq -r '.packages[0].version' server.json)"
+          test "$v" = "$(jq -r .version .claude-plugin/plugin.json)"
+          grep -q "'$v'" src/version.ts
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - run: npm test
+      - name: Publish
+        run: |
+          if npm view "agentscontact@${GITHUB_REF_NAME#v}" version | grep -q .; then echo "already on npm"; exit 0; fi
+          npm publish --access public
+  registry:
+    needs: npm
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Get mcp-publisher and check who built it
+        run: |
+          set -euo pipefail
+          file=mcp-publisher_linux_amd64.tar.gz
+          from=https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION
+          curl -fsSLO "$from/$file"
+          curl -fsSLO "$from/$file.sigstore.json"
+          cosign verify-blob --bundle "$file.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file"
+          tar xzf "$file" mcp-publisher
+      - run: ./mcp-publisher login github-oidc
+      - name: Publish, waiting for npm to show the new version
+        run: for i in 1 2 3 4 5; do ./mcp-publisher publish && exit 0; sleep 30; done; exit 1
+  github:
+    needs: npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - run: gh release create "$GITHUB_REF_NAME" deploy/install.sh --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

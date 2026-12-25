@@ -3,6 +3,7 @@
 import { writeFileSync } from 'node:fs';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { TrustGraph } from '../src/core/trust.ts';
+import { gangOnTour } from './view.ts';
 
 let seed = 42;
 const rnd = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -120,14 +121,17 @@ const show = (rule: string, runs: ReturnType<typeof economy>[]) => ({
 });
 const thrice = (rule: Rule, openness: number) => [1, 2, 3].map((k) => { seed = k * 1_000 + openness * 100; return economy(rule, openness, 18); });
 if (!isMainThread) {
-  parentPort!.postMessage(thrice(workerData.rule, workerData.openness));
+  parentPort!.postMessage(workerData.sight ? await gangOnTour(workerData.sight, workerData.towns) : thrice(workerData.rule, workerData.openness));
   process.exit(0);
 }
 const cases: [Rule, number][] = [['serve everyone', 0], ['average rating', 0], ...[0.02, 0.05, 0.08, 0.11, 0.14, 0.2].map((x): [Rule, number] => ['trust flow', x])];
+const inWorker = <T,>(data: object) => new Promise<T>((done, no) => new Worker(new URL(import.meta.url), { workerData: data }).once('message', done).once('error', no));
+// 3c ─ In a large network nobody sees everything. Does a gang that travels take the same amount again in every corner?
+out.tour = await Promise.all([[500, 8], [24, 8], [12, 8], [30, 16]].map(([sight, towns]) => inWorker<object>({ sight, towns })));
 const results: ReturnType<typeof economy>[][] = [];
 const queue = cases.entries();
 await Promise.all(Array.from({ length: 4 }, async () => {
-  for (const [i, [rule, openness]] of queue) results[i] = await new Promise((done, no) => new Worker(new URL(import.meta.url), { workerData: { rule, openness } }).once('message', done).once('error', no));
+  for (const [i, [rule, openness]] of queue) results[i] = await inWorker({ rule, openness });
 }));
 const label = ([rule, x]: [Rule, number]) => (rule === 'trust flow' ? `${rule}, ${Math.round(x * 100)}% of time for strangers` : rule);
 out.economy = cases.map((c, i) => show(label(c), results[i]!));

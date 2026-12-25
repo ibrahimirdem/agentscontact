@@ -42,7 +42,7 @@ textarea{min-height:112px;resize:vertical;display:block}input:hover,textarea:hov
 .act{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .go{background:var(--cobalt);color:#fff;border-radius:10px;padding:11px 20px;min-height:46px;font-weight:600;text-align:center}.go:hover{filter:brightness(1.15)}.go:disabled{opacity:.55;cursor:wait}
 .alt{border:1.5px solid var(--line);border-radius:10px;padding:10px 16px;min-height:46px}.alt:hover{border-color:var(--ink)}
-.box{border:2px solid var(--cobalt);border-radius:16px;padding:20px;display:grid;gap:14px;margin-top:28px}
+.box{border:2px solid var(--cobalt);border-radius:16px;padding:20px;display:grid;gap:14px;margin-top:28px}.list .box{margin:28px 20px 20px}.plain{color:inherit}
 :root[data-theme=dark] .box{border-color:#4d70dc}@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .box{border-color:#4d70dc}}
 .person{padding:16px 0;border-top:1px solid var(--line);display:grid;gap:6px}.person .name{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 label{display:grid;gap:6px;font-weight:600;align-content:start}label .quiet{font-weight:400}label.check{display:flex;gap:10px;align-items:center;font-weight:400}label.check input{width:22px;height:22px;min-height:0;flex:none;accent-color:var(--cobalt)}

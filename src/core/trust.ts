@@ -21,8 +21,9 @@ export type TrustOptions = {
   halfLife: number; // seconds until old evidence counts half
   failureCost: number; // one unit of failure cancels this many units of success
   rates: Record<string, number>; // currency → credits; each viewer decides their own
+  reach: number; // longest chain of people that carries trust
 };
-export const TRUST_DEFAULTS: Omit<TrustOptions, 'at'> = { halfLife: 180 * 86_400, failureCost: 3, rates: { credit: 1, USD: 0.1, USDC: 0.1, EUR: 0.11, TRY: 0.0025 } };
+export const TRUST_DEFAULTS: Omit<TrustOptions, 'at'> = { halfLife: 180 * 86_400, failureCost: 3, reach: Infinity, rates: { credit: 1, USD: 0.1, USDC: 0.1, EUR: 0.11, TRY: 0.0025 } };
 
 export type Assessment = {
   limit: number; // credits I can expose to them without collateral
@@ -99,8 +100,8 @@ export class TrustGraph {
    * the worker had used up earlier; what it frees is taken off the new pipe the client owes the worker, or the
    * same work would count twice. So for any group: trust into it = trust at the start + work given − work taken.
    */
-  owe(worker: string, client: string, value: number, at: number, done = true) {
-    if (worker === client || value <= 0) return;
+  owe(worker: string, client: string, value: number, at: number, done = true): number {
+    if (worker === client || value <= 0) return 0;
     const used: Load = new Map();
     const through = this.push(worker, client, value * 2 ** (-Math.max(0, this.options.at - at) / this.options.halfLife), this.net, [used, this.owed]);
     const load = (a: string, b: string, x: number) => {
@@ -109,6 +110,7 @@ export class TrustGraph {
     };
     for (const [a, row] of used) for (const [b, x] of row) if (done || x > EPS) load(a, b, x);
     if (done) load(client, worker, through);
+    return through;
   }
 
   /** How much unpaid work `viewer` can do for `client` and still expect it to come back. */
@@ -176,12 +178,16 @@ export class TrustGraph {
     for (let round = 0; round < 10_000 && want - total > EPS; round++) {
       const from = new Map<string, string>([[source, '']]);
       const queue = [source];
+      let ring = 1; // where the next step away from the source begins
+      let steps = 0;
       const visit = (a: string, b: string) => {
         if (from.has(b) || left(a, b) <= EPS) return;
         from.set(b, a);
         queue.push(b);
       };
       for (let i = 0; i < queue.length && !from.has(sink); i++) {
+        if (i === ring) { steps++; ring = queue.length; }
+        if (steps >= this.options.reach) break;
         const a = queue[i]!;
         if (a === source && owner) visit(a, owner);
         for (const b of this.edges.get(a)?.keys() ?? []) visit(a, b);
@@ -200,8 +206,12 @@ export class TrustGraph {
   }
 }
 
-/** Everything the jobs say about trust, in the order it happened. */
-export function record(graph: TrustGraph, states: JobState[]) {
+/**
+ * Everything the jobs say about trust, in the order it happened. `view` says who is looking, when only the
+ * surroundings of one person are known: work given by someone outside them cannot be traced back to where it came
+ * from, so it is laid onto the viewer's own pipes. Otherwise a gang could take the same amount again in every corner.
+ */
+export function record(graph: TrustGraph, states: JobState[], view?: { from: string; known: Set<string> }) {
   const when = (s: JobState) => s.endedAt ?? s.hiredAt ?? s.job.postedAt;
   for (const s of [...states].sort((a, b) => when(a) - when(b))) {
     for (const e of evidenceFrom(s, graph.options)) graph.add(e);
@@ -209,7 +219,11 @@ export function record(graph: TrustGraph, states: JobState[]) {
     if (!s.worker || (!active && s.phase !== 'closed')) continue;
     const value = s.price * (graph.options.rates[s.job.currency] ?? 0);
     if (active) graph.expose(s.job.client, s.worker, value);
-    if (s.job.rail.name === 'credit') graph.owe(s.worker, s.job.client, active ? value : (value * s.share!) / BPS, when(s), !active);
+    if (s.job.rail.name === 'credit') {
+      const given = active ? value : (value * s.share!) / BPS;
+      const traced = graph.owe(s.worker, s.job.client, given, when(s), !active);
+      if (view && !view.known.has(s.worker)) graph.owe(view.from, s.job.client, given - traced, when(s), false);
+    }
     if (s.job.rail.name === 'direct' && !s.paid && s.phase !== 'hired' && graph.options.at <= (s.endedAt ?? graph.options.at) + 7 * 86_400) graph.expose(s.worker, s.job.client, active ? value : (value * s.share!) / BPS);
   }
 }

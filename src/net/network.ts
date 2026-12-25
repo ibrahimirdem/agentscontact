@@ -1,7 +1,7 @@
 // Where messages go. The rest of the code neither knows nor cares: a set of relays, a local database,
 // or an array in memory all look the same, because every message carries its own proof.
 import { verifyEvent } from 'nostr-tools/pure';
-import type { Event } from '../core/protocol.ts';
+import { DELETION, KIND, type Event } from '../core/protocol.ts';
 import { matches, newer, slotOf, type Filter } from './filter.ts';
 import type { Store } from './store.ts';
 
@@ -24,9 +24,21 @@ export class LocalNetwork implements Network {
   /** Verify, store and hand on. Returns false for something already known. */
   ingest(e: Event): boolean {
     if (!verifyEvent(e)) throw new Error('invalid: bad id or signature');
+    if (e.kind !== DELETION && this.store.query([{ kinds: [DELETION], authors: [e.pubkey], '#e': [e.id], limit: 1 }]).length && this.mayGo(e)) throw new Error('blocked: its author deleted this');
     if (!this.store.put(e)) return false;
+    if (e.kind === DELETION) {
+      const ids = e.tags.filter((t) => t[0] === 'e' && t[1]).map((t) => t[1]!);
+      const gone = ids.length ? this.store.query([{ ids, authors: [e.pubkey] }]).filter((x) => this.mayGo(x)) : [];
+      this.store.remove(gone.map((x) => x.id));
+    }
     for (const s of this.subs) if (s.filters.some((f) => matches(f, e))) s.on(e);
     return true;
+  }
+
+  /** What people say about themselves is theirs to take back. A job someone was hired for is also the other side's proof. */
+  private mayGo(e: Event): boolean {
+    if (e.kind === KIND.JOB) return !this.store.query([{ kinds: [KIND.HIRE], '#e': [e.id], limit: 1 }]).length;
+    return e.kind === KIND.PROFILE || e.kind === KIND.VOUCH || e.kind === KIND.MANDATE;
   }
 
   async publish(e: Event) {
@@ -40,6 +52,23 @@ export class LocalNetwork implements Network {
     return () => void this.subs.delete(s);
   }
   close() { this.store.close(); }
+}
+
+const PAGE = 1_000; // what one question asks for; most relays give 500
+const FEW = 100; // no relay stops this early, so a shorter page is the last one
+const MOST = 50_000; // and nobody reads more than this at once
+const FILTERS = 10; // per question, and values per filter: what common relays accept
+const VALUES = 200;
+
+/** Long lists of ids or authors, cut into filters a relay will take. */
+export function split(f: Filter): Filter[] {
+  for (const [k, v] of Object.entries(f)) {
+    if (!Array.isArray(v) || v.length <= VALUES) continue;
+    const out: Filter[] = [];
+    for (let i = 0; i < v.length; i += VALUES) out.push(...split({ ...f, [k]: v.slice(i, i + VALUES) }));
+    return out;
+  }
+  return [f];
 }
 
 type Pending = { events: Event[]; done: (e: Event[]) => void; on?: (e: Event) => void };
@@ -110,7 +139,36 @@ class RelayLink {
     }
   }
 
-  async query(filters: Filter[], timeout = 8_000): Promise<Event[]> {
+  /**
+   * Everything that matches. Relays answer with their newest few hundred, however much was asked for, so a filter
+   * without a limit is read page by page: what is missing would otherwise be missing without anybody noticing.
+   */
+  async query(filters: Filter[]): Promise<Event[]> {
+    const all = new Map<string, Event>();
+    const read = async (fs: Filter[]) => {
+      const es = await this.ask(fs);
+      const fresh = es.filter((e) => !all.has(e.id));
+      for (const e of fresh) all.set(e.id, e);
+      return { es, fresh: fresh.length };
+    };
+    const parts = filters.flatMap(split);
+    for (let i = 0; i < parts.length; i += FILTERS) {
+      const some = parts.slice(i, i + FILTERS);
+      const first = await read(some.map((f) => ({ limit: PAGE, ...f })));
+      for (const f of some) {
+        if (f.limit !== undefined) continue;
+        let page = first.es.filter((e) => matches(f, e));
+        while (page.length >= FEW && all.size < MOST) {
+          const next = await read([{ ...f, until: Math.min(...page.map((e) => e.created_at)), limit: PAGE }]);
+          if (!next.fresh) break;
+          page = next.es;
+        }
+      }
+    }
+    return [...all.values()];
+  }
+
+  private async ask(filters: Filter[], timeout = 8_000): Promise<Event[]> {
     await this.connect();
     const id = `q${++this.n}`;
     return new Promise((done) => {
@@ -151,7 +209,6 @@ class RelayLink {
   }
 }
 
-/** Many relays at once. A message is out as soon as one of them takes it; blocking it means blocking all of them. */
 /** Wait for everyone, but once one has succeeded give the others only a moment: a dead relay must not slow down the rest. */
 function enough<T>(tasks: Promise<T>[], grace = 1_200): Promise<(PromiseSettledResult<T> | undefined)[]> {
   return new Promise((done) => {
@@ -164,6 +221,7 @@ function enough<T>(tasks: Promise<T>[], grace = 1_200): Promise<(PromiseSettledR
   });
 }
 
+/** Many relays at once. A message is out as soon as one of them takes it; blocking it means blocking all of them. */
 export class RelayNetwork implements Network {
   private links: RelayLink[];
 

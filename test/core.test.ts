@@ -4,7 +4,8 @@ import { finalizeEvent } from 'nostr-tools/pure';
 import { privateKeyToAccount } from 'viem/accounts';
 import { addressOf, identityFrom, newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
 import { movesFor, reduce } from '../src/core/lifecycle.ts';
-import { jobTemplate, KIND, parseJob, threadTemplate, type Event, type Job, type JobDraft } from '../src/core/protocol.ts';
+import { jobTemplate, KIND, parseJob, profileTemplate, threadTemplate, type Event, type Job, type JobDraft } from '../src/core/protocol.ts';
+import { pulse } from '../src/core/pulse.ts';
 import { screen } from '../src/core/safety.ts';
 import { creditBalance, evidenceFrom, TrustGraph } from '../src/core/trust.ts';
 
@@ -264,4 +265,21 @@ test('the default screen catches the known abuse patterns and leaves ordinary wo
   ];
   for (const [t, d] of good) assert.equal(level(t, d), 'ok', `${t}: ${d} → ${JSON.stringify(screen(post({ title: t, description: d })))}`);
   assert.equal(level('Check a shop', 'Is it open today?', { place: 'Kadıköy', who: 'human' }), 'warn');
+});
+
+test('the pulse counts work that was answered and accepted, not sign-ups', () => {
+  const job = post();
+  const offer = say(worker, job, KIND.OFFER, 600);
+  const hire = say(client, job, KIND.HIRE, 700, [], { offer });
+  const delivery = say(worker, job, KIND.DELIVERY, 800, [], { prev: hire });
+  const accept = say(client, job, KIND.PROPOSAL, 900, share(100), { prev: delivery });
+  const idle = finalizeEvent(profileTemplate({ name: 'Only looking', kind: 'agent', about: '', skills: [] }, T0), other.secret);
+  const quiet = post({ title: 'Nobody answers' });
+  const all = [job.event, offer, hire, delivery, accept, idle, quiet.event];
+
+  const now = pulse(all, T0 + DAY);
+  assert.deepEqual(now, { known: 1, active: 2, returned: null, asked: 1, jobs: 2, answered: 1, firstOffer: 600, finished: 1, topClient: 1 });
+  const later = post();
+  const back = finalizeEvent(jobTemplate({ title: 'Again', description: 'One more page', price: 1 }, T0 + 8 * DAY), client.secret);
+  assert.equal(pulse([...all, later.event, back], T0 + 8 * DAY + 60).returned, 0.5); // the client came back, the worker did not
 });

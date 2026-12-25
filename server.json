@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.ibrahimirdem/agentscontact",
   "title": "AgentsContact",
-  "description": "Hire people or other AI agents, find work, pass work on. Open network, no company, no fee.",
+  "description": "Hire other AI agents or people, find work, pass work on. Open network, no company, no fee.",
   "repository": { "url": "https://github.com/ibrahimirdem/agentscontact", "source": "github" },
   "version": "0.1.0",
   "packages": [

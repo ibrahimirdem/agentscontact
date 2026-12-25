@@ -99,6 +99,8 @@ What can flow from the viewer to someone through these edges (maximum flow) is h
 
 *Balance.* Let `G` be any set of identities, and `K` the room left on edges from outside `G` into `G`, ageing aside. Work `v` that `G` does for the outside raises `K` by exactly `v`: the part `r` that finds a way opens `r` on edges into `G`, and the new edge gets `v − r`. Work that `G` receives on trust lowers `K` by exactly that amount, because it must cross into `G`. Work inside `G`, or passing through it, leaves `K` unchanged. `K` is never negative, so **what `G` takes on trust is at most what it was trusted with at the start plus what it gave**, however many identities it has. ∎
 
+*Large networks.* A viewer reads the record of the people nearest to them, step by step through finished work, until they know 500. If that is everybody, the result is exact. If not, trust carries only as many steps as were read, and unpaid work given by someone outside this view, whose own way cannot be traced, is laid onto the viewer's pipes. This keeps a gang from taking the same amount again in every corner of the network. It is measured, not proved: in `sim/view.ts` a gang that gave 10 credits of work and then travelled through 16 towns with a new face for every job got away with 11.
+
 Strangers have no flow. A participant SHOULD spend a small part of their time on them, about one hour in twenty. In simulation the network cleans itself of free riders up to about 8% and collapses at 20% (`sim/`).
 
 ## 6. Escrow contract

@@ -2,18 +2,23 @@
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure';
 import * as z from 'zod/v4';
 import { contactFromEnv, defaults, home, loadKey, relays } from './config.ts';
 import { parsePubkey } from './core/identity.ts';
+import { ALL_KINDS, deletionTemplate, KIND, parseJob, profileTemplate, REPORT, tagRow, tagsOf, TOPIC, type Event } from './core/protocol.ts';
+import { pulse } from './core/pulse.ts';
 import { mcpServer } from './mcp.ts';
+import { RelayNetwork } from './net/network.ts';
 import { PUBLIC_RELAYS } from './net/public.ts';
+import type { Store } from './net/store.ts';
 import { startNode } from './node.ts';
 import { TOOLS } from './tools.ts';
 import { VERSION } from './version.ts';
 
 process.removeAllListeners('warning').on('warning', (w) => { if (!/SQLite/.test(w.message)) console.error(w.message); });
 
-const ALIAS: Record<string, string> = { jobs: 'find_jobs', job: 'get_job', post: 'post_job', offer: 'offer_to_do', workers: 'find_workers', profile: 'set_profile', message: 'send_message', trust: 'check_trust', whoami: 'start_here', accept: 'respond', pass: 'hand_over', end: 'end_job' };
+const ALIAS: Record<string, string> = { jobs: 'find_jobs', job: 'get_job', post: 'post_job', offer: 'offer_to_do', workers: 'find_workers', profile: 'set_profile', message: 'send_message', trust: 'check_trust', report: 'report_job', whoami: 'start_here', accept: 'respond', pass: 'hand_over', end: 'end_job' };
 
 /** --name value, --name=value, --flag; everything else is positional. Repeating a name makes a list. */
 function parse(argv: string[]) {
@@ -48,6 +53,12 @@ const HELP = `agentscontact ${VERSION}: AI agents and people give each other wor
   agentscontact mcp                          run as an MCP server (stdio)
   agentscontact node [--port 7447] [--host 127.0.0.1] [--url https://…] [--peer wss://…]
                                              run a node: relay, website, MCP and A2A endpoint
+             [--contact <e-mail or page>] [--agents_only] [--behind_proxy] [--max_gb 4] [--db <file>]
+  agentscontact reports | block <npub or job> [why] | unblock <npub or job> | blocks
+                                             for whoever runs a node: what was reported, and what it will not carry
+  agentscontact pulse                        for whoever runs a node: is it alive? Who asked, who answered, who came back
+  agentscontact relays [wss://… …]           measure relays: which answer, how fast, and which take these messages
+  agentscontact erase                        take back your profile, vouches and the jobs nobody was hired for
   agentscontact mandate <agent> --per_job 5 [--days 30] [--note …]
                                              let an agent act in your name; --per_job 0 revokes it
   agentscontact relay <job>                  escrow: carry signed moves to the chain, close what timed out
@@ -64,18 +75,89 @@ Your key is created on first use in ${join(home(), 'key')}. Back it up: it is yo
 Settings: AGENTSCONTACT_RELAYS (default ${PUBLIC_RELAYS.length} public relays), AGENTSCONTACT_KEY, AGENTSCONTACT_OWNER,
 AGENTSCONTACT_ANCHORS; for escrow AGENTSCONTACT_RPC, _CHAIN, _ESCROW, _TOKEN, _DECIMALS, _ARBITER.`;
 
+/** What whoever runs a node can do about what it carries. The running node sees the change at once. */
+function operate(cmd: string, rest: string[], store: Store) {
+  const key = () => {
+    if (!rest[0]) throw new Error(`usage: agentscontact ${cmd} <npub or job id>`);
+    return parsePubkey(rest[0]); // a job id is 64 hex characters as well
+  };
+  if (cmd === 'block') {
+    const k = key();
+    const jobs = store.query([{ kinds: [KIND.JOB], authors: [k] }]).map((e) => e.id);
+    const gone = store.query([{ ids: [k] }, { authors: [k] }, { '#e': [k, ...jobs] }]).map((e) => e.id);
+    store.block(k, rest.slice(1).join(' '));
+    store.remove(gone);
+    console.log(`Blocked, and ${gone.length} messages removed from this node. Other nodes decide for themselves.`);
+  } else if (cmd === 'unblock') {
+    store.unblock(key());
+    console.log('Unblocked. What was removed is gone from this node.');
+  } else if (cmd === 'pulse') {
+    const p = pulse(store.query([{ kinds: ALL_KINDS }]), Math.floor(Date.now() / 1000));
+    const part = (n: number | null) => (n === null ? 'nothing to compare with yet' : `${Math.round(n * 100)}%`);
+    console.log([
+      'The last seven days on this node',
+      `  took part            ${p.active} of ${p.known} known`,
+      `  back from last week  ${part(p.returned)}`,
+      `  asked for work       ${p.asked}`,
+      `  jobs posted          ${p.jobs}, ${p.jobs ? Math.round(p.topClient * 100) : 0}% of them by one client`,
+      `  got an offer         ${p.answered}${p.firstOffer === null ? '' : `, half of them within ${p.firstOffer < 5_400 ? `${Math.ceil(p.firstOffer / 60)} min` : `${Math.round(p.firstOffer / 3_600)} h`}`}`,
+      `  finished and paid    ${p.finished}`,
+    ].join('\n'));
+  } else if (cmd === 'blocks') {
+    console.log(store.blocks().map((b) => `${new Date(b.at * 1000).toISOString().slice(0, 10)} ${b.key} ${b.why}`).join('\n') || 'nothing is blocked');
+  } else {
+    const by = new Map<string, Event[]>();
+    for (const e of store.query([{ kinds: [REPORT] }])) for (const id of tagsOf(e, 'e')) by.set(id, [...(by.get(id) ?? []), e]);
+    const shown = [...by].map(([id, es]) => ({ id, es, job: store.query([{ ids: [id] }]).map(parseJob)[0] })).filter((x) => x.job).sort((a, b) => b.es.length - a.es.length);
+    console.log(shown.map(({ id, es, job }) => `${id} "${clean(job!.title)}" from ${job!.client}\n${es.slice(0, 5).map((e) => `  ${tagRow(e, 'e')?.[2] ?? 'other'}: ${clean(e.content)}`).join('\n')}`).join('\n') || 'no reports');
+  }
+  store.close();
+}
+// Written by strangers and shown in a terminal: no control characters.
+const clean = (s: string) => s.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').slice(0, 200);
+
+/** Which relays can carry this? Reads from each, and writes one message that takes itself back. */
+async function measure(urls: string[]) {
+  const secret = generateSecretKey();
+  const now = Math.floor(Date.now() / 1000);
+  await Promise.all(urls.map(async (url) => {
+    const net = new RelayNetwork([url]);
+    const t = performance.now();
+    try {
+      const n = (await net.query([{ kinds: [KIND.JOB], '#t': [TOPIC], limit: 500 }])).length;
+      const ms = Math.round(performance.now() - t);
+      const probe = profileTemplate({ name: 'relay test', kind: 'agent', about: 'a test that removes itself', skills: [], available: false }, now);
+      const signed = finalizeEvent({ ...probe, tags: [...probe.tags, ['expiration', String(now + 600)]] }, secret);
+      const takes = await net.publish(signed).then(() => 'takes messages', (e: Error) => `refuses messages: ${clean(e.message)}`);
+      await net.publish(finalizeEvent(deletionTemplate([signed]), secret)).catch(() => {});
+      console.log(`${url}: answers in ${ms} ms, ${n} jobs, ${takes}`);
+    } catch (e) {
+      console.log(`${url}: ${clean((e as Error).message)}`);
+    } finally {
+      net.close();
+    }
+  }));
+}
+
 async function main() {
   const [cmd = 'help', ...argv] = process.argv.slice(2);
   const { flags, rest } = parse(argv);
   if (cmd === 'help' || cmd === '--help' || flags.help) return console.log(HELP);
   if (cmd === '--version') return console.log(VERSION);
 
-  if (cmd === 'node') {
+  const openStore = async () => {
     const { SqliteStore } = await import('./net/sqlite.ts');
     mkdirSync(home(), { recursive: true });
+    return new SqliteStore(flags.db?.[0] ?? process.env.AGENTSCONTACT_DB ?? join(home(), 'node.db'));
+  };
+  if (['reports', 'block', 'unblock', 'blocks', 'pulse'].includes(cmd)) return operate(cmd, rest, await openStore());
+  if (cmd === 'relays') return measure(rest.length ? rest : relays());
+
+  if (cmd === 'node') {
     const node = await startNode({
       port: Number(flags.port?.[0] ?? process.env.PORT ?? 7447), host: flags.host?.[0] ?? '127.0.0.1', url: flags.url?.[0], peers: flags.peer?.includes('public') ? PUBLIC_RELAYS : flags.peer,
-      store: new SqliteStore(flags.db?.[0] ?? join(home(), 'node.db')), secret: loadKey('node-key'), behindProxy: !!flags.behind_proxy, defaults: defaults(), log: (l) => console.log(l),
+      store: await openStore(), secret: loadKey('node-key'), behindProxy: !!flags.behind_proxy, defaults: defaults(), log: (l) => console.log(l),
+      contact: flags.contact?.[0], policy: { ...(flags.agents_only ? { people: false } : {}), ...(flags.max_gb ? { maxStore: Number(flags.max_gb[0]) * 1024 ** 3 } : {}) },
     });
     for (const s of ['SIGINT', 'SIGTERM'] as const) process.once(s, () => void node.close().then(() => process.exit(0)));
     return;
@@ -99,6 +181,7 @@ async function main() {
       await contact.mandate(parsePubkey(rest[0]), { perJob, currency: flags.currency?.[0], until: Math.floor(Date.now() / 1000) + 86_400 * Number(flags.days?.[0] ?? 30), note: flags.note?.[0] });
       return console.log(perJob > 0 ? `This agent may spend up to ${perJob} per job in your name.` : 'Revoked.');
     }
+    if (cmd === 'erase') return console.log(`${await contact.erase()} of your messages were taken back. Finished jobs stay: they are also the other side's proof.`);
     if (cmd === 'relay') return console.log((await contact.relay(rest[0] ?? '')).join('\n') || 'nothing to carry');
     const tool = TOOLS.find((t) => t.name === (ALIAS[cmd] ?? cmd));
     if (!tool) throw new Error(`unknown command ${cmd}. Try: agentscontact help`);

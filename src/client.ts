@@ -25,9 +25,9 @@ export type ContactOptions = {
   anchors?: string[]; // people whose judgement a newcomer starts from
   chain?: EscrowClient;
   trust?: Partial<Omit<TrustOptions, 'at'>>;
+  sight?: number; // how many of the people around me I look at, nearest first (500)
 };
 
-const LIMIT = 5_000;
 
 export class Contact {
   readonly me: Identity;
@@ -36,8 +36,9 @@ export class Contact {
   readonly chain?: EscrowClient;
   private readonly clock: () => number;
   private readonly anchors: string[];
+  private readonly sight: number;
   private readonly trustOptions: Partial<Omit<TrustOptions, 'at'>>;
-  private cached?: { at: number; graph: TrustGraph; states: JobState[] };
+  private cached?: { at: number; graph: TrustGraph; states: JobState[]; known: Set<string> };
 
   constructor(o: ContactOptions) {
     this.me = identityFrom(o.secret);
@@ -47,6 +48,7 @@ export class Contact {
     this.clock = o.clock ?? P.now;
     this.anchors = o.anchors ?? [];
     this.trustOptions = o.trust ?? {};
+    this.sight = o.sight ?? 500;
   }
 
   private async send(t: EventTemplate): Promise<Event> {
@@ -108,6 +110,20 @@ export class Contact {
     return this.send(P.vouchTemplate(who, amount, note, this.clock()));
   }
 
+  /** Tell the operators of the nodes that a job should not be there. Each of them decides for their own node. */
+  async report(jobId: string, reason: P.ReportReason, note = '') {
+    return this.send(P.reportTemplate((await this.job(jobId)).job, reason, note, this.clock()));
+  }
+
+  /** Take back what is mine alone: my profile, vouches, mandates, and jobs nobody was hired for. */
+  async erase(): Promise<number> {
+    const mine = await this.network.query([{ kinds: [KIND.PROFILE, KIND.VOUCH, KIND.MANDATE, KIND.JOB], authors: [this.me.pubkey] }]);
+    const jobs = new Set((await this.views(mine.map(P.parseJob).filter((j): j is Job => !!j))).filter((v) => v.worker).map((v) => v.job.id));
+    const gone = mine.filter((e) => !jobs.has(e.id));
+    for (let i = 0; i < gone.length; i += 200) await this.send(P.deletionTemplate(gone.slice(i, i + 200), '', this.clock()));
+    return gone.length;
+  }
+
   // ───────────── finding and reading jobs ─────────────
 
   async findJobs(q: { skills?: string[]; who?: 'agent' | 'human'; text?: string; rail?: string; includeRefused?: boolean; limit?: number } = {}): Promise<JobView[]> {
@@ -129,7 +145,7 @@ export class Contact {
 
   private async views(jobs: Job[]): Promise<JobView[]> {
     if (jobs.length === 0) return [];
-    const thread = await this.network.query([{ kinds: P.THREAD_KINDS, '#e': jobs.map((j) => j.id), limit: LIMIT }]);
+    const thread = await this.network.query([{ kinds: P.THREAD_KINDS, '#e': jobs.map((j) => j.id) }]);
     return Promise.all(jobs.map((j) => this.toView(reduce(j, thread, this.clock()))));
   }
 
@@ -139,7 +155,7 @@ export class Contact {
   }
 
   async job(id: string): Promise<JobView> {
-    const events = await this.network.query([{ ids: [id] }, { kinds: P.THREAD_KINDS, '#e': [id], limit: LIMIT }]);
+    const events = await this.network.query([{ ids: [id] }, { kinds: P.THREAD_KINDS, '#e': [id] }]);
     const job = events.map(P.parseJob).find((j) => j?.id === id);
     if (!job) throw new Error(`job ${id} was not found on the connected relays`);
     const s = reduce(job, events, this.clock());
@@ -286,8 +302,8 @@ export class Contact {
   async inbox(): Promise<InboxItem[]> {
     const me = this.me.pubkey;
     const mine = await this.network.query([
-      { kinds: [KIND.JOB, ...P.THREAD_KINDS], authors: [me], limit: LIMIT },
-      { kinds: [KIND.JOB, ...P.THREAD_KINDS], '#p': [me], limit: LIMIT },
+      { kinds: [KIND.JOB, ...P.THREAD_KINDS], authors: [me] },
+      { kinds: [KIND.JOB, ...P.THREAD_KINDS], '#p': [me] },
     ]);
     const ids = new Set(mine.map((e) => (e.kind === KIND.JOB ? e.id : P.ref(e, 'root'))).filter((x): x is string => !!x));
     if (ids.size === 0) return [];
@@ -306,7 +322,9 @@ export class Contact {
 
   /** A private message. Relays see that something was sent to someone, not by whom or what (NIP-17). */
   async message(to: string, text: string, about?: string): Promise<void> {
-    for (const e of nip17.wrapManyEvents(this.me.secret, [{ publicKey: to }], text, about ? `job:${about}` : undefined)) await this.network.publish(e);
+    const [mine, theirs] = nip17.wrapManyEvents(this.me.secret, [{ publicKey: to }], text, about ? `job:${about}` : undefined);
+    await this.network.publish(theirs!);
+    if (to !== this.me.pubkey) await this.network.publish(mine!).catch(() => {}); // my own copy; a node that has never heard of me need not keep it
   }
 
   async messages(limit = 50): Promise<Message[]> {
@@ -324,47 +342,73 @@ export class Contact {
 
   // ───────────── trust ─────────────
 
-  /** Everything I know, reduced: all finished jobs and the trust graph they form. */
   /** Drop what was computed about the network, because something new was seen. */
   forget(): void {
     this.cached = undefined;
   }
 
-  async world(): Promise<{ graph: TrustGraph; states: JobState[] }> {
+  /**
+   * The part of the network that can matter to me: the people nearest to me, step by step through finished work, and
+   * whoever I ask about. A small network is seen whole. In a large one trust carries only as far as I looked, so the
+   * work this takes depends on the people around me and not on how many others there are.
+   */
+  async world(about: string[] = []): Promise<{ graph: TrustGraph; states: JobState[] }> {
     const at = this.clock();
-    if (this.cached && at - this.cached.at < 30) return this.cached;
-    const events = await this.network.query([
-      { kinds: [KIND.JOB], '#t': [TOPIC], limit: LIMIT },
-      { kinds: P.THREAD_KINDS, '#t': [TOPIC], limit: LIMIT },
-      { kinds: [KIND.VOUCH], '#t': [TOPIC], limit: LIMIT },
-    ]);
-    const threads = new Map<string, Event[]>();
-    for (const e of events) {
-      const root = P.ref(e, 'root');
-      if (root && e.kind !== KIND.JOB) threads.set(root, [...(threads.get(root) ?? []), e]);
-    }
-    const graph = new TrustGraph({ ...this.trustOptions, at });
-    const states: JobState[] = [];
-    for (const e of events) {
-      const job = P.parseJob(e);
-      if (job) {
-        let s = reduce(job, threads.get(job.id) ?? [], at);
-        // Only a case before the jury ends in a way the messages alone do not show.
-        if (s.phase === 'arbitrated' && job.rail.name === 'escrow' && this.chain) s = withChain(s, await this.chain.deal(job.rail, this.termsFor(s)));
-        states.push(s);
+    if (this.cached && at - this.cached.at < 30 && about.every((k) => this.cached!.known.has(k))) return this.cached;
+    const known = new Set<string>([this.me.pubkey, ...(this.owner ? [this.owner] : []), ...this.anchors, ...about]);
+    const jobs = new Map<string, Job>();
+    const states = new Map<string, JobState>();
+    const vouches = new Map<string, P.Vouch>();
+    let edge = [...known];
+    let reach = Infinity;
+    for (let step = 0; edge.length; step++) {
+      const found = await this.network.query([
+        { kinds: [KIND.JOB, KIND.VOUCH, ...P.THREAD_KINDS], authors: edge },
+        { kinds: P.THREAD_KINDS, '#p': edge },
+      ]);
+      const roots = [...new Set(found.map((e) => (e.kind === KIND.JOB ? e.id : P.ref(e, 'root'))))].filter((id): id is string => !!id && !states.has(id));
+      if (roots.length) {
+        const threads = new Map<string, Event[]>();
+        for (const e of await this.network.query([{ kinds: [KIND.JOB], ids: roots }, { kinds: P.THREAD_KINDS, '#e': roots }])) {
+          const job = P.parseJob(e);
+          if (job) jobs.set(job.id, job);
+          else threads.set(P.ref(e, 'root')!, [...(threads.get(P.ref(e, 'root')!) ?? []), e]);
+        }
+        for (const id of roots) {
+          const job = jobs.get(id);
+          if (!job) continue;
+          let s = reduce(job, threads.get(id) ?? [], at);
+          // Only a case before the jury ends in a way the messages alone do not show.
+          if (s.phase === 'arbitrated' && job.rail.name === 'escrow' && this.chain) s = withChain(s, await this.chain.deal(job.rail, this.termsFor(s)));
+          states.set(id, s);
+        }
       }
-      const v = P.parseVouch(e);
-      if (v) graph.vouch(v);
+      // Who comes next: people somebody here really worked with. Offering, or being offered to, is not enough.
+      const next = new Map<string, number>();
+      const near = (k: string) => { if (!known.has(k)) next.set(k, (next.get(k) ?? 0) + 1); };
+      for (const e of found) {
+        const v = P.parseVouch(e);
+        if (v) { vouches.set(`${v.from}:${v.to}`, v); near(v.to); }
+      }
+      for (const id of roots) {
+        const s = states.get(id);
+        if (s?.worker) { near(s.job.client); near(s.worker); }
+      }
+      if (next.size && known.size >= this.sight) { reach = Math.max(1, step); break; }
+      edge = [...next].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, this.sight - known.size);
+      for (const k of edge) known.add(k);
     }
-    record(graph, states);
+    const graph = new TrustGraph({ reach, ...this.trustOptions, at });
+    for (const v of vouches.values()) graph.vouch(v);
     for (const a of this.anchors) if (a !== this.me.pubkey) graph.vouch({ from: this.me.pubkey, to: a, amount: 10, at, note: 'anchor' });
     if (this.owner) graph.setOwner(this.me.pubkey, this.owner);
-    this.cached = { at, graph, states };
+    record(graph, [...states.values()], { from: this.me.pubkey, known });
+    this.cached = { at, graph, states: [...states.values()], known };
     return this.cached;
   }
 
   async assess(who: string): Promise<Assessment & { creditLine: number; balance: number; jobsDone: number; jobsGiven: number }> {
-    const { graph, states } = await this.world();
+    const { graph, states } = await this.world([who]);
     const closed = states.filter((s) => s.phase === 'closed');
     return {
       ...graph.assess(this.me.pubkey, who),

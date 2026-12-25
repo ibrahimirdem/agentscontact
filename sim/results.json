@@ -127,6 +127,36 @@
    "taken_if_flow_is_used_up": 10
   }
  ],
+ "tour": [
+  {
+   "people_each_looks_at": 500,
+   "people_in_all": 48,
+   "gang_gave": 10,
+   "gang_took": 10,
+   "honest_credit_line": 3.3
+  },
+  {
+   "people_each_looks_at": 24,
+   "people_in_all": 48,
+   "gang_gave": 10,
+   "gang_took": 10,
+   "honest_credit_line": 3.3
+  },
+  {
+   "people_each_looks_at": 12,
+   "people_in_all": 48,
+   "gang_gave": 10,
+   "gang_took": 6,
+   "honest_credit_line": 4.5
+  },
+  {
+   "people_each_looks_at": 30,
+   "people_in_all": 96,
+   "gang_gave": 10,
+   "gang_took": 11,
+   "honest_credit_line": 3.3
+  }
+ ],
  "economy": [
   {
    "rule": "serve everyone",

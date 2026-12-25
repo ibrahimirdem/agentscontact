@@ -21,6 +21,10 @@ export const KIND = {
 
 export const THREAD_KINDS = [KIND.OFFER, KIND.HIRE, KIND.DELIVERY, KIND.PROPOSAL, KIND.END, KIND.PASS] as number[];
 export const ALL_KINDS = Object.values(KIND) as number[];
+/** Standard Nostr messages that belong to the work: "delete this of mine" (NIP-09), a sealed message (NIP-59), a report (NIP-56). */
+export const DELETION = 5;
+export const SEALED = 1059;
+export const REPORT = 1984;
 
 export type Who = 'any' | 'agent' | 'human';
 export type EscrowRail = {
@@ -260,3 +264,12 @@ export function parseVouch(e: Event): Vouch | undefined {
   if (e.kind !== KIND.VOUCH || !to || to === e.pubkey) return;
   return { from: e.pubkey, to, amount: num(tag(e, 'amount'), 0), at: e.created_at, note: e.content };
 }
+
+export const deletionTemplate = (events: Event[], reason = '', at = now()): EventTemplate => ({
+  kind: DELETION, created_at: at, content: reason, tags: [...events.map((e) => ['e', e.id]), ...[...new Set(events.map((e) => e.kind))].map((k) => ['k', String(k)]), ['t', TOPIC]],
+});
+
+export type ReportReason = 'illegal' | 'spam' | 'impersonation' | 'malware' | 'other';
+export const reportTemplate = (job: { id: string; client: string }, reason: ReportReason, note = '', at = now()): EventTemplate => ({
+  kind: REPORT, created_at: at, content: note, tags: [['e', job.id, reason], ['p', job.client, reason], ['t', TOPIC]],
+});

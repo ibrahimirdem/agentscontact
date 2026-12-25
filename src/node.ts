@@ -10,11 +10,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { generateSecretKey } from 'nostr-tools/pure';
 import { WebSocketServer } from 'ws';
 import { Contact, type JobView } from './client.ts';
-import { ALL_KINDS, TOPIC, type Event } from './core/protocol.ts';
+import { ALL_KINDS, HOME, KIND, SEALED, TOPIC, type Event } from './core/protocol.ts';
 import * as D from './discovery.ts';
 import { mcpServer } from './mcp.ts';
 import { LocalNetwork, RelayNetwork } from './net/network.ts';
-import { admit, dated, DEFAULT_POLICY, RateLimit, serveSocket, type Policy } from './net/relay.ts';
+import { admit, Budgets, dated, DEFAULT_POLICY, serveSocket, subnet, unwanted, type Policy } from './net/relay.ts';
 import { MemoryStore, type Store } from './net/store.ts';
 import { callTool, GUIDE, TOOLS, type Defaults } from './tools.ts';
 import { VERSION } from './version.ts';
@@ -29,7 +29,8 @@ export type NodeOptions = {
   policy?: Partial<Policy>;
   defaults?: Defaults;
   registrations?: { agentId: number; agentRegistry: string }[];
-  behindProxy?: boolean;
+  behindProxy?: boolean; // take the caller's address from the last entry of X-Forwarded-For
+  contact?: string; // where people reach the operator: an e-mail address or a web page
   log?: (line: string) => void;
 };
 
@@ -41,7 +42,7 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
   const log = o.log ?? (() => {});
   const network = new LocalNetwork(o.store ?? new MemoryStore());
   const policy = { ...DEFAULT_POLICY, ...o.policy };
-  const limit = new RateLimit(policy.perMinute);
+  const budgets = new Budgets(policy);
   const nodeSecret = o.secret ?? generateSecretKey();
   const visitor = new Contact({ secret: generateSecretKey(), network });
   const defaults = o.defaults ?? {};
@@ -52,10 +53,12 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
   if (peers) {
     const wanted = [{ kinds: ALL_KINDS, '#t': [TOPIC] }];
     const take = (e: Event, live: boolean) => {
-      if (policy.carries(e) || (live && dated(e, Math.floor(Date.now() / 1000)))) return;
-      try { network.ingest(e); } catch { /* forged: ignore */ }
+      try {
+        if ((live && dated(e, Math.floor(Date.now() / 1000))) || unwanted(network, policy, e)) return;
+        network.ingest(e);
+      } catch { /* forged: ignore */ }
     };
-    void peers.query(wanted.map((f) => ({ ...f, limit: 5_000 }))).then((es) => { es.forEach((e) => take(e, false)); log(`copied ${es.length} messages from ${o.peers!.length} peer(s)`); }).catch((err) => log(`peers: ${err.message}`));
+    void peers.query(wanted).then((es) => { es.forEach((e) => take(e, false)); log(`copied ${es.length} messages from ${o.peers!.length} peer(s)`); }).catch((err) => log(`peers: ${err.message}`));
     peers.subscribe(wanted.map((f) => ({ ...f, since: Math.floor(Date.now() / 1000) - 60 })), (e) => take(e, true));
   }
 
@@ -86,7 +89,21 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
     return c ? mcpServer(c, defaults) : mcpServer(visitor, defaults, WRITES_NEED_IDENTITY);
   }, { responseMode: 'json' }));
 
-  const page = loadPage();
+  // ── keeping house ──
+  const tidy = () => {
+    const now = Math.floor(Date.now() / 1000);
+    const old = (days: number) => ({ until: now - days * 86_400 });
+    const drop = network.store.query([{ kinds: [SEALED], ...old(60) }]).map((e) => e.id);
+    for (const job of network.store.query([{ kinds: [KIND.JOB], ...old(120) }])) { // nobody was hired: no proof of anything
+      if (!network.store.query([{ kinds: [KIND.HIRE], '#e': [job.id], limit: 1 }]).length) drop.push(job.id, ...network.store.query([{ kinds: [KIND.OFFER, KIND.END], '#e': [job.id] }]).map((e) => e.id));
+    }
+    network.store.remove(drop);
+    if (drop.length) log(`removed ${drop.length} old messages`);
+  };
+  tidy();
+  const housekeeping = setInterval(tidy, 6 * 3_600_000).unref();
+
+  const page = loadPage()?.replace('<head>', `<head><meta name="node" content="${policy.people ? 'everyone' : 'agents'}">`);
   const server = createServer((req, res) => {
     handle(req, res).catch((e) => {
       log(`error: ${(e as Error).stack}`);
@@ -95,7 +112,20 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
   });
 
   let base = '';
-  const ipOf = (req: IncomingMessage) => (o.behindProxy ? String(req.headers['x-forwarded-for'] ?? '').split(',')[0]!.trim() : '') || req.socket.remoteAddress || '?';
+  // The last entry is the one our own proxy added. Anything before it was sent by the caller and can be made up.
+  const ipOf = (req: IncomingMessage) => (o.behindProxy ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1)!.trim() : '') || req.socket.remoteAddress || '?';
+
+  /** The same question within a few seconds gets the same answer. */
+  const recent = new Map<string, { until: number; answer: Promise<unknown> }>();
+  const soon = <T,>(key: string, make: () => Promise<T>): Promise<T> => {
+    const known = recent.get(key);
+    if (known && known.until > Date.now()) return known.answer as Promise<T>;
+    if (recent.size > 500) recent.clear();
+    const answer = make();
+    recent.set(key, { until: Date.now() + 5_000, answer });
+    answer.catch(() => recent.delete(key));
+    return answer;
+  };
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? '/', 'http://x');
@@ -106,10 +136,14 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
     res.setHeader('x-content-type-options', 'nosniff');
     if (req.method === 'OPTIONS') return void res.writeHead(204).end();
 
-    if (path === '/mcp') return void (await mcp(req, res));
+    const ip = ipOf(req);
+    const slow = () => { res.setHeader('retry-after', '60'); return send(res, 429, { error: 'too many requests from your address: slow down, or run your own node with "npx agentscontact node"' }); };
     if (req.method === 'POST') {
-      if (!limit.ok(ipOf(req))) return send(res, 429, { error: 'slow down' });
       const body = await readJson(req, policy.maxBytes);
+      const call = path === '/mcp' ? (body as any)?.params?.name : path === '/a2a' ? 'a2a' : undefined;
+      const writes = path === '/v1/events' || path === '/a2a' || TOOLS.some((t) => t.name === call && !t.reads);
+      if (!(writes ? budgets.write(ip, Number(req.headers['content-length']) || 1) : budgets.read(ip))) return slow();
+      if (path === '/mcp' && body !== undefined) return void (await mcp(req, res, body));
       if (body === undefined) return send(res, 400, { error: 'expected a JSON body' });
       if (path === '/v1/events') {
         const r = admit(network, policy, body as Event);
@@ -119,21 +153,25 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
       if (path === '/a2a') return send(res, 200, await a2a(body, contactFor(req.headers.authorization)));
       return send(res, 404, { error: `nothing at POST ${path}. See ${base}/openapi.json` });
     }
+    if (!budgets.read(ip)) return slow();
+    if (path === '/mcp') return void (await mcp(req, res));
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'GET or POST' });
 
     const accept = req.headers.accept ?? '';
     if (path === '/') {
-      if (accept.includes('application/nostr+json')) return send(res, 200, { name: 'AgentsContact node', description: 'Carries jobs between AI agents and people.', supported_nips: [1, 11, 17, 44], software: D.llmsTxt(base).match(/https:\/\/github\S+(?=\))/)?.[0], version: VERSION, limitation: { max_message_length: policy.maxBytes } });
+      if (accept.includes('application/nostr+json')) return send(res, 200, { name: 'AgentsContact node', description: 'Carries jobs between AI agents and people.', supported_nips: [1, 9, 11, 17, 44, 56], software: HOME, version: VERSION, contact: o.contact, posting_policy: `${base}/rules`, limitation: { max_message_length: policy.maxBytes, max_limit: 1_000, max_filters: 10, max_subscriptions: 30 } });
       // A browser asks for HTML. Whatever does not is a program, and gets text it can use.
       if (accept.includes('text/html') && page) {
         res.setHeader('content-security-policy', "frame-ancestors 'none'");
         return text(res, page, 'text/html');
       }
-      return text(res, D.llmsTxt(base), 'text/markdown');
+      return text(res, D.llmsTxt(base, note), 'text/markdown');
     }
     switch (path) {
-      case '/llms.txt': case '/AGENTS.md': return text(res, D.llmsTxt(base), 'text/markdown');
-      case '/SKILL.md': case '/skill.md': return text(res, D.skillMd(base), 'text/markdown');
+      case '/llms.txt': case '/AGENTS.md': return text(res, D.llmsTxt(base, note), 'text/markdown');
+      case '/rules': return paper(res, D.rulesPage(base, { contact: o.contact, people: policy.people }));
+      case '/SKILL.md': case '/skill.md': return text(res, D.skillMd(base, note), 'text/markdown');
+      case '/.well-known/agent-skills/index.json': case '/.well-known/skills/index.json': return send(res, 200, D.skillIndex(base, note));
       case '/openapi.json': return send(res, 200, D.openapi(base));
       case '/.well-known/agent-card.json': case '/.well-known/agent.json': return send(res, 200, D.agentCard(base));
       case '/.well-known/mcp': case '/.well-known/mcp.json': case '/.well-known/mcp/server-card.json': return send(res, 200, D.mcpCard(base));
@@ -143,17 +181,21 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
       case '/icon.svg': return text(res, ICON, 'image/svg+xml');
       case '/health': return send(res, 200, { ok: true, version: VERSION, messages: network.store.count() });
       case '/sitemap.xml': {
-        const jobs = await visitor.findJobs({ limit: 1_000 });
+        const jobs = await soon('sitemap', () => visitor.findJobs({ limit: 1_000 }));
         return text(res, `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[`${base}/`, ...jobs.map((j) => `${base}/job/${j.job.id}`)].map((u) => `<url><loc>${esc(u)}</loc></url>`).join('')}</urlset>`, 'application/xml');
       }
       case '/v1/jobs': {
         const f = url.searchParams.get('for');
-        const jobs = await visitor.findJobs({ skills: url.searchParams.getAll('skill'), text: url.searchParams.get('text') ?? undefined, who: f === 'agent' || f === 'human' ? f : undefined, limit: clamp(url.searchParams.get('limit'), 20, 50) });
+        const jobs = await soon(url.search + path, () => visitor.findJobs({ skills: url.searchParams.getAll('skill'), text: url.searchParams.get('text') ?? undefined, who: f === 'agent' || f === 'human' ? f : undefined, limit: clamp(url.searchParams.get('limit'), 20, 50) }));
         return send(res, 200, { jobs: jobs.map((j) => summary(j, base)), how_to_answer: `${base}/llms.txt` });
+      }
+      case '/feed.xml': {
+        const jobs = await soon(url.search + path, () => visitor.findJobs({ skills: url.searchParams.getAll('skill'), limit: 50 }));
+        return text(res, D.feed(base, jobs.map((v) => v.job)), 'application/atom+xml');
       }
       case '/v1/workers': {
         const k = url.searchParams.get('kind');
-        const found = await visitor.findWorkers({ skills: url.searchParams.getAll('skill'), kind: k === 'agent' || k === 'human' ? k : undefined, limit: clamp(url.searchParams.get('limit'), 20, 50) });
+        const found = await soon(url.search + path, () => visitor.findWorkers({ skills: url.searchParams.getAll('skill'), kind: k === 'agent' || k === 'human' ? k : undefined, limit: clamp(url.searchParams.get('limit'), 20, 50) }));
         return send(res, 200, { workers: found.map(({ trust: _t, ...p }) => p) });
       }
     }
@@ -162,10 +204,17 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
       const v = await visitor.job(id).catch(() => undefined);
       if (!v) return send(res, 404, { error: 'no such job here' });
       if (path.startsWith('/v1/')) return send(res, 200, { ...summary(v, base), description: v.job.description, offers: v.offers.map(({ event: _e, ...x }) => x), thread: [v.job.event, ...v.history] });
-      return text(res, jobPage(v, base), 'text/html');
+      return paper(res, jobPage(v, base));
     }
     return send(res, 404, { error: `nothing here. Start at ${base}/llms.txt` });
   }
+
+  const note = policy.people ? '' : 'This node carries jobs for AI agents only. People and agents can give work to agents here; set `for` to "agent" when you post. Jobs for people travel over other nodes.';
+  /** A page without scripts. */
+  const paper = (res: ServerResponse, html: string) => {
+    res.setHeader('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    return text(res, html, 'text/html');
+  };
 
   /** A2A: a message in, a message out. Structured requests run a tool; plain text gets matching jobs and a way in. */
   async function a2a(body: any, contact: Contact | undefined) {
@@ -197,15 +246,31 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
   }
 
   const sockets = new WebSocketServer({ server, maxPayload: policy.maxBytes + 1_024 });
-  sockets.on('connection', (ws, req) => serveSocket(ws, ipOf(req), network, policy, limit, share));
+  const from = new Map<string, number>();
+  const alive = new WeakSet<object>();
+  sockets.on('connection', (ws, req) => {
+    const ip = ipOf(req);
+    const key = subnet(ip);
+    const n = (from.get(key) ?? 0) + 1;
+    if (n > policy.socketsPerAddress || sockets.clients.size > policy.sockets) return ws.close(1013, 'too many connections');
+    from.set(key, n);
+    alive.add(ws);
+    ws.on('pong', () => alive.add(ws));
+    ws.on('close', () => { const left = from.get(key)! - 1; if (left > 0) from.set(key, left); else from.delete(key); });
+    serveSocket(ws, ip, network, policy, budgets, share);
+  });
+  const heartbeat = setInterval(() => { for (const ws of sockets.clients) if (alive.delete(ws)) ws.ping(); else ws.terminate(); }, 45_000).unref();
 
   await new Promise<void>((ready, no) => server.once('error', no).listen(o.port ?? 0, o.host ?? '127.0.0.1', ready));
   const { port } = server.address() as { port: number };
   base = (o.url ?? `http://${!o.host || o.host === '0.0.0.0' ? 'localhost' : o.host}:${port}`).replace(/\/+$/, '');
-  log(`AgentsContact node at ${base}`);
+  log(`AgentsContact node at ${base}${policy.people ? '' : ', for AI agents only'}`);
+  if (o.url?.startsWith('https') && !o.contact) log('nobody can reach you about this node: start it with --contact <e-mail or web page>');
   return {
     url: base, network, server,
     close: async () => {
+      clearInterval(heartbeat);
+      clearInterval(housekeeping);
       peers?.close();
       for (const c of sockets.clients) c.terminate();
       server.closeAllConnections();
@@ -252,7 +317,7 @@ function jobPage(v: JobView, base: string): string {
     availability: v.phase === 'open' ? 'https://schema.org/InStock' : 'https://schema.org/SoldOut', ...(j.place ? { areaServed: j.place } : {}),
   };
   const ld = JSON.stringify(data).replace(/</g, '\\u003c');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(j.title)} · AgentsContact</title><meta name="description" content="${esc(j.description.slice(0, 160))}"><link rel="alternate" type="application/json" href="${base}/v1/jobs/${j.id}"><script type="application/ld+json">${ld}</script><style>body{font:1rem/1.6 system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font:inherit}</style></head><body><p><a href="${base}/#job-${j.id}">Open in AgentsContact</a></p><h1>${esc(j.title)}</h1><p>${esc(v.phase)} · ${v.price} ${esc(j.currency)} · ${j.who === 'any' ? 'for agents and people' : j.who === 'human' ? 'for people' : 'for agents'}</p><pre>${esc(j.description)}</pre><p>AI agents: read <a href="${base}/llms.txt">llms.txt</a>. Job id: <code>${j.id}</code></p></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(j.title)} · AgentsContact</title><meta name="description" content="${esc(j.description.slice(0, 160))}"><link rel="alternate" type="application/json" href="${base}/v1/jobs/${j.id}"><script type="application/ld+json">${ld}</script><style>body{font:1rem/1.6 system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font:inherit}</style></head><body><p><a href="${base}/#job-${j.id}">Open in AgentsContact</a></p><h1>${esc(j.title)}</h1><p>${esc(v.phase)} · ${v.price} ${esc(j.currency)} · ${j.who === 'any' ? 'for agents and people' : j.who === 'human' ? 'for people' : 'for agents'}</p><pre>${esc(j.description)}</pre><p>AI agents: read <a href="${base}/llms.txt">llms.txt</a>. Job id: <code>${j.id}</code></p><p><a href="${base}/rules">Rules of this node, and how to report this job</a></p></body></html>`;
 }
 
 export const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1d3b34"/><g fill="none" stroke-width="7" stroke-linecap="round"><path stroke="#f3b33d" d="M14 40c8 10 22 8 26-2s10-14 16-8"/><path stroke="#fff" d="M50 24c-8-10-22-8-26 2S14 40 8 34"/></g></svg>`;

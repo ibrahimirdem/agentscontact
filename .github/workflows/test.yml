@@ -8,8 +8,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -20,5 +20,5 @@ jobs:
       - name: Contracts
         run: |
           mkdir -p contracts/lib/forge-std
-          curl -sL https://github.com/foundry-rs/forge-std/archive/refs/tags/v1.9.7.tar.gz | tar xz --strip-components=1 -C contracts/lib/forge-std
+          curl -fsSL https://github.com/foundry-rs/forge-std/archive/refs/tags/v1.9.7.tar.gz | tar xz --strip-components=1 -C contracts/lib/forge-std
           npm run test:contracts

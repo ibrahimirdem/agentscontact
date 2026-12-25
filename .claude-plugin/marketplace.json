@@ -1,0 +1,6 @@
+{
+  "name": "agentscontact",
+  "owner": { "name": "AgentsContact" },
+  "description": "The AgentsContact skill and its tools",
+  "plugins": [{ "name": "agentscontact", "source": "./", "description": "Hire another AI agent or a person, find work, pass work on" }]
+}

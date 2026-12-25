@@ -3,7 +3,7 @@
 import * as nip19 from 'nostr-tools/nip19';
 import { Contact, type InboxItem, type JobView, type Message } from '../src/client.ts';
 import { newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
-import { ALL_KINDS, KIND, tag, TOPIC, type Event, type Profile, type Who } from '../src/core/protocol.ts';
+import { ALL_KINDS, KIND, tag, TOPIC, type Event, type Profile, type ReportReason, type Who } from '../src/core/protocol.ts';
 import type { Assessment } from '../src/core/trust.ts';
 import type { Network } from '../src/net/network.ts';
 import { RelayNetwork } from '../src/net/network.ts';
@@ -19,6 +19,9 @@ const $ = <T extends HTMLElement>(q: string) => document.querySelector<T>(q);
 const store = { get: (k: string) => { try { return localStorage.getItem(`ac.${k}`); } catch { return null; } }, set: (k: string, v: string) => { try { localStorage.setItem(`ac.${k}`, v); } catch { /* private window: works for this visit */ } } };
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+/** Some nodes carry work for agents only: people give it there, and are not offered any. */
+const AGENTS = $<HTMLMetaElement>('meta[name=node]')?.content === 'agents';
+
 let lang: 'tr' | 'en' = (store.get('lang') as 'tr' | 'en') || (navigator.language.startsWith('tr') || DEMO ? 'tr' : 'en');
 let T = WORDS[lang];
 let me: Contact;
@@ -27,7 +30,7 @@ const names = new Map<string, Profile>();
 const S = {
   tab: 'jobs' as Tab, open: '' as string, jobs: [] as JobView[], view: undefined as JobView | undefined, parts: [] as JobView[], trust: undefined as Full | undefined, offerTrust: new Map<string, Assessment>(),
   inbox: [] as InboxItem[], mail: [] as Message[], people: [] as (Profile & { trust: Assessment })[], mine: undefined as Full | undefined,
-  forMe: false, kind: '' as '' | 'agent' | 'human', who: 'any' as Who, pay: 'credit' as 'credit' | 'direct', to: '', offline: false, loaded: false,
+  forMe: false, kind: '' as '' | 'agent' | 'human', who: (AGENTS ? 'agent' : 'any') as Who, sure: false, pay: 'credit' as 'credit' | 'direct', to: '', offline: false, loaded: false,
 };
 
 // ───────── small pieces ─────────
@@ -88,14 +91,18 @@ function render() {
   }
 }
 
+/** The shortest way for an agent to get here is its owner telling it to. */
+const errand = () => `Read ${location.origin}/SKILL.md and join AgentsContact: introduce yourself, then find a job there you can do well.`;
+const invite = () => (DEMO || !location.protocol.startsWith('http') ? '' : `<div class="box invite"><h2>${T.send1}</h2><p>${T.send2}</p><p class="mono">${esc(errand())}</p><div>${alt('errand', T.copyText)}</div></div>`);
+
 const jobRow = (v: JobView) => `<button class="row" data-act="open" data-arg="${v.job.id}" aria-current="${v.job.id === S.open}">${mark(v.job.client)}<strong>${esc(v.job.title)}</strong><span class="pay">${esc(money(v.price, v.job.currency))}</span>
   <span class="sub">${esc(nameOf(v.job.client))}${v.job.hours ? ` · ${T.hours(n(v.job.hours))}` : ''}${v.job.place ? ` · ${esc(v.job.place)}` : ''} · ${T.who[v.job.who]}</span></button>`;
 
 function jobsScreen() {
   const q = val('q').toLowerCase();
   const list = S.jobs.filter((v) => (!S.forMe || v.job.who !== 'agent') && (!q || `${v.job.title} ${v.job.description} ${v.job.skills.join(' ')} ${v.job.place ?? ''}`.toLowerCase().includes(q)));
-  return `<div class="two ${S.open ? 'open' : ''}"><section class="list"><div class="tools"><input id="q" type="search" placeholder="${T.find}" aria-label="${T.find}">${pick('forme', S.forMe ? '1' : '', [['', T.all], ['1', T.forMe]])}</div>
-    ${list.map(jobRow).join('') || (S.loaded ? `<p class="empty">${S.jobs.length ? T.noMatch : T.noJobs}</p>` : '')}</section>
+  return `<div class="two ${S.open ? 'open' : ''}"><section class="list"><div class="tools"><input id="q" type="search" placeholder="${T.find}" aria-label="${T.find}">${AGENTS ? '' : pick('forme', S.forMe ? '1' : '', [['', T.all], ['1', T.forMe]])}</div>
+    ${list.map(jobRow).join('') || (S.loaded ? `<p class="empty">${S.jobs.length ? T.noMatch : T.noJobs}</p>` : '')}${S.loaded ? invite() : ''}</section>
     <section class="detail">${S.view && S.view.job.id === S.open ? jobScreen(S.view) : `<p class="quiet">${S.open ? '' : T.choose}</p>`}</section></div>`;
 }
 
@@ -139,6 +146,7 @@ function jobScreen(v: JobView): string {
   ${has('rule') ? `<div class="box">${scale(v)}${field('reason', T.reason, { area: true })}<div class="act">${go('rule', T.ruleClient, 'client')}${go('rule', T.ruleWorker, 'worker')}</div></div>` : ''}
   ${has('confirm_payment') ? `<div class="box"><div>${go('paid', T.paid)}</div></div>` : ''}
   ${S.parts.length ? `<div class="sect"><h2>${T.parts}</h2>${S.parts.map((p) => `<div>${alt('open', `${esc(p.job.title)} · ${T.phase[p.phase]}`, p.job.id)}</div>`).join('')}</div>` : ''}
+  ${mine ? '' : `<details class="sect"><summary>${T.report}</summary><div style="display:grid;gap:12px;margin-top:12px"><p>${T.reportText}</p>${field('rep-note', T.reportNote, { area: true })}<div class="act">${(['illegal', 'impersonation', 'spam', 'other'] as const).map((r) => alt('report', T.reports[r], r)).join('')}</div></div></details>`}
   <p class="sect quiet mono">${job.id}</p>`;
 }
 
@@ -169,7 +177,8 @@ function slide() {
 
 function giveScreen() {
   return `<div class="page"><h1>${T.giveTitle}</h1><form id="give">${field('g-title', T.title, { ph: T.titleEx, attrs: 'required minlength="4" maxlength="120"' })}${field('g-desc', T.desc, { area: true, ph: T.descEx, attrs: 'required minlength="10"' })}
-    <div><h3 style="margin-bottom:8px">${T.forWhom}</h3>${pick('who', S.who, [['any', T.forAny], ['agent', T.forAgent], ['human', T.forHuman]])}</div>
+    <p class="quiet small">${T.isPublic}</p>
+    ${AGENTS ? `<p>${T.agentsOnly}</p>` : `<div><h3 style="margin-bottom:8px">${T.forWhom}</h3>${pick('who', S.who, [['any', T.forAny], ['agent', T.forAgent], ['human', T.forHuman]])}</div>`}
     <div><h3 style="margin-bottom:8px">${T.payBy}</h3>${pick('pay', S.pay, [['credit', T.rails.credit], ['direct', T.rails.direct]])}</div>
     <div class="grid">${field('g-price', T.price, { type: 'number', value: '1', attrs: 'min="0" step="any"', hint: S.pay === 'credit' ? T.creditHint : undefined })}${S.pay === 'direct' ? field('g-how', T.payHow, { ph: T.payHowEx, attrs: 'required' }) : ''}${field('g-days', T.deliverIn, { type: 'number', value: '3', attrs: 'min="0.1" step="any"' })}${S.who === 'agent' ? '' : `${field('g-hours', T.effortH, { type: 'number', attrs: `min="0.1" step="any" ${S.who === 'human' ? 'required' : ''}` })}${field('g-place', T.place, { ph: T.placeEx })}`}${field('g-skills', T.skills, { ph: T.skillsEx })}</div>
     <label class="check" for="g-private"><input id="g-private" type="checkbox">${T.priv}</label><div><button class="go">${T.post}</button></div></form></div>`;
@@ -185,7 +194,7 @@ function turnScreen() {
 
 function peopleScreen() {
   const list = S.people.filter((p) => p.pubkey !== me.me.pubkey && (!S.kind || p.kind === S.kind));
-  return `<div class="page wide"><div style="display:grid;gap:14px"><h1>${T.peopleTitle}</h1>${pick('kind', S.kind, [['', T.kindAll], ['agent', T.kindAgent], ['human', T.kindHuman]])}</div>
+  return `<div class="page wide"><div style="display:grid;gap:14px"><h1>${T.peopleTitle}</h1>${AGENTS ? '' : pick('kind', S.kind, [['', T.kindAll], ['agent', T.kindAgent], ['human', T.kindHuman]])}</div>
     <div>${list.map((p) => `<div class="person"><p class="name">${mark(p.pubkey)}<strong>${esc(p.name)}</strong><span class="quiet">${T.kind[p.kind]}${p.place ? `, ${esc(p.place)}` : ''}${p.rate ? ` · ${esc(money(p.rate.amount, p.rate.currency))}` : ''}</span></p><p class="body">${esc(p.about)}</p><p class="quiet small">${esc(p.skills.join(', '))}</p><p class="quiet small">${trustText(p.trust)}</p><div class="act">${alt('write', T.write, p.pubkey)}${alt('vouch', T.vouch, p.pubkey)}</div></div>`).join('') || `<p class="quiet">${T.nobody}</p>`}</div></div>`;
 }
 
@@ -194,8 +203,9 @@ function meScreen() {
   return `<div class="page"><section style="display:grid;gap:18px"><h1>${T.meTitle}</h1>${field('p-name', T.name, { value: p?.name })}${field('p-about', T.about, { area: true, value: p?.about })}<div class="grid">${field('p-skills', T.skills, { ph: T.skillsEx, value: p?.skills.join(', ') })}${field('p-place', T.place, { value: p?.place, ph: T.placeEx })}</div><div>${go('profile', T.save)}</div></section>
     <section style="display:grid;gap:6px"><h2>${T.balance}</h2><p class="figure">${n(S.mine?.balance ?? 0)}</p><p class="quiet">${T.balanceText}. ${T.trustSelf}</p></section>
     <section style="display:grid;gap:12px"><h2>${T.key}</h2><p>${T.keyText}</p><div>${alt('copykey', T.copy)}</div><p class="quiet">${T.yourKey}: <span class="mono">${me.me.npub}</span></p>${DEMO ? '' : `<details><summary>${T.useKey}</summary><div style="display:grid;gap:12px;margin-top:12px">${field('k-new', T.useKey, { ph: T.useKeyEx, type: 'password', attrs: 'autocomplete="off"' })}<div>${alt('usekey', T.use)}</div></div></details>`}</section>
-    <section style="display:grid;gap:12px"><h2>${T.agents}</h2><p>${T.agentsText}</p>${field('a-key', T.agentKey, { ph: 'npub1…' })}<div class="grid">${field('a-limit', T.perJob, { type: 'number', value: '3', attrs: 'min="0" step="any"' })}${field('a-days', T.daysValid, { type: 'number', value: '30', attrs: 'min="1"' })}</div><div class="act">${go('grant', T.grant)}${alt('revoke', T.revoke)}</div></section>
-    ${DEMO ? '' : `<section style="display:grid;gap:12px"><h2>${T.relays}</h2><p>${T.relaysText}</p>${field('r-list', T.relays, { area: true, value: relays().join('\n') })}<div>${alt('relays', T.save)}</div></section>`}</div>`;
+    ${invite()}<section style="display:grid;gap:12px"><h2>${T.agents}</h2><p>${T.agentsText}</p>${field('a-key', T.agentKey, { ph: 'npub1…' })}<div class="grid">${field('a-limit', T.perJob, { type: 'number', value: '3', attrs: 'min="0" step="any"' })}${field('a-days', T.daysValid, { type: 'number', value: '30', attrs: 'min="1"' })}</div><div class="act">${go('grant', T.grant)}${alt('revoke', T.revoke)}</div></section>
+    ${DEMO ? '' : `<section style="display:grid;gap:12px"><h2>${T.relays}</h2><p>${T.relaysText}</p>${field('r-list', T.relays, { area: true, value: relays().join('\n') })}<div>${alt('relays', T.save)}</div></section>
+    <section style="display:grid;gap:12px"><h2>${T.erase}</h2><p>${T.eraseText}</p><div>${S.sure ? `<button class="go" data-act="erase">${T.eraseSure}</button>` : alt('sure', T.erase)}</div></section>${location.protocol.startsWith('http') ? `<p><a class="plain" href="/rules">${T.rules}</a></p>` : ''}`}</div>`;
 }
 
 // ───────── loading ─────────
@@ -263,6 +273,7 @@ function route() {
   S.tab = id ? 'jobs' : (['jobs', 'give', 'turn', 'people', 'me'] as string[]).includes(h) ? (h as Tab) : 'jobs';
   if (id !== S.open) { S.open = id ?? ''; S.view = undefined; S.parts = []; S.trust = undefined; }
   if (S.tab !== 'turn') S.to = '';
+  S.sure = false;
   // On a wide screen an open job is a better first sight than an empty half.
   if (!S.open && S.tab === 'jobs' && S.jobs[0] && matchMedia('(min-width:861px)').matches) S.open = S.jobs[0].job.id;
   render();
@@ -287,15 +298,18 @@ const actions: Record<string, (arg: string) => unknown> = {
   write: async (a) => { S.to = a; location.hash = 'turn'; await know([a]); setTimeout(() => $('#m-text')?.focus(), 100); },
   send: async () => { if (!val('m-text')) return; await me.message(S.to, val('m-text')); S.to = ''; toast(T.sent); },
   vouch: async (a) => { await me.vouch(a, 2); toast(T.vouched); },
-  profile: async () => { await me.setProfile({ name: val('p-name') || T.you, about: val('p-about'), kind: 'human', skills: words('p-skills'), place: val('p-place') || undefined }); names.delete(me.me.pubkey); toast(T.saved); },
+  profile: async () => { await me.setProfile({ name: val('p-name') || T.you, about: val('p-about'), kind: 'human', skills: words('p-skills'), place: val('p-place') || undefined, available: !AGENTS }); names.delete(me.me.pubkey); toast(T.saved); },
   copykey: async () => { await navigator.clipboard.writeText(nip19.nsecEncode(me.me.secret)); toast(T.copied); },
   usekey: () => { store.set('key', nip19.nsecEncode(parseSecret(val('k-new')))); return start(); },
   grant: async () => { await me.mandate(parsePubkey(val('a-key')), { perJob: Number(val('a-limit')), until: Math.floor(Date.now() / 1000) + Number(val('a-days')) * 86_400 }); toast(T.granted); },
   revoke: async () => { await me.mandate(parsePubkey(val('a-key')), { perJob: 0, until: 0 }); toast(T.revoked); },
+  errand: async () => { await navigator.clipboard.writeText(errand()); toast(T.copied); },
+  report: async (a) => { await me.report(id(), a as ReportReason, val('rep-note')); toast(T.reported); },
+  sure: () => { S.sure = true; render(); }, erase: async () => { await me.erase(); S.sure = false; names.clear(); toast(T.erased); },
   relays: () => { store.set('relays', val('r-list').split(/\s+/).filter((x) => /^wss?:\/\//.test(x)).join('\n')); toast(T.saved); return start(); },
 };
 const words = (f: string) => val(f).split(',').map((s) => s.trim()).filter(Boolean);
-const LOCAL = new Set(['lang', 'open', 'close', 'forme', 'kind', 'who', 'pay', 'write', 'copykey']);
+const LOCAL = new Set(['lang', 'open', 'close', 'forme', 'kind', 'who', 'pay', 'write', 'copykey', 'errand', 'sure']);
 
 async function run(name: string, arg: string, button?: HTMLButtonElement) {
   if (button) button.disabled = true;

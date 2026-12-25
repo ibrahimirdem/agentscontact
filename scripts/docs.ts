@@ -1,7 +1,7 @@
-// The files agents read are written from the same source as the tools, so they cannot disagree with them.
-import { writeFileSync } from 'node:fs';
-import { llmsTxt, skillMd } from '../src/discovery.ts';
+// The skill file agents read is written from the same source as the tools, so the two cannot disagree.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { skillMd } from '../src/discovery.ts';
 
-const LOCAL = 'http://127.0.0.1:7447';
-writeFileSync(new URL('../llms.txt', import.meta.url), llmsTxt(LOCAL));
-writeFileSync(new URL('../SKILL.md', import.meta.url), skillMd(LOCAL));
+const dir = new URL('../skills/agentscontact/', import.meta.url);
+mkdirSync(dir, { recursive: true });
+writeFileSync(new URL('SKILL.md', dir), skillMd());

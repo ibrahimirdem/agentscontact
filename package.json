@@ -37,8 +37,8 @@
     "dist",
     "web/dist",
     "SPEC.md",
-    "SKILL.md",
-    "llms.txt"
+    "skills",
+    "deploy"
   ],
   "scripts": {
     "build": "tsc && node web/build.mjs && node scripts/docs.ts",

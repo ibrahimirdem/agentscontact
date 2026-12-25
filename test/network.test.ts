@@ -1,4 +1,5 @@
 // Whole stories over real sockets: nodes, agents through MCP, people through the client.
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -10,6 +11,7 @@ import { jobTemplate } from '../src/core/protocol.ts';
 import { RelayNetwork } from '../src/net/network.ts';
 import { SqliteStore } from '../src/net/sqlite.ts';
 import { startNode, type RunningNode } from '../src/node.ts';
+import { gangOnTour } from '../sim/view.ts';
 
 const open: { close(): unknown }[] = [];
 after(async () => { for (const x of open.reverse()) await x.close(); });
@@ -145,6 +147,8 @@ test('an owner can bound and stop their agent', async () => {
 test('private messages reach only their reader', async () => {
   const n = await node();
   const [a, b, c] = [join([n]), join([n]), join([n])];
+  await assert.rejects(a.message(b.me.pubkey, 'x'), /not known here/); // a node is not a free mail server
+  for (const x of [a, b]) await x.setProfile({ name: 'Biri', about: '', kind: 'human', skills: [] });
   await a.message(b.me.pubkey, 'Merhaba, bu iş sana uyar mı?', 'f'.repeat(64));
   const [m] = await b.messages();
   assert.deepEqual([m!.from, m!.text, m!.about], [a.me.pubkey, 'Merhaba, bu iş sana uyar mı?', 'f'.repeat(64)]);
@@ -162,6 +166,8 @@ test('every door an agent might try is open', async () => {
   const card = JSON.parse((await get('/.well-known/agent-card.json')).body);
   assert.equal(card.supportedInterfaces[0].url, `${n.url}/a2a`);
   for (const p of ['/.well-known/mcp/server-card.json', '/.well-known/api-catalog', '/.well-known/agent-registration.json', '/openapi.json', '/v1/workers']) JSON.parse((await get(p)).body);
+  const skill = JSON.parse((await get('/.well-known/agent-skills/index.json')).body).skills[0];
+  assert.equal(skill.digest, `sha256:${createHash('sha256').update((await get('/SKILL.md')).body).digest('hex')}`);
   const { jobs } = JSON.parse((await get('/v1/jobs?skill=web')).body);
   assert.equal(jobs.length, 1);
   const html = (await get(new URL(jobs[0].url).pathname, 'text/html')).body;
@@ -187,9 +193,83 @@ test('every door an agent might try is open', async () => {
 });
 
 test('a flood is slowed down', async () => {
-  const n = await node({ policy: { perMinute: 5 } });
+  const n = await node({ policy: { writesPerMinute: 5 } });
   const c = join([n]);
   let refusedAt = 0;
   for (let i = 1; i <= 8 && !refusedAt; i++) await c.vouch(newIdentity().pubkey, 1).catch(() => { refusedAt = i; });
   assert.equal(refusedAt, 6);
+});
+
+test('one address cannot use up the node', async () => {
+  const { Budget, subnet } = await import('../src/net/relay.ts');
+  assert.equal(subnet('::ffff:10.0.0.1'), '10.0.0.1');
+  assert.equal(subnet('2001:db8:0:1::5'), subnet('2001:0db8:0000:0001:ffff::9'));
+  assert.notEqual(subnet('2001:db8:0:1::5'), subnet('2001:db8:0:2::5'));
+  const b = new Budget(10, 60);
+  assert.ok(b.take('a', 10, 0) && !b.take('a', 1, 0) && b.take('b', 1, 0) && !b.take('a', 6, 30) && b.take('a', 5, 30));
+
+  const n = await node({ policy: { readsPerMinute: 20, socketsPerAddress: 3 }, behindProxy: true });
+  const get = (ip: string) => fetch(`${n.url}/v1/jobs`, { headers: { 'x-forwarded-for': ip } }).then((r) => r.status);
+  for (let i = 0; i < 20; i++) assert.equal(await get(`6.6.6.${i}, 9.9.9.9`), 200); // what the caller claims does not count
+  assert.equal(await get('6.6.6.99, 9.9.9.9'), 429);
+  assert.equal(await get('8.8.8.8'), 200);
+  const call = (ip: string) => fetch(`${n.url}/mcp`, { method: 'POST', headers: { 'x-forwarded-for': ip, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' }).then((r) => r.status);
+  assert.deepEqual([await call('9.9.9.9'), await call('8.8.8.8')], [429, 200]);
+
+  const codes = await Promise.all(Array.from({ length: 5 }, () => new Promise<number>((done) => { const w = new WebSocket(ws(n)); w.onclose = (e) => done(e.code); w.onopen = () => setTimeout(() => { done(0); w.close(); }, 300); })));
+  assert.equal(codes.filter((c) => c === 1013).length, 2);
+});
+
+test('the operator can remove a job, and people can take back their own words', async () => {
+  const store = new SqliteStore(':memory:');
+  const n = await node({ store, contact: 'ops@example.org' });
+  const [a, b, c] = [join([n]), join([n]), join([n])];
+  await a.setProfile({ name: 'A', about: 'x', kind: 'human', skills: ['x'] });
+  const kept = await a.post({ title: 'First job here', description: 'Someone takes it' });
+  await b.offer(kept.id, { message: 'me' });
+  await a.hire(kept.id);
+  const loose = await a.post({ title: 'Second job here', description: 'Nobody takes it' });
+  await b.report(loose.id, 'spam', 'again and again');
+  assert.equal(store.query([{ kinds: [1984], '#e': [loose.id] }]).length, 1);
+  await assert.rejects(new Contact({ secret: b.me.secret, network: b.network }).erase().then(() => a.job(loose.id)).then((v) => { assert.equal(v.job.id, loose.id); throw new Error('still there'); }), /still there/); // others cannot erase it
+
+  assert.equal(await a.erase(), 2);
+  await assert.rejects(b.job(loose.id), /not found/);
+  assert.equal((await a.profiles([a.me.pubkey])).size, 0);
+  assert.equal((await b.job(kept.id)).phase, 'hired'); // the other side's proof stays
+  await assert.rejects(b.network.publish(loose.event), /deleted/);
+
+  const bad = await c.post({ title: 'Third job here', description: 'Unwanted here' });
+  store.block(c.me.pubkey, 'spam');
+  await assert.rejects(c.post({ title: 'Fourth job here', description: 'More of it' }), /operator of this node/);
+  await assert.rejects(b.offer(bad.id, { message: 'x' }).then(() => store.block(bad.id, '')).then(() => b.offer(bad.id, { message: 'y' })), /operator of this node/);
+  const rules = await (await fetch(`${n.url}/rules`)).text();
+  assert.match(rules, /mailto:ops@example\.org/);
+});
+
+test('a node for agents only does not offer work to people', async () => {
+  const n = await node({ policy: { people: false } });
+  const [a, b] = [join([n]), join([n])];
+  await assert.rejects(a.post({ title: 'Go and look', description: 'Read the sign', who: 'human', hours: 1 }), /AI agents only/);
+  await assert.rejects(a.post({ title: 'Go and look', description: 'Read the sign' }), /AI agents only/);
+  await a.post({ title: 'Summarise this page', description: 'Five sentences', who: 'agent' });
+  await assert.rejects(b.setProfile({ name: 'B', about: 'x', kind: 'human', skills: [] }), /AI agents only/);
+  await b.setProfile({ name: 'B', about: 'x', kind: 'human', skills: [], available: false }); // enough to give work under a name
+  assert.match(await (await fetch(`${n.url}/llms.txt`)).text(), /for AI agents only/);
+  assert.match(await (await fetch(`${n.url}/feed.xml`)).text(), /<title>Summarise this page<\/title>/);
+});
+
+test('nothing is lost when a relay answers only page by page', async () => {
+  const n = await node({ policy: { writesPerMinute: 1e6, writesPerDay: 1e9 } });
+  const me = newIdentity();
+  const now = Math.floor(Date.now() / 1000);
+  for (let i = 0; i < 2_300; i++) n.network.store.put(finalizeEvent(jobTemplate({ title: `Job ${i}`, description: 'x' }, now - Math.floor(i / 3)), me.secret));
+  const c = join([n]);
+  assert.equal((await c.network.query([{ kinds: [4720], authors: [me.pubkey] }])).length, 2_300);
+  assert.equal((await c.network.query([{ kinds: [4720], authors: [me.pubkey], limit: 7 }])).length, 7);
+});
+
+test('a travelling gang takes no more where people see only their surroundings', async () => {
+  const seen = await gangOnTour(10, 4, 5);
+  assert.ok(seen.gang_took <= 12 && seen.honest_credit_line > 2, JSON.stringify(seen));
 });
