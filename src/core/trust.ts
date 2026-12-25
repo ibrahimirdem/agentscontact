@@ -1,13 +1,16 @@
 // Whom can I trust, and for how much?
 //
 // A global score can always be faked: whoever can create identities for free can create reviewers for
-// free (Cheng & Friedman 2005 prove that no symmetric reputation function resists this). So there is no
-// global score here. Trust is a flow from *me*: I trust those whose work I accepted, they trust those
-// whose work they accepted, and a stranger is worth what can flow to them through those pipes.
+// free. So there is no global score here. Trust is a flow from *me*: I trust those whose work I accepted,
+// they trust those whose work they accepted, and a stranger is worth what can flow to them through those
+// pipes. The capacity of a pipe is value actually delivered and accepted. By max-flow/min-cut, what can
+// flow to a gang is at most the total of the pipes that honest people connected to it.
 //
-// The capacity of a pipe is value actually delivered and accepted. By max-flow/min-cut, a gang of any
-// number of fake accounts can never receive more than the total of the pipes that honest people
-// connected to it. To be trusted with X, first deliver X of real work to someone I can reach.
+// That alone is not enough: a gang can show me a new face for every job, and each face would get the full
+// flow again (the "parallel attack", see MeritRank, arXiv:2207.09950). So flow is used up:
+//   - what I lost to one face, or have at risk with it, keeps occupying the pipes it came through (assess);
+//   - unpaid work someone received occupies the pipes for everybody, until they work it off (creditLine).
+// The bound therefore holds for all faces of a gang together: they can take no more than they once gave.
 import type { JobState } from './lifecycle.ts';
 import { BPS } from './lifecycle.ts';
 import type { Vouch } from './protocol.ts';
@@ -48,19 +51,28 @@ export function evidenceFrom(s: JobState, o: Pick<TrustOptions, 'at' | 'rates'>)
   return out;
 }
 
+type Edge = { good: number; bad: number; vouch: number; open: number };
+type Load = Map<string, Map<string, number>>;
+const EPS = 1e-9;
+
 export class TrustGraph {
   readonly options: TrustOptions;
   /** from → to → decayed evidence */
-  private edges = new Map<string, Map<string, { good: number; bad: number; vouch: number }>>();
+  private edges = new Map<string, Map<string, Edge>>();
+  private into = new Map<string, Set<string>>();
   private owners = new Map<string, string>();
+  private owed: Load = new Map(); // pipes occupied by unpaid work
+  private risked = new Map<string, Load>(); // viewer → pipes occupied by their own losses and open jobs
 
   constructor(options: Partial<TrustOptions> & { at: number }) {
     this.options = { ...TRUST_DEFAULTS, ...options };
   }
 
-  private edge(from: string, to: string) {
+  private edge(from: string, to: string): Edge {
+    this.risked.clear();
+    (this.into.get(to) ?? this.into.set(to, new Set()).get(to)!).add(from);
     const row = this.edges.get(from) ?? this.edges.set(from, new Map()).get(from)!;
-    return row.get(to) ?? row.set(to, { good: 0, bad: 0, vouch: 0 }).get(to)!;
+    return row.get(to) ?? row.set(to, { good: 0, bad: 0, vouch: 0, open: 0 }).get(to)!;
   }
 
   add(e: Evidence) {
@@ -75,64 +87,130 @@ export class TrustGraph {
     this.edge(v.from, v.to).vouch = v.amount * 2 ** (-Math.max(0, this.options.at - v.at) / this.options.halfLife);
   }
 
+  /** `from` has this much at stake with `to` right now. */
+  expose(from: string, to: string, value: number) {
+    if (from !== to && value > 0) this.edge(from, to).open += value;
+  }
+
+  /**
+   * `worker` did unpaid work for `client` (or is still doing it: `done` false). Call in the order it happened.
+   *
+   * What the client received uses up the pipes from the worker to the client. Finished work also frees pipes that
+   * the worker had used up earlier; what it frees is taken off the new pipe the client owes the worker, or the
+   * same work would count twice. So for any group: trust into it = trust at the start + work given − work taken.
+   */
+  owe(worker: string, client: string, value: number, at: number, done = true) {
+    if (worker === client || value <= 0) return;
+    const used: Load = new Map();
+    const through = this.push(worker, client, value * 2 ** (-Math.max(0, this.options.at - at) / this.options.halfLife), this.net, [used, this.owed]);
+    const load = (a: string, b: string, x: number) => {
+      const row = this.owed.get(a) ?? this.owed.set(a, new Map()).get(a)!;
+      row.set(b, (row.get(b) ?? 0) + x);
+    };
+    for (const [a, row] of used) for (const [b, x] of row) if (done || x > EPS) load(a, b, x);
+    if (done) load(client, worker, through);
+  }
+
+  /** How much unpaid work `viewer` can do for `client` and still expect it to come back. */
+  creditLine(viewer: string, client: string): number {
+    return this.push(viewer, client, Infinity, this.net, [new Map(), this.owed]);
+  }
+
   /** An agent sees the world through its owner's eyes. */
   setOwner(agent: string, owner: string) {
+    this.risked.clear();
     this.owners.set(agent, owner);
   }
 
-  /** How much `viewer` can trust `subject`, given everything reachable from `viewer`. */
+  /** How much `viewer` can trust `subject` to deliver, given everything reachable from `viewer`. */
   assess(viewer: string, subject: string): Assessment {
     const direct = this.edges.get(viewer)?.get(subject);
-    const good = this.flow(viewer, subject, (e) => e.good + e.vouch);
-    const bad = this.flow(viewer, subject, (e) => e.bad);
+    const good = this.push(viewer, subject, Infinity, (e, last) => (last ? e.good + e.vouch : this.net(e) - e.open), [new Map(), this.risks(viewer, subject)]);
+    const bad = this.push(viewer, subject, Infinity, (e, last) => (last ? e.bad : this.net(e)), [new Map()]);
     return {
       good, bad,
-      limit: Math.max(0, good - this.options.failureCost * bad),
+      limit: Math.max(0, good - this.options.failureCost * bad - (direct?.open ?? 0)),
       quality: (good + 1) / (good + bad + 2),
       direct: { good: direct?.good ?? 0, bad: direct?.bad ?? 0 },
     };
   }
 
-  /** Max flow (Edmonds–Karp). `last` gives the capacity of edges into the subject; all others carry net trust. */
-  private flow(source: string, sink: string, last: (e: { good: number; bad: number; vouch: number }) => number): number {
-    if (source === sink) return Infinity;
-    const cap = new Map<string, Map<string, number>>();
-    const link = (a: string, b: string, c: number) => {
-      if (c <= 0) return;
-      const row = cap.get(a) ?? cap.set(a, new Map()).get(a)!;
-      row.set(b, (row.get(b) ?? 0) + c);
-      const back = cap.get(b) ?? cap.set(b, new Map()).get(b)!;
-      if (!back.has(a)) back.set(a, 0);
-    };
-    for (const [a, row] of this.edges) {
-      if (a === sink) continue;
-      for (const [b, e] of row) link(a, b, b === sink ? last(e) : e.good + e.vouch - this.options.failureCost * e.bad);
+  private net = (e: Edge) => e.good + e.vouch - this.options.failureCost * e.bad;
+
+  /** What the viewer (and their owner) lost or has at stake elsewhere, laid onto the pipes that led there. */
+  private risks(viewer: string, except: string): Load {
+    const key = `${viewer} ${this.edges.get(viewer)?.get(except) ? except : ''}`;
+    const known = this.risked.get(key);
+    if (known) return known;
+    const load: Load = new Map();
+    for (const who of [viewer, this.owners.get(viewer)]) {
+      for (const [to, e] of (who && this.edges.get(who)) || []) {
+        const beyond = this.options.failureCost * e.bad + e.open - e.good - e.vouch; // the direct pipe takes the first blow
+        if (to !== except && beyond > EPS) this.push(who!, to, beyond, (x) => this.net(x) - x.open, [load]);
+      }
     }
+    this.risked.set(key, load);
+    return load;
+  }
+
+  /**
+   * Send up to `want` from source to sink (Edmonds–Karp) and return how much fits. The first load is written to,
+   * the others are only respected. Only the part of the graph around the source is ever touched.
+   */
+  private push(source: string, sink: string, want: number, capacity: (e: Edge, last: boolean) => number, loads: Load[]): number {
+    if (source === sink) return Infinity;
+    if (![...(this.into.get(sink) ?? [])].some((a) => capacity(this.edges.get(a)!.get(sink)!, true) > EPS)) return 0;
     const owner = this.owners.get(source);
-    if (owner && owner !== sink) link(source, owner, 1e15);
+    const mine = loads[0]!;
+    const left = (a: string, b: string) => {
+      const e = this.edges.get(a)?.get(b);
+      let c = a === source && b === owner && b !== sink ? 1e15 : e ? Math.max(0, capacity(e, b === sink)) : 0;
+      for (const l of loads) c -= l.get(a)?.get(b) ?? 0;
+      return c;
+    };
+    const use = (a: string, b: string, x: number) => {
+      const row = mine.get(a) ?? mine.set(a, new Map()).get(a)!;
+      row.set(b, (row.get(b) ?? 0) + x);
+    };
     let total = 0;
-    for (let round = 0; round < 10_000; round++) {
+    for (let round = 0; round < 10_000 && want - total > EPS; round++) {
       const from = new Map<string, string>([[source, '']]);
       const queue = [source];
+      const visit = (a: string, b: string) => {
+        if (from.has(b) || left(a, b) <= EPS) return;
+        from.set(b, a);
+        queue.push(b);
+      };
       for (let i = 0; i < queue.length && !from.has(sink); i++) {
-        for (const [b, c] of cap.get(queue[i]!) ?? []) {
-          if (c > 1e-9 && !from.has(b)) {
-            from.set(b, queue[i]!);
-            queue.push(b);
-          }
-        }
+        const a = queue[i]!;
+        if (a === source && owner) visit(a, owner);
+        for (const b of this.edges.get(a)?.keys() ?? []) visit(a, b);
+        for (const l of loads) for (const b of l.get(a)?.keys() ?? []) visit(a, b); // earlier flow may be rerouted
       }
       if (!from.has(sink)) break;
-      let push = Infinity;
-      for (let v = sink; v !== source; v = from.get(v)!) push = Math.min(push, cap.get(from.get(v)!)!.get(v)!);
+      let step = want - total;
+      for (let v = sink; v !== source; v = from.get(v)!) step = Math.min(step, left(from.get(v)!, v));
       for (let v = sink; v !== source; v = from.get(v)!) {
-        const u = from.get(v)!;
-        cap.get(u)!.set(v, cap.get(u)!.get(v)! - push);
-        cap.get(v)!.set(u, (cap.get(v)!.get(u) ?? 0) + push);
+        use(from.get(v)!, v, step);
+        use(v, from.get(v)!, -step);
       }
-      total += push;
+      total += step;
     }
     return total;
+  }
+}
+
+/** Everything the jobs say about trust, in the order it happened. */
+export function record(graph: TrustGraph, states: JobState[]) {
+  const when = (s: JobState) => s.endedAt ?? s.hiredAt ?? s.job.postedAt;
+  for (const s of [...states].sort((a, b) => when(a) - when(b))) {
+    for (const e of evidenceFrom(s, graph.options)) graph.add(e);
+    const active = s.phase === 'hired' || s.phase === 'delivered' || s.phase === 'disputed' || s.phase === 'arbitrated';
+    if (!s.worker || (!active && s.phase !== 'closed')) continue;
+    const value = s.price * (graph.options.rates[s.job.currency] ?? 0);
+    if (active) graph.expose(s.job.client, s.worker, value);
+    if (s.job.rail.name === 'credit') graph.owe(s.worker, s.job.client, active ? value : (value * s.share!) / BPS, when(s), !active);
+    if (s.job.rail.name === 'direct' && !s.paid && s.phase !== 'hired' && graph.options.at <= (s.endedAt ?? graph.options.at) + 7 * 86_400) graph.expose(s.worker, s.job.client, active ? value : (value * s.share!) / BPS);
   }
 }
 

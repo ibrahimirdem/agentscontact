@@ -113,6 +113,8 @@ function expire(s: JobState, at: number): JobState {
   return s;
 }
 
+/** Is there someone who can decide when the two sides cannot? On the escrow rail the contract knows who. */
+const judged = (job: Job) => !!job.arbiter || job.rail.name === 'escrow';
 const midpoint = (s: JobState) => Math.floor((s.clientOffer! + s.workerAsk!) / 2);
 const close = (s: JobState, share: number, ending: Ending, at: number): JobState => ({ ...s, phase: 'closed', share, ending, endedAt: at, deadline: undefined, turn: undefined });
 
@@ -147,14 +149,14 @@ function step(before: JobState, e: Event, offers: Map<string, Offer>): JobState 
     if (reason === 'cancel' && s.phase === 'open' && isClient) return { ...s, phase: 'cancelled', endedAt: e.created_at };
     if (reason === 'quit' && s.phase === 'hired' && isWorker) return close(s, 0, 'quit', e.created_at);
     if (reason === 'paid' && s.phase === 'closed' && isWorker && !s.paid) return { ...s, paid: true };
-    if (reason === 'unresolved' && s.phase === 'disputed' && (isClient || isWorker) && !job.arbiter) return close(s, midpoint(s), 'unresolved', e.created_at);
+    if (reason === 'unresolved' && s.phase === 'disputed' && (isClient || isWorker) && !judged(job)) return close(s, midpoint(s), 'unresolved', e.created_at);
     return;
   }
   if (e.kind !== KIND.PROPOSAL) return;
 
   if (s.phase === 'arbitrated') {
     const winner = tag(e, 'winner');
-    if (e.pubkey !== job.arbiter || (winner !== 'client' && winner !== 'worker')) return;
+    if (job.rail.name === 'escrow' || e.pubkey !== job.arbiter || (winner !== 'client' && winner !== 'worker')) return;
     return close(s, winner === 'client' ? s.clientOffer! : s.workerAsk!, 'ruled', e.created_at);
   }
   const share = Number(tag(e, 'share'));
@@ -168,11 +170,17 @@ function step(before: JobState, e: Event, offers: Map<string, Offer>): JobState 
   if (worker ? share <= s.clientOffer! : share >= s.workerAsk!) return close(s, worker ? s.clientOffer! : s.workerAsk!, 'agreed', e.created_at);
   const moved = worker ? { ...s, workerAsk: share } : { ...s, clientOffer: share };
   if (tag(e, 'final')) {
-    if (!job.arbiter || (worker ? share > s.workerAsk! : share < s.clientOffer!)) return;
-    return { ...moved, phase: 'arbitrated', turn: undefined, deadline: e.created_at + 14 * 86_400 };
+    if (!judged(job) || (worker ? share > s.workerAsk! : share < s.clientOffer!)) return;
+    return { ...moved, phase: 'arbitrated', turn: undefined, deadline: e.created_at + 30 * 86_400 };
   }
   if (worker ? share + MIN_STEP > s.workerAsk! : share < s.clientOffer! + MIN_STEP) return;
   return { ...moved, turn: worker ? 'client' : 'worker', deadline: e.created_at + job.reply };
+}
+
+/** On the escrow rail the contract has the last word on who got what. */
+export function withChain(s: JobState, deal: { state: string; share: number; timer: number }): JobState {
+  if (deal.state !== 'closed' || (s.phase === 'closed' && s.share === deal.share)) return s;
+  return close(s, deal.share, s.phase === 'arbitrated' ? 'ruled' : 'agreed', s.endedAt ?? Math.min(deal.timer, s.history.at(-1)!.created_at));
 }
 
 export type Move = 'offer' | 'hire' | 'cancel' | 'deliver' | 'quit' | 'pass' | 'accept' | 'object' | 'counter' | 'escalate' | 'rule' | 'confirm_payment' | 'end_unresolved';
@@ -181,12 +189,12 @@ export type Move = 'offer' | 'hire' | 'cancel' | 'deliver' | 'quit' | 'pass' | '
 export function movesFor(s: JobState, me: string): Move[] {
   const client = me === s.job.client;
   const worker = me === s.worker;
-  const canEscalate = s.job.arbiter ? (['escalate'] as Move[]) : (['end_unresolved'] as Move[]);
+  const canEscalate = judged(s.job) ? (['escalate'] as Move[]) : (['end_unresolved'] as Move[]);
   if (s.phase === 'open') return client ? (s.offers.length ? ['hire', 'cancel'] : ['cancel']) : ['offer'];
   if (s.phase === 'hired') return worker ? ['deliver', ...(s.job.passable ? (['pass'] as Move[]) : []), 'quit'] : client ? ['accept'] : s.job.passable ? ['offer'] : [];
   if (s.phase === 'delivered') return client ? ['accept', 'object'] : [];
   if (s.phase === 'disputed') return client && s.turn === 'client' ? ['accept', 'counter', ...canEscalate] : worker && s.turn === 'worker' ? ['counter', ...canEscalate] : client ? ['accept'] : [];
-  if (s.phase === 'arbitrated') return me === s.job.arbiter ? ['rule'] : [];
+  if (s.phase === 'arbitrated') return me === s.job.arbiter && s.job.rail.name !== 'escrow' ? ['rule'] : [];
   if (s.phase === 'closed' && s.job.rail.name === 'direct' && worker && !s.paid && s.share! > 0) return ['confirm_payment'];
   return [];
 }

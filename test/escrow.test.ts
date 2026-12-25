@@ -66,7 +66,7 @@ before(async () => {
   escrow = await deploy(escrowAbi, escrowBytecode);
   jury = await deploy(juryAbi, juryBytecode, [escrow, usd, 1_000_000n, BigInt(DAY), BigInt(DAY), BigInt(3 * DAY)]);
 });
-after(() => { chain?.kill(); });
+after(() => { chain?.kill('SIGKILL'); });
 
 test('an agent spends its owner\'s money inside a mandate; a person without gas gets the full price', { skip }, async () => {
   const owner = await person({ money: 1_000 });
@@ -119,7 +119,8 @@ test('a silent client pays, and handing over works on the chain too', { skip }, 
 test('a disagreement goes to a drawn jury, which picks the fairer of two numbers', { skip, timeout: 60_000 }, async () => {
   const client = await person({ money: 200 });
   const worker = await person({ money: 10 });
-  const jurors = await Promise.all(Array.from({ length: 5 }, () => person({ money: 100 })));
+  const jurors: Contact[] = [];
+  for (let i = 0; i < 5; i++) jurors.push(await person({ money: 100 })); // one after another: they share the minter's nonce
   for (const j of jurors) {
     await write(j.chain!, usd, erc20Abi, 'approve', [jury, parseUnits('100', 6)]);
     await write(j.chain!, jury, juryAbi, 'join', [4]);
@@ -132,11 +133,12 @@ test('a disagreement goes to a drawn jury, which picks the fairer of two numbers
   await client.hire(job.id);
   await worker.deliver(job.id, 'clean.csv');
   await client.propose(job.id, 10, 'Half of it is missing');
-  await assert.rejects(worker.propose(job.id, 9.5 * 10.5, 'nothing is missing', false), /./); // 99.75% is less than a 1% step
+  await assert.rejects(worker.propose(job.id, 99.5, 'nothing is missing'), /at least 1%/);
+  await worker.propose(job.id, 90, 'only the footnotes are missing', true);
   const s0 = await worker.job(job.id);
+  assert.deepEqual([s0.phase, s0.onChain!.state], ['arbitrated', 'arbitrated']);
   const terms = termsOf(s0.job, s0.hiredOffer!);
   const c = worker.chain!;
-  await c.act(job.rail as EscrowRail, terms, 'escalate', 9_000);
   await write(deployer, jury, juryAbi, 'openCase', [terms]);
   const id = await c.dealId(job.rail as EscrowRail, terms);
   await rpc('anvil_mine', '0x6');
@@ -152,4 +154,6 @@ test('a disagreement goes to a drawn jury, which picks the fairer of two numbers
   await write(deployer, jury, juryAbi, 'finalize', [terms]);
   assert.equal(await balance(worker.me), 10 + 90);
   assert.equal(await balance(client.me), 200 - 90 - 3); // the side that lost pays the jury
+  const end = await client.job(job.id);
+  assert.deepEqual([end.phase, end.share, end.ending], ['closed', 9_000, 'ruled']);
 });

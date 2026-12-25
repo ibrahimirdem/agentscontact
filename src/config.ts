@@ -7,10 +7,8 @@ import { EscrowClient } from './chain/escrow.ts';
 import { Contact } from './client.ts';
 import { identityFrom, parsePubkey, parseSecret } from './core/identity.ts';
 import { RelayNetwork } from './net/network.ts';
+import { PUBLIC_RELAYS } from './net/public.ts';
 import type { Defaults } from './tools.ts';
-
-/** Public Nostr relays: independent operators, none of them ours. Any other list works as well. */
-export const PUBLIC_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net', 'wss://nostr.mom', 'wss://relay.nostr.net'];
 
 const env = process.env;
 const list = (s: string | undefined) => s?.split(',').map((x) => x.trim()).filter(Boolean) ?? [];

@@ -47,6 +47,7 @@ contract Escrow is EIP712, ReentrancyGuard {
         bool workerTurn;
         uint16 offer; // client's standing proposal, bps of the price
         uint16 ask; // worker's standing proposal, bps of the price
+        uint16 share; // what the worker finally got, once closed
         uint32 seq; // signature nonce: moves with every transition
         uint40 openedAt;
         uint40 timer;
@@ -331,6 +332,7 @@ contract Escrow is EIP712, ReentrancyGuard {
     ) internal {
         address worker = d.worker;
         d.state = State.Closed;
+        d.share = uint16(share);
         uint256 pay = uint256(t.price) * share / BPS;
         uint256 toFinder = pay * t.finderBps / BPS;
         uint256 covered = _min(workerPays, pay + t.workerBond - bondLost);

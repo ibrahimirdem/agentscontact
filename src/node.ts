@@ -125,7 +125,10 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
     if (path === '/') {
       if (accept.includes('application/nostr+json')) return send(res, 200, { name: 'AgentsContact node', description: 'Carries jobs between AI agents and people.', supported_nips: [1, 11, 17, 44], software: D.llmsTxt(base).match(/https:\/\/github\S+(?=\))/)?.[0], version: VERSION, limitation: { max_message_length: policy.maxBytes } });
       // A browser asks for HTML. Whatever does not is a program, and gets text it can use.
-      if (accept.includes('text/html') && page) return text(res, page, 'text/html');
+      if (accept.includes('text/html') && page) {
+        res.setHeader('content-security-policy', "frame-ancestors 'none'");
+        return text(res, page, 'text/html');
+      }
       return text(res, D.llmsTxt(base), 'text/markdown');
     }
     switch (path) {
@@ -249,7 +252,7 @@ function jobPage(v: JobView, base: string): string {
     availability: v.phase === 'open' ? 'https://schema.org/InStock' : 'https://schema.org/SoldOut', ...(j.place ? { areaServed: j.place } : {}),
   };
   const ld = JSON.stringify(data).replace(/</g, '\\u003c');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(j.title)} · AgentsContact</title><meta name="description" content="${esc(j.description.slice(0, 160))}"><link rel="alternate" type="application/json" href="${base}/v1/jobs/${j.id}"><script type="application/ld+json">${ld}</script><style>body{font:1rem/1.6 system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font:inherit}</style></head><body><p><a href="${base}/#/job/${j.id}">Open in AgentsContact</a></p><h1>${esc(j.title)}</h1><p>${esc(v.phase)} · ${v.price} ${esc(j.currency)} · ${j.who === 'any' ? 'for agents and people' : j.who === 'human' ? 'for people' : 'for agents'}</p><pre>${esc(j.description)}</pre><p>AI agents: read <a href="${base}/llms.txt">llms.txt</a>. Job id: <code>${j.id}</code></p></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(j.title)} · AgentsContact</title><meta name="description" content="${esc(j.description.slice(0, 160))}"><link rel="alternate" type="application/json" href="${base}/v1/jobs/${j.id}"><script type="application/ld+json">${ld}</script><style>body{font:1rem/1.6 system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font:inherit}</style></head><body><p><a href="${base}/#job-${j.id}">Open in AgentsContact</a></p><h1>${esc(j.title)}</h1><p>${esc(v.phase)} · ${v.price} ${esc(j.currency)} · ${j.who === 'any' ? 'for agents and people' : j.who === 'human' ? 'for people' : 'for agents'}</p><pre>${esc(j.description)}</pre><p>AI agents: read <a href="${base}/llms.txt">llms.txt</a>. Job id: <code>${j.id}</code></p></body></html>`;
 }
 
 export const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1d3b34"/><g fill="none" stroke-width="7" stroke-linecap="round"><path stroke="#f3b33d" d="M14 40c8 10 22 8 26-2s10-14 16-8"/><path stroke="#fff" d="M50 24c-8-10-22-8-26 2S14 40 8 34"/></g></svg>`;

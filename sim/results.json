@@ -1,0 +1,382 @@
+{
+ "jury": [
+  {
+   "attacker_stake": 0.1,
+   "seats_3": 0.028,
+   "seats_7": 0.002728,
+   "seats_15": 0.0000336,
+   "seats_31": 0
+  },
+  {
+   "attacker_stake": 0.2,
+   "seats_3": 0.104,
+   "seats_7": 0.033344,
+   "seats_15": 0.0042397,
+   "seats_31": 0.0000882
+  },
+  {
+   "attacker_stake": 0.3,
+   "seats_3": 0.216,
+   "seats_7": 0.126036,
+   "seats_15": 0.0500125,
+   "seats_31": 0.0095404
+  },
+  {
+   "attacker_stake": 0.4,
+   "seats_3": 0.352,
+   "seats_7": 0.289792,
+   "seats_15": 0.2131032,
+   "seats_31": 0.1283817
+  }
+ ],
+ "offers": [
+  {
+   "seats": 1,
+   "client_says": 41,
+   "worker_says": 79,
+   "gap": 38,
+   "worker_expects": 60,
+   "extreme_claims_would_give": 74.8
+  },
+  {
+   "seats": 3,
+   "client_says": 47,
+   "worker_says": 73,
+   "gap": 26,
+   "worker_expects": 60,
+   "extreme_claims_would_give": 84.1
+  },
+  {
+   "seats": 7,
+   "client_says": 51,
+   "worker_says": 69,
+   "gap": 18,
+   "worker_expects": 60,
+   "extreme_claims_would_give": 92.7
+  },
+  {
+   "seats": 15,
+   "client_says": 54,
+   "worker_says": 66,
+   "gap": 12,
+   "worker_expects": 60,
+   "extreme_claims_would_give": 98.2
+  },
+  {
+   "seats": 31,
+   "client_says": 56,
+   "worker_says": 64,
+   "gap": 8,
+   "worker_expects": 60,
+   "extreme_claims_would_give": 99.9
+  }
+ ],
+ "gang": [
+  {
+   "fake_reviewers": 0,
+   "average_rating": 1,
+   "rank_by_rating_of_61": 61,
+   "trusted_by_flow": 0,
+   "typical_honest": 8.8
+  },
+  {
+   "fake_reviewers": 10,
+   "average_rating": 3.67,
+   "rank_by_rating_of_61": 60,
+   "trusted_by_flow": 0,
+   "typical_honest": 9.6
+  },
+  {
+   "fake_reviewers": 100,
+   "average_rating": 4.81,
+   "rank_by_rating_of_61": 38,
+   "trusted_by_flow": 0,
+   "typical_honest": 10.9
+  },
+  {
+   "fake_reviewers": 1000,
+   "average_rating": 4.98,
+   "rank_by_rating_of_61": 38,
+   "trusted_by_flow": 0,
+   "typical_honest": 7.3
+  }
+ ],
+ "faces": [
+  {
+   "faces": 1,
+   "honest_work_done_by_gang": 10,
+   "taken_if_counted_per_name": 10,
+   "taken_if_flow_is_used_up": 10
+  },
+  {
+   "faces": 10,
+   "honest_work_done_by_gang": 10,
+   "taken_if_counted_per_name": 100,
+   "taken_if_flow_is_used_up": 10
+  },
+  {
+   "faces": 100,
+   "honest_work_done_by_gang": 10,
+   "taken_if_counted_per_name": 1000,
+   "taken_if_flow_is_used_up": 10
+  },
+  {
+   "faces": 1000,
+   "honest_work_done_by_gang": 10,
+   "taken_if_counted_per_name": 10000,
+   "taken_if_flow_is_used_up": 10
+  }
+ ],
+ "economy": [
+  {
+   "rule": "serve everyone",
+   "free_riders_start": 0.3,
+   "free_riders_end": 0.98,
+   "runs_that_collapsed": "3/3",
+   "needs_met_at_end": 0.07
+  },
+  {
+   "rule": "average rating",
+   "free_riders_start": 0.3,
+   "free_riders_end": 0.98,
+   "runs_that_collapsed": "3/3",
+   "needs_met_at_end": 0.07
+  },
+  {
+   "rule": "trust flow, 2% of time for strangers",
+   "free_riders_start": 0.3,
+   "free_riders_end": 0.01,
+   "runs_that_collapsed": "0/3",
+   "needs_met_at_end": 0.84
+  },
+  {
+   "rule": "trust flow, 5% of time for strangers",
+   "free_riders_start": 0.3,
+   "free_riders_end": 0.01,
+   "runs_that_collapsed": "0/3",
+   "needs_met_at_end": 0.84
+  },
+  {
+   "rule": "trust flow, 8% of time for strangers",
+   "free_riders_start": 0.3,
+   "free_riders_end": 0.01,
+   "runs_that_collapsed": "0/3",
+   "needs_met_at_end": 0.88
+  },
+  {
+   "rule": "trust flow, 11% of time for strangers",
+   "free_riders_start": 0.3,
+   "free_riders_end": 0.08,
+   "runs_that_collapsed": "0/3",
+   "needs_met_at_end": 0.84
+  },
+  {
+   "rule": "trust flow, 14% of time for strangers",
+   "free_riders_start": 0.3,
+   "free_riders_end": 0.27,
+   "runs_that_collapsed": "0/3",
+   "needs_met_at_end": 0.73
+  },
+  {
+   "rule": "trust flow, 20% of time for strangers",
+   "free_riders_start": 0.3,
+   "free_riders_end": 0.87,
+   "runs_that_collapsed": "3/3",
+   "needs_met_at_end": 0.14
+  }
+ ],
+ "economy_history": [
+  {
+   "rule": "serve everyone",
+   "history": [
+    0.3,
+    0.415,
+    0.581,
+    0.823,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98
+   ]
+  },
+  {
+   "rule": "average rating",
+   "history": [
+    0.3,
+    0.415,
+    0.581,
+    0.823,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98,
+    0.98
+   ]
+  },
+  {
+   "rule": "trust flow, 2% of time for strangers",
+   "history": [
+    0.3,
+    0.213,
+    0.14,
+    0.09,
+    0.057,
+    0.036,
+    0.023,
+    0.014,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01
+   ]
+  },
+  {
+   "rule": "trust flow, 5% of time for strangers",
+   "history": [
+    0.3,
+    0.241,
+    0.195,
+    0.158,
+    0.121,
+    0.092,
+    0.067,
+    0.047,
+    0.033,
+    0.022,
+    0.014,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01
+   ]
+  },
+  {
+   "rule": "trust flow, 8% of time for strangers",
+   "history": [
+    0.3,
+    0.249,
+    0.213,
+    0.187,
+    0.159,
+    0.127,
+    0.1,
+    0.08,
+    0.069,
+    0.06,
+    0.048,
+    0.043,
+    0.04,
+    0.034,
+    0.028,
+    0.025,
+    0.023,
+    0.017,
+    0.019
+   ]
+  },
+  {
+   "rule": "trust flow, 11% of time for strangers",
+   "history": [
+    0.3,
+    0.278,
+    0.258,
+    0.235,
+    0.214,
+    0.206,
+    0.19,
+    0.181,
+    0.163,
+    0.154,
+    0.148,
+    0.134,
+    0.118,
+    0.113,
+    0.109,
+    0.111,
+    0.088,
+    0.087,
+    0.082
+   ]
+  },
+  {
+   "rule": "trust flow, 14% of time for strangers",
+   "history": [
+    0.3,
+    0.297,
+    0.288,
+    0.293,
+    0.298,
+    0.298,
+    0.286,
+    0.28,
+    0.282,
+    0.277,
+    0.282,
+    0.273,
+    0.266,
+    0.257,
+    0.264,
+    0.265,
+    0.263,
+    0.265,
+    0.264
+   ]
+  },
+  {
+   "rule": "trust flow, 20% of time for strangers",
+   "history": [
+    0.3,
+    0.329,
+    0.362,
+    0.388,
+    0.407,
+    0.423,
+    0.455,
+    0.485,
+    0.508,
+    0.538,
+    0.558,
+    0.592,
+    0.61,
+    0.639,
+    0.671,
+    0.7,
+    0.739,
+    0.786,
+    0.819
+   ]
+  }
+ ]
+}

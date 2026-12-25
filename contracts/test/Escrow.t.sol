@@ -66,6 +66,7 @@ contract EscrowTest is Base {
         move(client, t, Escrow.Act.Raise, 7000);
         move(worker, t, Escrow.Act.Counter, 5000); // below the standing 60%: takes the 60%
         assertEq(gain(worker), 60e6);
+        assertEq(escrow.deals(escrow.hashTerms(t)).share, 6000);
         assertEq(gain(finder), 1.2e6);
         assertEq(gain(client), -61.2e6);
     }

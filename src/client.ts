@@ -5,11 +5,11 @@ import * as nip17 from 'nostr-tools/nip17';
 import * as nip44 from 'nostr-tools/nip44';
 import { ACT, contentHash, termsOf, type ActName, type EscrowClient } from './chain/escrow.ts';
 import { addressOf, identityFrom, type Identity } from './core/identity.ts';
-import { BPS, movesFor, reduce, type JobState, type Move } from './core/lifecycle.ts';
+import { BPS, movesFor, reduce, withChain, type JobState, type Move } from './core/lifecycle.ts';
 import * as P from './core/protocol.ts';
 import { KIND, TOPIC, type Event, type EventTemplate, type Job, type JobDraft, type Profile } from './core/protocol.ts';
 import { screen, refused, type Finding } from './core/safety.ts';
-import { creditBalance, evidenceFrom, TrustGraph, type Assessment, type TrustOptions } from './core/trust.ts';
+import { creditBalance, record, TrustGraph, type Assessment, type TrustOptions } from './core/trust.ts';
 import type { Network } from './net/network.ts';
 
 export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' };
@@ -142,12 +142,11 @@ export class Contact {
     const events = await this.network.query([{ ids: [id] }, { kinds: P.THREAD_KINDS, '#e': [id], limit: LIMIT }]);
     const job = events.map(P.parseJob).find((j) => j?.id === id);
     if (!job) throw new Error(`job ${id} was not found on the connected relays`);
-    const view = await this.toView(reduce(job, events, this.clock()));
-    if (job.rail.name === 'escrow' && this.chain && view.hiredOffer) {
-      const d = await this.chain.deal(job.rail, this.termsFor(view));
-      if (d.state !== 'none') view.onChain = { state: d.state, deadline: d.timer };
-    }
-    return view;
+    const s = reduce(job, events, this.clock());
+    if (job.rail.name !== 'escrow' || !this.chain || !s.hiredOffer) return this.toView(s);
+    const d = await this.chain.deal(job.rail, this.termsFor(s));
+    if (d.state === 'none') return this.toView(s);
+    return { ...(await this.toView(withChain(s, d))), onChain: { state: d.state, deadline: d.timer } };
   }
 
   /** Decrypt a delivery if it was sealed for me (or by me). */
@@ -326,6 +325,11 @@ export class Contact {
   // ───────────── trust ─────────────
 
   /** Everything I know, reduced: all finished jobs and the trust graph they form. */
+  /** Drop what was computed about the network, because something new was seen. */
+  forget(): void {
+    this.cached = undefined;
+  }
+
   async world(): Promise<{ graph: TrustGraph; states: JobState[] }> {
     const at = this.clock();
     if (this.cached && at - this.cached.at < 30) return this.cached;
@@ -344,24 +348,27 @@ export class Contact {
     for (const e of events) {
       const job = P.parseJob(e);
       if (job) {
-        const s = reduce(job, threads.get(job.id) ?? [], at);
+        let s = reduce(job, threads.get(job.id) ?? [], at);
+        // Only a case before the jury ends in a way the messages alone do not show.
+        if (s.phase === 'arbitrated' && job.rail.name === 'escrow' && this.chain) s = withChain(s, await this.chain.deal(job.rail, this.termsFor(s)));
         states.push(s);
-        for (const x of evidenceFrom(s, graph.options)) graph.add(x);
       }
       const v = P.parseVouch(e);
       if (v) graph.vouch(v);
     }
+    record(graph, states);
     for (const a of this.anchors) if (a !== this.me.pubkey) graph.vouch({ from: this.me.pubkey, to: a, amount: 10, at, note: 'anchor' });
     if (this.owner) graph.setOwner(this.me.pubkey, this.owner);
     this.cached = { at, graph, states };
     return this.cached;
   }
 
-  async assess(who: string): Promise<Assessment & { balance: number; jobsDone: number; jobsGiven: number }> {
+  async assess(who: string): Promise<Assessment & { creditLine: number; balance: number; jobsDone: number; jobsGiven: number }> {
     const { graph, states } = await this.world();
     const closed = states.filter((s) => s.phase === 'closed');
     return {
       ...graph.assess(this.me.pubkey, who),
+      creditLine: graph.creditLine(this.me.pubkey, who),
       balance: creditBalance(states, who),
       jobsDone: closed.filter((s) => s.worker === who && s.share! > 0).length,
       jobsGiven: closed.filter((s) => s.job.client === who && s.share! > 0).length,

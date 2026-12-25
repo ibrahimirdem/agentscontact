@@ -114,19 +114,19 @@ class RelayLink {
     await this.connect();
     const id = `q${++this.n}`;
     return new Promise((done) => {
-      const s = { filters, events: [] as Event[], done };
+      const timer = setTimeout(() => { if (this.subs.delete(id)) done(s.events); }, timeout);
+      const s = { filters, events: [] as Event[], done: (es: Event[]) => { clearTimeout(timer); done(es); } };
       this.subs.set(id, s);
       this.ws!.send(JSON.stringify(['REQ', id, ...filters]));
-      setTimeout(() => { if (this.subs.delete(id)) done(s.events); }, timeout);
     });
   }
 
   async publish(e: Event, timeout = 8_000): Promise<void> {
     await this.connect();
     const r = await new Promise<{ ok: boolean; why: string }>((settle) => {
-      this.oks.set(e.id, settle);
+      const timer = setTimeout(() => settle({ ok: false, why: 'no answer' }), timeout);
+      this.oks.set(e.id, (r) => { clearTimeout(timer); settle(r); });
       this.ws!.send(JSON.stringify(['EVENT', e]));
-      setTimeout(() => settle({ ok: false, why: 'no answer' }), timeout);
     });
     this.oks.delete(e.id);
     if (!r.ok) throw new Error(r.why || 'refused');
@@ -152,6 +152,18 @@ class RelayLink {
 }
 
 /** Many relays at once. A message is out as soon as one of them takes it; blocking it means blocking all of them. */
+/** Wait for everyone, but once one has succeeded give the others only a moment: a dead relay must not slow down the rest. */
+function enough<T>(tasks: Promise<T>[], grace = 1_200): Promise<(PromiseSettledResult<T> | undefined)[]> {
+  return new Promise((done) => {
+    const out: (PromiseSettledResult<T> | undefined)[] = tasks.map(() => undefined);
+    let left = tasks.length;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    tasks.forEach((t, i) => void t.then((value) => { out[i] = { status: 'fulfilled', value }; }, (reason) => { out[i] = { status: 'rejected', reason }; }).then(() => {
+      if (--left === 0) { clearTimeout(timer); done(out); } else if (out[i]!.status === 'fulfilled') timer ??= setTimeout(() => done([...out]), grace);
+    }));
+  });
+}
+
 export class RelayNetwork implements Network {
   private links: RelayLink[];
 
@@ -161,8 +173,8 @@ export class RelayNetwork implements Network {
   }
 
   async publish(e: Event) {
-    const results = await Promise.allSettled(this.links.map((l) => l.publish(e)));
-    const ok = this.links.filter((_, i) => results[i]!.status === 'fulfilled').map((l) => l.url);
+    const results = await enough(this.links.map((l) => l.publish(e)));
+    const ok = this.links.filter((_, i) => results[i]?.status === 'fulfilled').map((l) => l.url);
     if (ok.length === 0) {
       throw new Error(`no relay accepted the message: ${results.map((r, i) => `${this.links[i]!.url}: ${(r as PromiseRejectedResult).reason?.message}`).join('; ')}`);
     }
@@ -170,7 +182,7 @@ export class RelayNetwork implements Network {
   }
 
   async query(filters: Filter[]) {
-    const results = await Promise.allSettled(this.links.map((l) => l.query(filters)));
+    const results = (await enough(this.links.map((l) => l.query(filters)))).filter((r) => r !== undefined);
     if (results.every((r) => r.status === 'rejected')) throw new Error(`no relay is reachable: ${this.links.map((l) => l.url).join(', ')}`);
     return merge(results.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])));
   }

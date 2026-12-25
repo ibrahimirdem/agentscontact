@@ -150,6 +150,57 @@ test('a trust limit never exceeds the real work done for people I can reach, wha
   }
 });
 
+test('all faces of a gang together can take no more than the gang once gave', () => {
+  const world = () => {
+    const g = new TrustGraph({ at: T0 });
+    for (let i = 0; i < 9; i++) for (let k = 1; k < 4; k++) g.add({ from: `h${i}`, to: `h${(i + k) % 9}`, good: 50, bad: 0, at: T0 });
+    g.add({ from: 'h3', to: 'boss', good: 10, bad: 0, at: T0 }); // the gang once did ten credits of honest work
+    for (let i = 0; i < 300; i++) { g.add({ from: 'boss', to: `face${i}`, good: 1e6, bad: 0, at: T0 }); g.add({ from: `face${i}`, to: 'boss', good: 1e6, bad: 0, at: T0 }); }
+    return g;
+  };
+  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6, `${a} is not ${b}`);
+
+  // One face after another breaks its promise to h0.
+  let g = world();
+  let lost = 0;
+  near(g.assess('h0', 'face0').limit, 10);
+  for (let i = 0; i < 300; i++) {
+    const x = Math.min(3, g.assess('h0', `face${i}`).limit);
+    if (x <= 0) continue;
+    g.add({ from: 'h0', to: `face${i}`, good: 0, bad: x, at: T0 });
+    lost += x;
+  }
+  assert.ok(lost > 0 && lost <= 10 + 1e-6, `lost ${lost}`);
+
+  // All of them at once.
+  g = world();
+  let open = 0;
+  for (let i = 0; i < 300; i++) { const x = g.assess('h0', `face${i}`).limit; g.expose('h0', `face${i}`, x); open += x; }
+  near(open, 10);
+  near(g.assess('h0', 'h5').limit, 150 - 10); // honest people lose only what is at risk elsewhere
+
+  // Unpaid work counts for everyone, so asking a different person each time does not help either.
+  g = world();
+  let taken = 0;
+  for (let i = 0; i < 300; i++) { const w = `h${i % 9}`; const x = Math.min(2, g.creditLine(w, `face${i}`)); g.owe(w, `face${i}`, x, T0); taken += x; }
+  near(taken, 10);
+  g.add({ from: 'h3', to: 'boss', good: 4, bad: 0, at: T0 }); // whoever works again may ask again
+  near(g.creditLine('h0', 'face7'), 4);
+
+  // A long life of taking and working: at no time has the gang taken more than it gave.
+  let seed = 11;
+  const rnd = () => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647;
+  g = world();
+  let [gave, took] = [10, 0];
+  for (let i = 0; i < 400; i++) {
+    const [h, f] = [`h${Math.floor(rnd() * 9)}`, `face${Math.floor(rnd() * 300)}`];
+    if (rnd() < 0.4) { const v = rnd() * 3; g.owe(f, h, v, T0); g.add({ from: h, to: f, good: v, bad: 0, at: T0 }); gave += v; }
+    else { const v = Math.min(rnd() * 8, g.creditLine(h, f)); g.owe(h, f, v, T0); g.add({ from: f, to: h, good: v, bad: 0, at: T0 }); took += v; }
+    assert.ok(took <= gave + 1e-6, `took ${took}, gave ${gave}`);
+  }
+  assert.ok(took > gave * 0.9);
+});
+
 test('evidence: failure costs more than success, time heals, an agent inherits its owner', () => {
   const g = new TrustGraph({ at: T0 + 180 * DAY });
   g.add({ from: 'me', to: 'x', good: 8, bad: 0, at: T0 });
