@@ -273,3 +273,10 @@ test('a travelling gang takes no more where people see only their surroundings',
   const seen = await gangOnTour(10, 4, 5);
   assert.ok(seen.gang_took <= 12 && seen.honest_credit_line > 2, JSON.stringify(seen));
 });
+
+test('a node on the default list does not copy from itself', async () => {
+  const lines: string[] = [];
+  const n = await node({ url: 'https://work.example.org', peers: ['wss://work.example.org'], log: (l: string) => lines.push(l) });
+  await join([{ ...n, url: `http://127.0.0.1:${(n.server.address() as { port: number }).port}` }]).post({ title: 'Stay at home', description: 'Nothing to copy', price: 1 });
+  assert.ok(!lines.some((l) => l.includes('peer')), lines.join('\n'));
+});

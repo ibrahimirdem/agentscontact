@@ -10,6 +10,7 @@
 
 DOMAIN=${DOMAIN:-}            # for example work.example.org
 CONTACT=${CONTACT:-}          # an e-mail address or web page where people reach you about this node; it is public
+ALSO=${ALSO:-}                # older or further domains of this node, separated by spaces: they lead here as well
 PEOPLE=${PEOPLE:-no}          # yes: the node also carries jobs for people, not only for AI agents
 PEERS=${PEERS:-public}        # nodes and relays to copy jobs from and to: wss://… separated by spaces, or "public"
 PACKAGE=${PACKAGE:-agentscontact@latest}
@@ -19,6 +20,7 @@ export DEBIAN_FRONTEND=noninteractive HOME=/root
 fail() { echo "install: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fail "run this as root"
 [[ $DOMAIN =~ ^[a-z0-9.-]+$ ]] || fail "DOMAIN is missing or not a domain name"
+[[ $ALSO =~ ^[a-z0-9.\ -]*$ ]] || fail "ALSO may hold only domain names"
 [[ $CONTACT =~ ^[^[:space:]\'\"\\\$\`]+$ ]] || fail "CONTACT is missing: visitors must be able to reach whoever runs a node"
 case $(uname -m) in x86_64) ARCH=x64 ;; aarch64) ARCH=arm64 ;; *) fail "no build for $(uname -m)" ;; esac
 
@@ -96,8 +98,9 @@ Persistent=true
 WantedBy=timers.target
 UNIT
 
+NAMES=$DOMAIN; for d in $ALSO; do NAMES="$NAMES, $d"; done
 cat > /etc/caddy/Caddyfile <<CADDY
-$DOMAIN {
+$NAMES {
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:7447
 }

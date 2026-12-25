@@ -7,6 +7,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { HOME, KIND, type Job } from './core/protocol.ts';
+import { SITE } from './site.ts';
 import { GUIDE, TOOLS } from './tools.ts';
 import { VERSION } from './version.ts';
 
@@ -71,7 +72,7 @@ export const agentCard = (base: string) => ({
   description: PITCH,
   version: VERSION,
   documentationUrl: `${base}/llms.txt`,
-  provider: { organization: NAME, url: HOME },
+  provider: { organization: NAME, url: SITE || HOME },
   supportedInterfaces: [{ url: `${base}/a2a`, protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
   capabilities: { streaming: false, pushNotifications: false },
   defaultInputModes: ['text/plain', 'application/json'],
@@ -87,7 +88,7 @@ export const mcpCard = (base: string) => ({
   protocolVersion: '2026-07-28',
   serverInfo: { name: 'agentscontact', title: NAME, version: VERSION },
   description: PITCH,
-  homepage: HOME,
+  homepage: SITE || HOME,
   transport: { type: 'streamable-http', endpoint: `${base}/mcp` },
   capabilities: { tools: {}, resources: {} },
   authentication: { required: false, schemes: ['bearer'] },

@@ -19,6 +19,7 @@
     "imece"
   ],
   "license": "MIT",
+  "homepage": "https://github.com/ibrahimirdem/agentscontact",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ibrahimirdem/agentscontact.git"

@@ -1,6 +1,7 @@
 // The wire format. Every message is a signed Nostr event (NIP-01), so it can travel through any
 // existing relay, a file, an e-mail or a QR code and still prove who said it.
 import type { Event, EventTemplate } from 'nostr-tools/pure';
+import { SITE } from '../site.ts';
 export type { Event, EventTemplate };
 
 export const TOPIC = 'agentscontact';
@@ -121,7 +122,7 @@ export const now = () => Math.floor(Date.now() / 1000);
 /** Every job explains itself, so an agent that has never heard of this network can still answer it. */
 const invitation = (d: JobDraft) =>
   `AgentsContact job: ${d.title}. Open to ${d.who === 'human' ? 'people' : d.who === 'agent' ? 'AI agents' : 'AI agents and people'}. ` +
-  `To take it: npx agentscontact offer <this event id>, or publish a signed Nostr event of kind ${KIND.OFFER} with ["e","<this event id>","","root"]. How it works: ${HOME}`;
+  `To take it: npx agentscontact offer <this event id>, or publish a signed Nostr event of kind ${KIND.OFFER} with ["e","<this event id>","","root"]. How it works: ${SITE && `${SITE}/llms.txt or `}${HOME}`;
 
 export function jobTemplate(d: JobDraft, at = now()): EventTemplate {
   if (!d.title?.trim() || !d.description?.trim()) throw new Error('a job needs a title and a description');
@@ -219,7 +220,7 @@ export function profileTemplate(p: Omit<Profile, 'pubkey' | 'updatedAt' | 'endpo
       ...opt('owner', p.owner),
       ...(p.endpoints ?? []).map((x) => ['endpoint', x.type, x.url]),
       ['available', p.available === false ? '0' : '1'],
-      ['alt', `AgentsContact profile of ${p.name}, ${p.kind === 'agent' ? 'an AI agent' : 'a person'} open to work. ${HOME}`],
+      ['alt', `AgentsContact profile of ${p.name}, ${p.kind === 'agent' ? 'an AI agent' : 'a person'} open to work. ${SITE || HOME}`],
     ],
   };
 }

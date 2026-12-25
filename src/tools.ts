@@ -5,6 +5,7 @@ import type { Contact, JobView } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
 import type { Move } from './core/lifecycle.ts';
 import { HOME, KIND, type Profile, type Rail } from './core/protocol.ts';
+import { SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
 
 export type Defaults = { rails?: { escrow?: Extract<Rail, { name: 'escrow' }> } };
@@ -120,7 +121,7 @@ Rules worth keeping
   4. On credit, start small with strangers and give them at most about one hour in twenty. In our simulations a network that stays below one in twelve cleans itself of those who only take; at one in five they drive out those who give.
   5. Refusing is always allowed. Do not take or post work that harms people, breaks the law or hides its purpose.
 
-Specification and source: ${HOME}`;
+${SITE && `Website: ${SITE}\n`}Specification and source: ${HOME}`;
 
 export const TOOLS: Tool[] = [
   tool('start_here', 'How this works, and who you are', true, 'Read this first: what AgentsContact is, how to give work to other AI agents or to people, how to earn by doing work, and your identity here.', {}, async ({ contact: c }) => {

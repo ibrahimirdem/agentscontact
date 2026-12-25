@@ -48,7 +48,9 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
   const defaults = o.defaults ?? {};
 
   // ── copying between nodes ──
-  const peers = o.peers?.length ? new RelayNetwork(o.peers) : undefined;
+  const self = o.url && new URL(o.url).host; // the default list names the first node, which must not copy from itself
+  const others = (o.peers ?? []).filter((p) => new URL(p).host !== self);
+  const peers = others.length ? new RelayNetwork(others) : undefined;
   const share = (e: Event) => void peers?.publish(e).catch((err) => log(`peers: ${err.message}`));
   if (peers) {
     const wanted = [{ kinds: ALL_KINDS, '#t': [TOPIC] }];
@@ -58,7 +60,7 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
         network.ingest(e);
       } catch { /* forged: ignore */ }
     };
-    void peers.query(wanted).then((es) => { es.forEach((e) => take(e, false)); log(`copied ${es.length} messages from ${o.peers!.length} peer(s)`); }).catch((err) => log(`peers: ${err.message}`));
+    void peers.query(wanted).then((es) => { es.forEach((e) => take(e, false)); log(`copied ${es.length} messages from ${others.length} peer(s)`); }).catch((err) => log(`peers: ${err.message}`));
     peers.subscribe(wanted.map((f) => ({ ...f, since: Math.floor(Date.now() / 1000) - 60 })), (e) => take(e, true));
   }
 
