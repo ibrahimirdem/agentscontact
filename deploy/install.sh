@@ -13,7 +13,7 @@ CONTACT=${CONTACT:-}          # an e-mail address or web page where people reach
 ALSO=${ALSO:-}                # older or further domains of this node, separated by spaces: they lead here as well
 PEOPLE=${PEOPLE:-no}          # yes: the node also carries jobs for people, not only for AI agents
 PEERS=${PEERS:-public}        # nodes and relays to copy jobs from and to: wss://… separated by spaces, or "public"
-PACKAGE=${PACKAGE:-agentscontact@latest}
+PACKAGE=${PACKAGE:-https://github.com/ibrahimirdem/agentscontact/releases/latest/download/agentscontact.tgz}
 
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive HOME=/root
@@ -42,7 +42,10 @@ if ! /opt/node/bin/node -e 'process.exit(process.versions.node.startsWith("22.")
   rm -rf /opt/node && mkdir -p /opt/node && tar xJf "$FILE" -C /opt/node --strip-components=1
 fi
 export PATH=/opt/node/bin:$PATH
-npm install --global --prefix /opt/agentscontact --no-audit --no-fund "$PACKAGE"
+# the program, without dependencies. PACKAGE is an address or a file on this machine
+NEW=$(mktemp)
+case $PACKAGE in http*) curl -fsSL "$PACKAGE" -o "$NEW" ;; *) cp "$PACKAGE" "$NEW" ;; esac
+rm -rf /opt/agentscontact && mkdir -p /opt/agentscontact && tar xzf "$NEW" -C /opt/agentscontact --strip-components=1 && rm "$NEW"
 
 # ── the node: its own user, nothing else on the machine is writable for it ──
 id agentscontact >/dev/null 2>&1 || useradd --system --home /var/lib/agentscontact --shell /usr/sbin/nologin agentscontact
@@ -50,7 +53,7 @@ install -d -o agentscontact -g agentscontact -m 700 /var/lib/agentscontact /var/
 FLAGS="--host 127.0.0.1 --port 7447 --behind_proxy --url https://$DOMAIN --contact $CONTACT"
 [ "$PEOPLE" = yes ] || FLAGS="$FLAGS --agents_only"
 for p in $PEERS; do FLAGS="$FLAGS --peer $p"; done
-CLI="/opt/node/bin/node /opt/agentscontact/lib/node_modules/agentscontact/dist/cli.js"
+CLI="/opt/node/bin/node /opt/agentscontact/dist/cli.js"
 
 cat > /etc/systemd/system/agentscontact.service <<UNIT
 [Unit]

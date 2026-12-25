@@ -15,8 +15,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - run: npm run build
+      - run: npm run release
       - run: npm test
+      - name: The packed program runs on its own
+        run: npx -y ./release/agentscontact.tgz help
       - name: Contracts
         run: |
           mkdir -p contracts/lib/forge-std

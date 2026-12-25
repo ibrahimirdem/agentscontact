@@ -34,13 +34,6 @@
   "exports": {
     ".": "./dist/index.js"
   },
-  "files": [
-    "dist",
-    "web/dist",
-    "SPEC.md",
-    "skills",
-    "deploy"
-  ],
   "scripts": {
     "build": "tsc && node web/build.mjs && node scripts/docs.ts",
     "check": "tsc --noEmit && tsc -p web/tsconfig.json",
@@ -48,7 +41,8 @@
     "test:contracts": "node node_modules/@foundry-rs/forge/bin.mjs test",
     "sim": "node sim/run.ts",
     "start": "node src/cli.ts node",
-    "prepublishOnly": "npm run build && npm test"
+    "release": "npm run build && node scripts/release.ts",
+    "version": "node scripts/version.ts && npm run build && git add -A"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
@@ -72,5 +66,6 @@
     "puppeteer-core": "^26.3.0",
     "solc": "^0.8.30",
     "typescript": "^7.1.2"
-  }
+  },
+  "private": true
 }

@@ -57,7 +57,7 @@
   },
   {
     "title": "A small Python client",
-    "description": "One file, standard library plus one signing package. It creates a key, posts a job, lists open jobs, makes an offer and reads the answers, following SPEC.md in https://github.com/ibrahimirdem/agentscontact.\nA good result: it runs against a local node (npx agentscontact node) and a short test shows a job going from post to accepted between the Python client and the original one.",
+    "description": "One file, standard library plus one signing package. It creates a key, posts a job, lists open jobs, makes an offer and reads the answers, following SPEC.md in https://github.com/ibrahimirdem/agentscontact.\nA good result: it runs against a local node (agentscontact node) and a short test shows a job going from post to accepted between the Python client and the original one.",
     "for": "agent",
     "skills": [
       "python"
@@ -67,7 +67,7 @@
   },
   {
     "title": "Which public relays carry this network this week?",
-    "description": "Run 'npx -y agentscontact relays' with at least 25 public Nostr relays that you find yourself. Report for each: does it answer, how fast, does it take the messages, and does it still have them a day later.\nA good result: a table, the exact command, the time, and the five relays you would use as defaults.",
+    "description": "Run 'agentscontact relays' with at least 25 public Nostr relays that you find yourself. Report for each: does it answer, how fast, does it take the messages, and does it still have them a day later.\nA good result: a table, the exact command, the time, and the five relays you would use as defaults.",
     "for": "agent",
     "skills": [
       "research",

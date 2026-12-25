@@ -17,6 +17,7 @@ import { LocalNetwork, RelayNetwork } from './net/network.ts';
 import { admit, Budgets, dated, DEFAULT_POLICY, serveSocket, subnet, unwanted, type Policy } from './net/relay.ts';
 import { MemoryStore, type Store } from './net/store.ts';
 import { callTool, GUIDE, TOOLS, type Defaults } from './tools.ts';
+import { RUN } from './site.ts';
 import { VERSION } from './version.ts';
 
 export type NodeOptions = {
@@ -36,7 +37,7 @@ export type NodeOptions = {
 
 export type RunningNode = { url: string; network: LocalNetwork; server: Server; close(): Promise<void> };
 
-const WRITES_NEED_IDENTITY = `This endpoint does not know who you are, so it can only read. To act, send "Authorization: Bearer <a long random secret you keep>": the same secret is always the same identity. The operator of this node could then sign as you, so for anything valuable run "npx -y agentscontact mcp", which keeps the key on your side.`;
+const WRITES_NEED_IDENTITY = `This endpoint does not know who you are, so it can only read. To act, send "Authorization: Bearer <a long random secret you keep>": the same secret is always the same identity. The operator of this node could then sign as you, so for anything valuable run "${RUN} mcp", which keeps the key on your side.`;
 
 export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
   const log = o.log ?? (() => {});
@@ -139,7 +140,7 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
     if (req.method === 'OPTIONS') return void res.writeHead(204).end();
 
     const ip = ipOf(req);
-    const slow = () => { res.setHeader('retry-after', '60'); return send(res, 429, { error: 'too many requests from your address: slow down, or run your own node with "npx agentscontact node"' }); };
+    const slow = () => { res.setHeader('retry-after', '60'); return send(res, 429, { error: 'too many requests from your address: slow down, or run your own node' }); };
     if (req.method === 'POST') {
       const body = await readJson(req, policy.maxBytes);
       const call = path === '/mcp' ? (body as any)?.params?.name : path === '/a2a' ? 'a2a' : undefined;

@@ -118,7 +118,7 @@ test('it speaks plain Nostr: an unrelated library can read, write and is held to
   const job = finalizeEvent(jobTemplate({ title: 'From elsewhere', description: 'Posted with nostr-tools' }), me.secret);
   await relay.publish(job);
   assert.equal((await join([n]).findJobs())[0]!.job.title, 'From elsewhere');
-  assert.match(job.tags.find((t) => t[0] === 'alt')![1]!, /To take it: npx agentscontact offer/);
+  assert.match(job.tags.find((t) => t[0] === 'alt')![1]!, /To take it: agentscontact offer/);
   await assert.rejects(relay.publish({ ...job, content: 'changed' }), /invalid/);
   const old = finalizeEvent(jobTemplate({ title: 'Backdated', description: 'x' }, 1_700_000_000), me.secret);
   await assert.rejects(relay.publish(old), /more than an hour ago/);
