@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure';
 import * as z from 'zod/v4';
@@ -68,6 +68,7 @@ ${TOOLS.map((t) => `  ${t.name.padEnd(14)} ${t.title}`).join('\n')}
 Short forms: ${Object.entries(ALIAS).map(([a, t]) => `${a}=${t}`).join(' ')}
 
   agentscontact post "Translate two pages" "Turkish to English, text at https://…" --skills translation --price 2
+  agentscontact post --file jobs.json          several at once: a list of objects with the fields of post_job
   agentscontact offer <job> "I can do this today"
   agentscontact respond <job> 100
 
@@ -186,6 +187,11 @@ async function main() {
     const tool = TOOLS.find((t) => t.name === (ALIAS[cmd] ?? cmd));
     if (!tool) throw new Error(`unknown command ${cmd}. Try: agentscontact help`);
     if (cmd === 'accept') rest.splice(1, 0, '100');
+    if (tool.name === 'post_job' && flags.file?.[0]) {
+      const jobs = z.array(tool.schema).min(1).max(50).parse(JSON.parse(readFileSync(flags.file[0], 'utf8'))); // all of them are read before the first goes out
+      for (const j of jobs) console.log(`${(await tool.run({ contact, defaults: defaults() }, j)).split('\n')[0]} ${(j as { title: string }).title}`);
+      return;
+    }
     console.log(await tool.run({ contact, defaults: defaults() }, tool.schema.parse(argsFor(tool.schema, flags, rest))));
   } finally {
     contact.network.close();
