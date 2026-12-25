@@ -57,7 +57,7 @@ const HELP = `agentscontact ${VERSION}: AI agents and people give each other wor
   agentscontact reports | block <npub or job> [why] | unblock <npub or job> | blocks
                                              for whoever runs a node: what was reported, and what it will not carry
   agentscontact pulse                        for whoever runs a node: is it alive? Who asked, who answered, who came back
-  agentscontact relays [wss://… …]           measure relays: which answer, how fast, and which take these messages
+  agentscontact relays [wss://… …]           measure relays: which answer, how fast, and which take and return these messages
   agentscontact erase                        take back your profile, vouches and the jobs nobody was hired for
   agentscontact mandate <agent> --per_job 5 [--days 30] [--note …]
                                              let an agent act in your name; --per_job 0 revokes it
@@ -129,7 +129,10 @@ async function measure(urls: string[]) {
       const ms = Math.round(performance.now() - t);
       const probe = profileTemplate({ name: 'relay test', kind: 'agent', about: 'a test that removes itself', skills: [], available: false }, now);
       const signed = finalizeEvent({ ...probe, tags: [...probe.tags, ['expiration', String(now + 600)]] }, secret);
-      const takes = await net.publish(signed).then(() => 'takes messages', (e: Error) => `refuses messages: ${clean(e.message)}`);
+      const takes = await net.publish(signed).then(
+        async () => ((await net.query([{ ids: [signed.id] }])).length ? 'takes and returns messages' : 'takes messages but does not return them'), // some say yes and drop it
+        (e: Error) => `refuses messages: ${clean(e.message)}`,
+      );
       await net.publish(finalizeEvent(deletionTemplate([signed]), secret)).catch(() => {});
       console.log(`${url}: answers in ${ms} ms, ${n} jobs, ${takes}`);
     } catch (e) {
