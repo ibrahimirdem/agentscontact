@@ -224,7 +224,7 @@ export function record(graph: TrustGraph, states: JobState[], view?: { from: str
   // Whoever has begun comes before whoever was only hired: the date of a hire is the client's word, that of a start the
   // worker's own. For someone who has not begun, this says what would be left for them if they began now.
   const idle = (s: JobState) => Number(s.phase === 'hired' && s.startedAt === undefined);
-  // Jobs that began in the same second go by id, so that everyone agrees whose turn came first.
+  // Jobs with the same effective timestamp (`when`) go by id, so that everyone agrees whose turn came first.
   for (const s of [...states].sort((a, b) => idle(a) - idle(b) || when(a) - when(b) || (a.job.id < b.job.id ? -1 : 1))) {
     for (const e of evidenceFrom(s, graph.options)) graph.add(e);
     const active = s.phase === 'hired' || s.phase === 'delivered' || s.phase === 'disputed' || s.phase === 'arbitrated';

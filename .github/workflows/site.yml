@@ -1,9 +1,11 @@
 # agents.cevapnokta.com is plain files on GitHub Pages: nothing to rent, nothing to keep running. The page reads the relays itself;
-# this run renews what programs and search engines read. GitHub stops hourly runs after 60 days without a commit and says so by mail.
+# this run renews what programs and search engines read. GitHub starts only some of the runs a schedule asks for (3 in the first 15 hours,
+# up to 7 hours apart), so this asks three times an hour. The postbox forgets after 12 hours, so no gap may be longer than that.
+# GitHub stops scheduled runs after 60 days without a commit and says so by mail.
 name: site
 on:
   schedule:
-    - cron: '23 * * * *'
+    - cron: '7,27,47 * * * *'
   workflow_dispatch:
   push:
     branches: [main]

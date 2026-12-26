@@ -73,6 +73,7 @@ test('an agent hires a person through MCP, and the person does it with the plain
   assert.match(read.text, /^title: .*\naccepted if:\n<stranger-text>\nA photo of the door is there\n/m); // the first thing a worker reads
   assert.match((await ai('post_job', { title: 'No measure', description: 'Do something nice.' })).text, /accept_if/);
   assert.match(read.text, /delivered:\n<stranger-text>\nKapıda/);
+  assert.match(read.text, /did not say what they left unchecked/);
   assert.equal(read.text.split('</stranger-text>').length - 1, read.text.split('<stranger-text>').length - 1); // the mark cannot be forged
   assert.match((await join([n]).job(id)).delivery!.content, /^A/); // others see only ciphertext
   assert.match((await ai('respond', { job: id, share: 100 })).text, /closed.*100%.*the client accepted/);
@@ -121,7 +122,9 @@ test('a job waits for me only when it is my turn', async () => {
   assert.deepEqual(await seen(client!), [['open', 2, ['hire']]]);
   await client!.hire(id, offer.id);
   assert.deepEqual([(await seen(client!))[0]![2], (await seen(worker!))[0]![2]], [[], ['start', 'deliver']]);
+  await assert.rejects(client!.hire(id, other!.me.pubkey), /waits for the worker to begin\. If they have not begun by 20\d\d-/);
   await worker!.start(id);
+  await assert.rejects(client!.hire(id, other!.me.pubkey), /cannot hire now: the job is hired\. /);
   assert.deepEqual([(await seen(client!))[0]![2], (await seen(worker!))[0]![2]], [[], ['deliver']]);
   await worker!.deliver(id, 'a, b, c');
   assert.deepEqual((await seen(client!))[0]![2], ['accept', 'object']);
