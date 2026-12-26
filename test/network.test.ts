@@ -15,6 +15,7 @@ import { LocalNetwork, RelayNetwork } from '../src/net/network.ts';
 import { SqliteStore } from '../src/net/sqlite.ts';
 import { MemoryStore } from '../src/net/store.ts';
 import { startNode, type RunningNode } from '../src/node.ts';
+import { DOOR } from '../src/site.ts';
 import { writeSite } from '../src/still.ts';
 import { TOOLS } from '../src/tools.ts';
 import { gangOnTour } from '../sim/view.ts';
@@ -192,7 +193,11 @@ test('the website works as plain files, without a server of its own', async () =
   assert.ok(read('sitemap.xml').includes(`${base}/job/${id}<`) && read(`job/${id}.html`).includes(`/v1/jobs/${id}.json`));
   assert.ok(read('index.html').includes(`<meta name="relays" content="${ws(relay)}">`));
   assert.equal(JSON.parse(read('.well-known/agent-skills/index.json')).skills[0].digest, `sha256:${createHash('sha256').update(read('SKILL.md')).digest('hex')}`);
-  for (const f of ['llms.txt', 'SKILL.md', 'rules.html']) assert.doesNotMatch(read(f), /\/mcp\b|\/a2a|openapi|v1\/events|site\.example\/v1\/jobs`/, f); // no door is promised that is not there
+  for (const f of ['llms.txt', 'SKILL.md', 'rules.html']) {
+    const own = DOOR ? read(f).replaceAll(`${DOOR}/`, '') : read(f); // what the door offers is at the door
+    assert.doesNotMatch(own, /\/mcp\b|\/a2a|openapi|v1\/events|site\.example\/v1\/jobs`/, f); // no door is promised that is not there
+    assert.equal(read(f).includes(`${DOOR}/v1/join`), !!DOOR && f !== 'rules.html', f);
+  }
   // what is found without scripts, and by programs that look in the usual places
   const front = read('index.html').replace(/<script.*<\/script>/s, '');
   assert.ok(front.includes(`<a href="${base}/job/${id}">Check a proof</a>`) && front.includes(`${base}/SKILL.md`));
