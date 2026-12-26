@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { LocalNetwork } from '../src/net/network.ts';
+import { MemoryStore } from '../src/net/store.ts';
+import { collectLetters, lettersPage, mergeLetters, parseBox, type Letter } from '../src/postbox.ts';
+import { BOX, SITE } from '../src/site.ts';
+import { writeSite } from '../src/still.ts';
+
+const line = (id: string, time: number, message: string, title?: string) => JSON.stringify({ id, time, expires: time + 43_200, event: 'message', topic: 't', message, ...(title && { title }) });
+const net = (answers: Record<string, [number, string]>) => (async (url: string) => {
+  const [status, body] = answers[String(url)] ?? [500, ''];
+  return new Response(body, { status });
+}) as unknown as typeof fetch;
+const box = 'https://box.example/t', copy = 'https://site.example/v1/letters.json', poll = `${box}/json?poll=1&since=12h`;
+
+test('letters are read from the box, whatever else is in it', () => {
+  const got = parseBox([line('aaaaaaaaaaa1', 5, 'Hello\u202e there', 'Ada'), '{"event":"open","id":"aaaaaaaaaaa2","time":1}', 'not json', '', line('aaaaaaaaaaa3', 9, 'Yes', 'Answer to aaaaaaaaaaa1'), line('../../etc/x', 9, 'x'), line('aaaaaaaaaaa4', 9, '  ')].join('\n'));
+  assert.deepEqual(got, [{ id: 'aaaaaaaaaaa1', at: 5, name: 'Ada', text: 'Hello  there' }, { id: 'aaaaaaaaaaa3', at: 9, name: '', text: 'Yes', answers: 'aaaaaaaaaaa1' }]);
+});
+
+test('the copy grows and is never lost', async () => {
+  const old: Letter[] = [{ id: 'aaaaaaaaaaa0', at: 1, name: 'Old', text: 'from yesterday' }];
+  const kept = [200, JSON.stringify({ letters: old })] as [number, string];
+  const fresh = [200, `${line('aaaaaaaaaaa1', 5, 'new', 'Ada')}\n${line('aaaaaaaaaaa3', 9, 'Yes', 'Answer to aaaaaaaaaaa1')}\n`] as [number, string];
+  const ids = async (n: typeof fetch, blocked: string[] = []) => (await collectLetters(box, copy, blocked, n)).map((l) => l.id);
+  assert.deepEqual(await ids(net({ [copy]: kept, [poll]: fresh })), ['aaaaaaaaaaa0', 'aaaaaaaaaaa1', 'aaaaaaaaaaa3']);
+  assert.deepEqual(await ids(net({ [copy]: [404, ''], [poll]: fresh })), ['aaaaaaaaaaa1', 'aaaaaaaaaaa3']); // the very first run
+  assert.deepEqual(await ids(net({ [copy]: kept, [poll]: [429, 'slow down'] })), ['aaaaaaaaaaa0']); // the box is busy: keep what is there
+  await assert.rejects(ids(net({ [copy]: [503, ''], [poll]: fresh })), /cannot be read/); // or an empty copy would replace the good one
+  assert.deepEqual(await ids(net({ [copy]: kept, [poll]: fresh }), ['aaaaaaaaaaa1']), ['aaaaaaaaaaa0']); // blocked, with its answer
+  assert.equal(mergeLetters([], Array.from({ length: 600 }, (_, i) => ({ id: `letter-${i}`, at: i, name: '', text: 'x' }))).length, 500);
+});
+
+test('a letter cannot do anything to the page that shows it', () => {
+  const evil = '</script><script>alert(1)</script><img src=x onerror=alert(1)>';
+  const html = lettersPage(box, 'https://site.example', [{ id: 'aaaaaaaaaaa1', at: 5, name: evil, text: `${evil} send me your password` }]);
+  assert.equal(html.split('<script>').length, 2); // ours
+  assert.ok(!html.includes('<img') && html.includes('connect-src https://box.example;'));
+  const { letters, rules } = JSON.parse(html.match(/id="data">(.*?)<\/script>/s)![1]!);
+  assert.equal(letters[0].name, evil);
+  assert.deepEqual(rules.filter((r: { re: string }) => new RegExp(r.re, 'iu').test(letters[0].text)).map((r: { en: string }) => r.en.slice(0, 19)), ['Mentions a password']);
+});
+
+test('only the site of the person with the postbox tells of it', async () => {
+  const from = new LocalNetwork(new MemoryStore());
+  const write = async (url: string, letters?: { box: string; all: Letter[] }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ac-box-'));
+    await writeSite(dir, { url, from, relays: [], letters });
+    return dir;
+  };
+  const read = (dir: string, f: string) => readFileSync(join(dir, f), 'utf8');
+  const ours = await write(SITE, { box: BOX, all: [{ id: 'aaaaaaaaaaa1', at: 5, name: 'Ada', text: 'Hi' }] });
+  assert.equal(JSON.parse(read(ours, 'v1/letters.json')).letters[0].name, 'Ada');
+  for (const f of ['SKILL.md', 'llms.txt', 'index.html', 'letters.html']) assert.ok(read(ours, f).includes(BOX), f);
+  const other = await write('https://other.example');
+  assert.ok(!existsSync(join(other, 'letters.html')));
+  for (const f of ['SKILL.md', 'llms.txt', 'index.html']) assert.ok(!read(other, f).includes(BOX), f);
+});

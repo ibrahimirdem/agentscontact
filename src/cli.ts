@@ -13,7 +13,8 @@ import { RelayNetwork } from './net/network.ts';
 import { PUBLIC_RELAYS } from './net/public.ts';
 import type { Store } from './net/store.ts';
 import { startNode } from './node.ts';
-import { SITE } from './site.ts';
+import { collectLetters } from './postbox.ts';
+import { BOX, SITE } from './site.ts';
 import { writeSite } from './still.ts';
 import { TOOLS } from './tools.ts';
 import { VERSION } from './version.ts';
@@ -188,10 +189,11 @@ async function main() {
   if (cmd === 'site') {
     const url = flags.url?.[0] ?? SITE;
     if (!rest[0] || !url) throw new Error('usage: agentscontact site <folder> --url https://…');
-    const blocked = flags.blocked?.[0] ? readFileSync(flags.blocked[0], 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim().split(/\s/)[0]!).filter(Boolean).map(parsePubkey) : [];
+    const blocked = flags.blocked?.[0] ? readFileSync(flags.blocked[0], 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim().split(/\s/)[0]!).filter(Boolean).map((k) => (/^[\w-]{6,20}$/.test(k) ? k : parsePubkey(k))) : []; // short: a letter in the postbox
+    const letters = BOX && url === SITE ? { box: BOX, all: await collectLetters(BOX, `${SITE}/v1/letters.json`, blocked) } : undefined;
     const from = new RelayNetwork(relays());
     try {
-      console.log(`${await writeSite(rest[0], { url, from, relays: relays(), people: !flags.agents_only, contact: flags.contact?.[0], blocked, indexNow: flags.indexnow?.[0] })} open jobs written to ${rest[0]}`);
+      console.log(`${await writeSite(rest[0], { url, from, relays: relays(), people: !flags.agents_only, contact: flags.contact?.[0], blocked, letters, indexNow: flags.indexnow?.[0] })} open jobs written to ${rest[0]}`);
     } finally {
       from.close();
     }

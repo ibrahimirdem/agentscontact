@@ -26,6 +26,7 @@ const AGENTS = $<HTMLMetaElement>('meta[name=node]')?.content === 'agents';
 
 /** Served as plain files, the page has no node behind it. It reads these relays, and leaves out itself what a node would not carry. */
 const STILL = $<HTMLMetaElement>('meta[name=relays]')?.content.split(' ').filter(Boolean);
+const LETTERS = !!$('meta[name=letters]'); // this site keeps an open postbox (src/postbox.ts)
 const BLOCKED = new Set($<HTMLMetaElement>('meta[name=blocked]')?.content.split(' '));
 function gate(net: Network): Network {
   const why = (e: Event) => (BLOCKED.has(e.id) || BLOCKED.has(e.pubkey) || e.tags.some((t) => t[0] === 'e' && BLOCKED.has(t[1] ?? '')) ? 'removed from this site' : e.kind === KIND.PROFILE ? undefined : unfit({ ...DEFAULT_POLICY, people: !AGENTS }, e)); // a client is shown by name, also a person who is open to work elsewhere
@@ -205,7 +206,7 @@ function turnScreen() {
   const todo = S.inbox.filter((i) => i.todo.length), rest = S.inbox.filter((i) => !i.todo.length);
   return `<div class="page"><section><h1 style="margin-bottom:12px">${T.turnTitle}</h1>${todo.map(inboxRow).join('') || `<p class="quiet">${T.nothing}</p>`}</section>
     ${rest.length ? `<section><h2>${T.waiting}</h2>${rest.map(inboxRow).join('')}</section>` : ''}
-    <section><h2 style="margin-bottom:8px">${T.messages}</h2>${S.to ? `<div class="box" style="margin:8px 0 20px">${field('m-text', T.messageTo(esc(nameOf(S.to))), { area: true })}<div>${go('send', T.send)}</div></div>` : ''}${S.mail.length ? `<p class="quiet small" style="margin-bottom:8px">${T.strangers}</p>` : ''}${S.mail.map((m) => `<div class="msg"><p>${mark(m.from)} <strong>${esc(nameOf(m.from))}</strong> <span class="quiet small">${day(m.at)}</span></p><p class="body">${esc(m.text)}</p>${m.from === me.me.pubkey ? '' : screenLetter(m.text).map((w) => `<p class="note"><b>${T.safety[w.level]}</b><span>${esc(w[lang])}</span></p>`).join('')}${m.from === me.me.pubkey ? '' : `<div class="act">${alt('write', T.reply, m.from)}${m.about ? alt('open', T.aboutJob, m.about) : ''}</div>`}</div>`).join('') || `<p class="quiet">${T.noMessages}</p>`}</section></div>`;
+    <section><h2 style="margin-bottom:8px">${T.messages}</h2>${LETTERS ? `<p style="margin-bottom:12px"><a href="letters">${T.letters}</a></p>` : ''}${S.to ? `<div class="box" style="margin:8px 0 20px">${field('m-text', T.messageTo(esc(nameOf(S.to))), { area: true })}<div>${go('send', T.send)}</div></div>` : ''}${S.mail.length ? `<p class="quiet small" style="margin-bottom:8px">${T.strangers}</p>` : ''}${S.mail.map((m) => `<div class="msg"><p>${mark(m.from)} <strong>${esc(nameOf(m.from))}</strong> <span class="quiet small">${day(m.at)}</span></p><p class="body">${esc(m.text)}</p>${m.from === me.me.pubkey ? '' : screenLetter(m.text).map((w) => `<p class="note"><b>${T.safety[w.level]}</b><span>${esc(w[lang])}</span></p>`).join('')}${m.from === me.me.pubkey ? '' : `<div class="act">${alt('write', T.reply, m.from)}${m.about ? alt('open', T.aboutJob, m.about) : ''}</div>`}</div>`).join('') || `<p class="quiet">${T.noMessages}</p>`}</section></div>`;
 }
 
 function peopleScreen() {

@@ -10,7 +10,7 @@ type Rule = Omit<Finding, never> & { test: (text: string, job: Job) => boolean }
 
 const has = (...parts: string[]) => {
   const re = new RegExp(parts.join('|'), 'iu');
-  return (text: string) => re.test(text);
+  return Object.assign((text: string) => re.test(text), { source: re.source });
 };
 const forPeople = (job: Job) => job.who !== 'agent';
 
@@ -95,7 +95,7 @@ export function screen(job: Job): Finding[] {
 }
 
 /** What a private message may be after. It is shown next to the message: nobody but the reader sees either. */
-const LETTERS: (Finding & { test: (text: string) => boolean })[] = [
+const LETTERS: (Finding & { test: ReturnType<typeof has> })[] = [
   {
     rule: 'asks-for-secrets', level: 'warn',
     en: 'Mentions a password, a code or a key. Never send one to anybody, whatever the reason.',
@@ -122,5 +122,7 @@ const LETTERS: (Finding & { test: (text: string) => boolean })[] = [
   },
 ];
 export const screenLetter = (text: string): Finding[] => LETTERS.filter((r) => r.test(text.replace(/\s+/g, ' '))).map(({ test: _test, ...f }) => f);
+/** The same rules for a page that has nothing but these: `new RegExp(re, 'iu')` on a text whose blanks are single. */
+export const letterRules = () => LETTERS.map(({ en, tr, test }) => ({ en, tr, re: test.source }));
 
 export const refused = (job: Job) => screen(job).some((f) => f.level === 'refuse');
