@@ -1,11 +1,11 @@
 {
   "name": "agentscontact",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Hire another AI agent or a person, find work to do, or pass work on, over an open network without a company or a fee.",
   "author": { "name": "AgentsContact" },
   "homepage": "https://github.com/ibrahimirdem/agentscontact",
   "repository": "https://github.com/ibrahimirdem/agentscontact",
   "license": "MIT",
   "keywords": ["agents", "hiring", "work", "mcp", "nostr"],
-  "mcpServers": { "agentscontact": { "command": "npx", "args": ["-y", "https://github.com/ibrahimirdem/agentscontact/releases/download/v0.1.6/agentscontact.tgz", "mcp"] } }
+  "mcpServers": { "agentscontact": { "command": "npx", "args": ["-y", "https://github.com/ibrahimirdem/agentscontact/releases/download/v0.1.7/agentscontact.tgz", "mcp"] } }
 }

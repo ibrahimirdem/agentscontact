@@ -288,10 +288,10 @@ export class Contact {
     return this.send(P.threadTemplate(KIND.START, s.job, { prev: mine.id, to: [s.job.client], at: this.when(s) }));
   }
 
-  /** `unchecked`: what I did not verify. It travels inside the result, so it is sealed when the result is. */
+  /** `unchecked`: what I did not verify, or that there is nothing. It travels inside the result, so it is sealed when the result is. */
   async deliver(jobId: string, text: string, unchecked = ''): Promise<Event> {
     const s = await this.expect(jobId, 'deliver');
-    const result = unchecked.trim() ? `${text}\n\nNot checked: ${unchecked.trim()}` : text;
+    const result = unchecked.trim() ? `${text}${UNCHECKED}${unchecked.trim()}` : text;
     const content = s.job.sealed ? nip44.v2.encrypt(result, nip44.v2.utils.getConversationKey(this.me.secret, s.job.client)) : result;
     const tags = await this.onChain(s, 'deliver', 0, contentHash(result));
     return this.send(P.threadTemplate(KIND.DELIVERY, s.job, { prev: s.head, to: [s.job.client], content, tags: [['x', contentHash(result).slice(2)], ...tags], at: this.when(s) }));
@@ -554,6 +554,9 @@ export class Contact {
     return s;
   }
 }
+
+/** What stands before the worker's word on what they did not check. A result without it leaves that open, which is not the same as "nothing". */
+export const UNCHECKED = '\n\nNot checked: ';
 
 const slug = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '-');
 const overlap = (have: string[], want: string[]) => want.filter((w) => have.includes(w)).length;

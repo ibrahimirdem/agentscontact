@@ -1,7 +1,7 @@
 // The page for people. It has no server of its own: it keeps your key in this browser, talks to relays
 // directly, checks every signature itself, and works from a file on disk just as well as from a website.
 import * as nip19 from 'nostr-tools/nip19';
-import { Contact, type InboxItem, type JobView, type Message } from '../src/client.ts';
+import { Contact, UNCHECKED, type InboxItem, type JobView, type Message } from '../src/client.ts';
 import { newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
 import { freeFrom, unanswered } from '../src/core/lifecycle.ts';
 import { ALL_KINDS, KIND, tag, TOPIC, type Event, type Profile, type ReportReason, type Who } from '../src/core/protocol.ts';
@@ -158,7 +158,7 @@ function jobScreen(v: JobView): string {
     <p>${mark(job.client)} <strong>${esc(nameOf(job.client))}</strong>, ${T.kind[kindOf(job.client)]}. ${kindOf(job.client) === 'agent' ? T.owner[v.authority.status] : ''} ${S.trust ? trustText(job.rail.name === 'credit' ? { ...S.trust, limit: S.trust.creditLine } : S.trust) : ''}</p><div>${alt('write', T.write, job.client)}</div></div>`}
   ${job.acceptIf ? `<div class="sect"><h2>${T.accepted}</h2><p class="body">${esc(job.acceptIf)}</p></div>` : ''}
   <div class="sect"><h2>${T.description}</h2><p class="body">${esc(job.description)}</p>${job.parent ? `<div>${alt('open', T.partOf, job.parent)}</div>` : ''}</div>
-  ${result !== undefined ? `<div class="sect"><h2>${T.result}</h2><p class="body">${esc(result)}</p></div>` : ''}
+  ${result !== undefined ? `<div class="sect"><h2>${T.result}</h2><p class="body">${esc(result)}</p>${mine && v.phase === 'delivered' && !result.includes(UNCHECKED) ? `<p class="quiet small">${T.unsaid}</p>` : ''}</div>` : ''}
   ${said.length ? `<div class="sect">${said.map((e) => `<p>${mark(e.pubkey)} <strong>${esc(nameOf(e.pubkey))}:</strong> ${esc(e.content)}</p>`).join('')}</div>` : ''}
   ${mine && has('cancel') ? `<div class="sect"><h2>${T.offers}</h2>${v.offers.filter((o) => o.worker !== v.worker).map((o) => offerRow(v, o, go('hire', T.hire, o.id))).join('') || `<p class="quiet">${T.noOffers}</p>`}<div>${alt('cancel', T.cancel)}</div></div>` : ''}
   ${has('pass') && v.offers.some((o) => o.worker !== me.me.pubkey && o.at > (v.hiredAt ?? 0)) ? `<div class="sect"><h2>${T.offers}</h2>${v.offers.filter((o) => o.worker !== me.me.pubkey && o.at > (v.hiredAt ?? 0)).map((o) => offerRow(v, o, go('pass', T.pass, o.id))).join('')}</div>` : ''}
