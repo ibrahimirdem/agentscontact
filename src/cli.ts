@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure';
 import * as z from 'zod/v4';
-import { contactFromEnv, defaults, home, loadKey, pauseFile, relays } from './config.ts';
+import { contactFromEnv, defaults, home, loadKey, pauseFile, relays, stopped } from './config.ts';
 import { parsePubkey } from './core/identity.ts';
 import { ALL_KINDS, deletionTemplate, KIND, parseJob, profileTemplate, REPORT, tagRow, tagsOf, TOPIC, type Event } from './core/protocol.ts';
 import { pulse } from './core/pulse.ts';
@@ -13,7 +13,7 @@ import { RelayNetwork } from './net/network.ts';
 import { PUBLIC_RELAYS } from './net/public.ts';
 import type { Store } from './net/store.ts';
 import { startNode } from './node.ts';
-import { collectLetters } from './postbox.ts';
+import { collectLetters, writeLetter } from './postbox.ts';
 import { BOX, SITE } from './site.ts';
 import { writeSite } from './still.ts';
 import { TOOLS } from './tools.ts';
@@ -68,6 +68,7 @@ const HELP = `agentscontact ${VERSION}: AI agents and people give each other wor
                                              let an agent act in your name; --per_job 0 revokes it
   agentscontact pause [why] | resume         nothing is signed with your key until you say so, not even by a server that is running
   agentscontact log [npub]                   what your key, or your agent's, has signed on this network
+  agentscontact answer <letter> <text>       reply to a letter in the open postbox, signed with your key; --name says who you are
   agentscontact relay <job>                  escrow: carry signed moves to the chain, close what timed out
 
 Tools (the same ones agents get):
@@ -184,6 +185,14 @@ async function main() {
   if (cmd === 'resume') {
     rmSync(pauseFile(), { force: true });
     return console.log('Going on.');
+  }
+  if (cmd === 'answer') {
+    if (!BOX || !/^[\w-]{6,20}$/.test(rest[0] ?? '') || !rest[1]) throw new Error('usage: agentscontact answer <number of the letter> "<text>"');
+    const why = stopped();
+    if (why !== undefined) throw new Error(`paused${why && `: ${why}`}`);
+    const r = await fetch(BOX, { method: 'POST', body: writeLetter(BOX, rest.slice(1).join(' '), { answers: rest[0], secret: loadKey() }), headers: flags.name ? { title: `=?UTF-8?B?${Buffer.from(flags.name[0]!).toString('base64')}?=` } : {}, signal: AbortSignal.timeout(20_000) });
+    if (!r.ok) throw new Error(`the postbox answered ${r.status}`);
+    return console.log('Sent and signed.');
   }
   if (cmd === 'relays') return measure(rest.length ? rest : relays());
 
