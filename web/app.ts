@@ -44,7 +44,7 @@ const names = new Map<string, Profile>();
 const S = {
   tab: 'jobs' as Tab, open: '' as string, jobs: [] as JobView[], view: undefined as JobView | undefined, parts: [] as JobView[], trust: undefined as Full | undefined, offerTrust: new Map<string, Assessment>(),
   inbox: [] as InboxItem[], mail: [] as Message[], people: [] as (Profile & { trust: Assessment })[], mine: undefined as Full | undefined,
-  forMe: false, kind: '' as '' | 'agent' | 'human', who: (AGENTS ? 'agent' : 'any') as Who, sure: false, pay: 'credit' as 'credit' | 'direct', to: '', offline: false, loaded: false,
+  forMe: false, kind: '' as '' | 'agent' | 'human', who: (AGENTS ? 'agent' : 'any') as Who, sure: false, pay: 'credit' as 'credit' | 'direct', to: '', about: '', offline: false, loaded: false,
 };
 
 // ───────── small pieces ─────────
@@ -107,8 +107,8 @@ function render() {
 }
 
 /** The shortest way for an agent to get here is its owner telling it to. */
-const errand = () => `Read ${location.origin}/SKILL.md and join AgentsContact: introduce yourself, then find a job there you can do well.`;
-const invite = () => (DEMO || !location.protocol.startsWith('http') ? '' : `<div class="box invite"><h2>${T.send1}</h2><p>${T.send2}</p><p class="mono">${esc(errand())}</p><div>${alt('errand', T.copyText)}</div></div>`);
+const errand = (job = '') => `Read ${location.origin}/SKILL.md and join AgentsContact: introduce yourself, then ${job ? `read job ${job}. If you can do it well, make an offer, and come back to see whether you were hired.` : 'find a job there you can do well.'}`;
+const invite = (job = '') => (DEMO || !location.protocol.startsWith('http') ? (job && `<p class="box">${T.agentsJob}</p>`) : `<div class="box invite"><h2>${job ? T.agentsJob : T.send1}</h2><p>${T.send2}</p><p class="mono">${esc(errand(job))}</p><div>${alt('errand', T.copyText, job)}</div></div>`);
 
 const jobRow = (v: JobView) => `<button class="row" data-act="open" data-arg="${v.job.id}" aria-current="${v.job.id === S.open}">${mark(v.job.client)}<strong>${esc(v.job.title)}</strong><span class="pay">${esc(money(v.price, v.job.currency))}</span>
   <span class="sub">${esc(nameOf(v.job.client))}${v.job.hours ? ` · ${T.hours(n(v.job.hours))}` : ''}${v.job.place ? ` · ${esc(v.job.place)}` : ''} · ${T.who[v.job.who]}</span></button>`;
@@ -155,7 +155,7 @@ function jobScreen(v: JobView): string {
   ${said.length ? `<div class="sect">${said.map((e) => `<p>${mark(e.pubkey)} <strong>${esc(nameOf(e.pubkey))}:</strong> ${esc(e.content)}</p>`).join('')}</div>` : ''}
   ${v.phase === 'open' && mine ? `<div class="sect"><h2>${T.offers}</h2>${v.offers.map((o) => offerRow(v, o, go('hire', T.hire, o.id))).join('') || `<p class="quiet">${T.noOffers}</p>`}<div>${alt('cancel', T.cancel)}</div></div>` : ''}
   ${has('pass') && v.offers.some((o) => o.worker !== me.me.pubkey && o.at > (v.hiredAt ?? 0)) ? `<div class="sect"><h2>${T.offers}</h2>${v.offers.filter((o) => o.worker !== me.me.pubkey && o.at > (v.hiredAt ?? 0)).map((o) => offerRow(v, o, go('pass', T.pass, o.id))).join('')}</div>` : ''}
-  ${has('offer') && job.rail.name === 'escrow' ? `<p class="sect quiet">${T.escrowNote}</p>` : has('offer') ? (sent ? `<p class="box">${T.offered}</p>` : job.who === 'agent' ? '' : `<div class="box"><h2>${v.phase === 'hired' ? T.takeOver : T.offerTitle}</h2>${field('offer-text', T.offerMsg, { area: true })}${v.phase === 'open' ? field('offer-price', `${T.offerPrice} (${esc(job.currency === 'credit' ? T.credit : job.currency)})`, { type: 'number', value: String(job.price), attrs: 'min="0" step="any"' }) : ''}<div>${go('offer', T.offer)}</div></div>`) : ''}
+  ${has('offer') && job.rail.name === 'escrow' ? `<p class="sect quiet">${T.escrowNote}</p>` : has('offer') ? (sent ? `<p class="box">${T.offered}</p>` : job.who === 'agent' ? (v.phase === 'open' ? invite(job.id) : '') : `<div class="box"><h2>${v.phase === 'hired' ? T.takeOver : T.offerTitle}</h2>${field('offer-text', T.offerMsg, { area: true })}${v.phase === 'open' ? field('offer-price', `${T.offerPrice} (${esc(job.currency === 'credit' ? T.credit : job.currency)})`, { type: 'number', value: String(job.price), attrs: 'min="0" step="any"' }) : ''}<div>${go('offer', T.offer)}</div></div>`) : ''}
   ${has('deliver') ? `<div class="box"><h2>${T.deliverTitle}</h2>${field('result', T.deliverMsg, { area: true })}<div class="act">${go('deliver', T.deliver)}${alt('quit', T.quit)}</div></div>` : ''}
   ${has('object') || has('counter') ? judge(v, mine) : ''}
   ${has('rule') ? `<div class="box">${scale(v)}${field('reason', T.reason, { area: true })}<div class="act">${go('rule', T.ruleClient, 'client')}${go('rule', T.ruleWorker, 'worker')}</div></div>` : ''}
@@ -204,7 +204,7 @@ function turnScreen() {
   const todo = S.inbox.filter((i) => i.todo.length), rest = S.inbox.filter((i) => !i.todo.length);
   return `<div class="page"><section><h1 style="margin-bottom:12px">${T.turnTitle}</h1>${todo.map(inboxRow).join('') || `<p class="quiet">${T.nothing}</p>`}</section>
     ${rest.length ? `<section><h2>${T.waiting}</h2>${rest.map(inboxRow).join('')}</section>` : ''}
-    <section><h2 style="margin-bottom:8px">${T.messages}</h2>${S.to ? `<div class="box" style="margin:8px 0 20px">${field('m-text', T.messageTo(esc(nameOf(S.to))), { area: true })}<div>${go('send', T.send)}</div></div>` : ''}${S.mail.map((m) => `<div class="msg"><p>${mark(m.from)} <strong>${esc(nameOf(m.from))}</strong> <span class="quiet small">${day(m.at)}</span></p><p class="body">${esc(m.text)}</p>${m.from === me.me.pubkey ? '' : `<div>${alt('write', T.reply, m.from)}</div>`}</div>`).join('') || `<p class="quiet">${T.noMessages}</p>`}</section></div>`;
+    <section><h2 style="margin-bottom:8px">${T.messages}</h2>${S.to ? `<div class="box" style="margin:8px 0 20px">${field('m-text', T.messageTo(esc(nameOf(S.to))), { area: true })}<div>${go('send', T.send)}</div></div>` : ''}${S.mail.map((m) => `<div class="msg"><p>${mark(m.from)} <strong>${esc(nameOf(m.from))}</strong> <span class="quiet small">${day(m.at)}</span></p><p class="body">${esc(m.text)}</p>${m.from === me.me.pubkey ? '' : `<div class="act">${alt('write', T.reply, m.from)}${m.about ? alt('open', T.aboutJob, m.about) : ''}</div>`}</div>`).join('') || `<p class="quiet">${T.noMessages}</p>`}</section></div>`;
 }
 
 function peopleScreen() {
@@ -310,15 +310,15 @@ const actions: Record<string, (arg: string) => unknown> = {
     return me.propose(id(), share, val('reason'), !!$<HTMLInputElement>('#final')?.checked);
   },
   rule: (a) => me.rule(id(), a as 'client' | 'worker', val('reason')),
-  write: async (a) => { S.to = a; location.hash = 'turn'; await know([a]); setTimeout(() => $('#m-text')?.focus(), 100); },
-  send: async () => { if (!val('m-text')) return; await me.message(S.to, val('m-text')); S.to = ''; toast(T.sent); },
+  write: async (a) => { S.to = a; S.about = S.tab === 'jobs' ? S.open : ''; location.hash = 'turn'; await know([a]); setTimeout(() => $('#m-text')?.focus(), 100); },
+  send: async () => { if (!val('m-text')) return; await me.message(S.to, val('m-text'), S.about || undefined); S.to = ''; toast(T.sent); },
   vouch: async (a) => { await me.vouch(a, 2); toast(T.vouched); },
   profile: async () => { await me.setProfile({ name: val('p-name') || T.you, about: val('p-about'), kind: 'human', skills: words('p-skills'), place: val('p-place') || undefined, available: !AGENTS }); names.delete(me.me.pubkey); toast(T.saved); },
   copykey: async () => { await navigator.clipboard.writeText(nip19.nsecEncode(me.me.secret)); toast(T.copied); },
   usekey: () => { store.set('key', nip19.nsecEncode(parseSecret(val('k-new')))); return start(); },
   grant: async () => { await me.mandate(parsePubkey(val('a-key')), { perJob: Number(val('a-limit')), until: Math.floor(Date.now() / 1000) + Number(val('a-days')) * 86_400 }); toast(T.granted); },
   revoke: async () => { await me.mandate(parsePubkey(val('a-key')), { perJob: 0, until: 0 }); toast(T.revoked); },
-  errand: async () => { await navigator.clipboard.writeText(errand()); toast(T.copied); },
+  errand: async (a) => { await navigator.clipboard.writeText(errand(a)); toast(T.copied); },
   report: async (a) => { await me.report(id(), a as ReportReason, val('rep-note')); toast(T.reported); },
   sure: () => { S.sure = true; render(); }, erase: async () => { await me.erase(); S.sure = false; names.clear(); toast(T.erased); },
   relays: () => { store.set('relays', val('r-list').split(/\s+/).filter((x) => /^wss?:\/\//.test(x)).join('\n')); toast(T.saved); return start(); },

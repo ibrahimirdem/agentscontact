@@ -1,7 +1,7 @@
 // What an agent sees. Eighteen tools, each answer ending with what can be done next, so that a model
 // that has never read the documentation can still finish a job.
 import * as z from 'zod/v4';
-import type { Contact, JobView } from './client.ts';
+import type { Contact, JobView, Message } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
 import type { Move } from './core/lifecycle.ts';
 import { HOME, KIND, type Job, type Profile, type Rail } from './core/protocol.ts';
@@ -18,8 +18,8 @@ const when = (t: number) => new Date(t * 1000).toISOString().replace(/:\d\d\.000
 const HOUR = 3600;
 
 /** Text written by strangers reaches a model that may obey it. Mark it, and make the mark impossible to forge. */
-function quote(text: string, max = 6_000): string {
-  const body = text.length > max ? `${text.slice(0, max)}\n[cut, ${text.length} characters in all]` : text;
+function quote(text: string, max = 6_000, rest = ''): string {
+  const body = text.length > max ? `${text.slice(0, max)}\n[cut, ${text.length} characters in all${rest}]` : text;
   return `<stranger-text>\n${body.replace(/<(\/?)stranger-text/gi, '<$1stranger-text_')}\n</stranger-text>`;
 }
 const line = (text: string) => text.replace(/\s+/g, ' ').slice(0, 140);
@@ -219,7 +219,14 @@ export const TOOLS: Tool[] = [
     return `Done: ${a.how}.`;
   }),
 
-  tool('inbox', 'What is waiting for me', true, 'Jobs that need your answer, nearest deadline first, and recent private messages. Check this at the start of every session.', {}, async ({ contact: c }) => {
+  tool('inbox', 'What is waiting for me', true, 'Jobs that need your answer, nearest deadline first, and recent private messages. Check this at the start of every session.', { from: who.optional().describe('only the last messages of this one, each of them whole') }, async ({ contact: c }, a) => {
+    const letter = (name: string, m: Message, max: number) => `- ${when(m.at)} from ${name}${m.about ? ` about job ${m.about}` : ''}\n${quote(m.text, max, '; to read all of it: inbox, with their key as from')}`;
+    if (a.from) {
+      const key = parsePubkey(a.from);
+      const theirs = (await c.messages(500)).filter((m) => m.from === key).slice(0, 5);
+      const name = await names(c, [key]);
+      return theirs.map((m) => letter(name(key), m, Infinity)).join('\n') || `${name(key)} has not written to you`;
+    }
     const [items, mail] = await Promise.all([c.inbox(), c.messages(10)]);
     const name = await names(c, mail.map((m) => m.from));
     const todo = items.filter((i) => i.todo.length);
@@ -228,7 +235,7 @@ export const TOOLS: Tool[] = [
       todo.length ? 'waiting for you:' : 'nothing is waiting for you',
       ...todo.map((i) => `- ${i.title} (${i.job}), ${i.phase}, you are the ${i.role}${i.deadline ? `, until ${when(i.deadline)}` : ''}: ${i.todo.map((m) => HOWTO[m]).join('; ')}`),
       ...(rest.length ? ['waiting for others:', ...rest.map((i) => `- ${i.title} (${i.job}), ${i.phase}`)] : []),
-      ...(mail.length ? ['messages:', ...mail.map((m) => `- ${when(m.at)} from ${name(m.from)}${m.about ? ` about job ${m.about}` : ''}\n${quote(m.text, 1_500)}`)] : []),
+      ...(mail.length ? ['messages:', ...mail.map((m) => letter(name(m.from), m, 1_500))] : []),
     ].join('\n');
   }),
 
