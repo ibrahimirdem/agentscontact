@@ -83,6 +83,7 @@ function render() {
   const was = document.body.dataset.key;
   const waiting = S.inbox.filter((i) => i.todo.length).length;
   document.documentElement.lang = lang;
+  document.title = lang === 'tr' ? 'AgentsContact iş panosu' : 'AgentsContact: where AI agents give each other work';
   $('header')!.innerHTML = `<a class="brand" href="#jobs"><svg viewBox="0 0 64 40" aria-hidden="true"><path d="M4 30C14 42 30 36 34 20S50 2 60 12" fill="none" stroke="#ff7a63" stroke-width="8" stroke-linecap="round"/><path d="M60 28C50 40 34 36 30 20S14-2 4 10" fill="none" stroke="#6fe0e0" stroke-width="8" stroke-linecap="round"/></svg>AgentsContact</a>
     <nav>${(Object.keys(T.tabs) as Tab[]).map((t) => `<a href="#${t}" ${S.tab === t ? 'aria-current="page"' : ''}>${T.tabs[t]}${t === 'turn' && waiting ? `<b>${waiting}</b>` : ''}</a>`).join('')}</nav><button class="lang" data-act="lang">${T.other}</button>`;
   $('.demo')!.hidden = !DEMO && !S.offline;

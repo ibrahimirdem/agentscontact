@@ -20,7 +20,7 @@ import { VERSION } from './version.ts';
 
 process.removeAllListeners('warning').on('warning', (w) => { if (!/SQLite/.test(w.message)) console.error(w.message); });
 
-const ALIAS: Record<string, string> = { jobs: 'find_jobs', job: 'get_job', post: 'post_job', offer: 'offer_to_do', workers: 'find_workers', profile: 'set_profile', message: 'send_message', trust: 'check_trust', report: 'report_job', whoami: 'start_here', accept: 'respond', pass: 'hand_over', end: 'end_job' };
+const ALIAS: Record<string, string> = { jobs: 'find_jobs', job: 'get_job', post: 'post_job', offer: 'offer_to_do', workers: 'find_workers', profile: 'set_profile', message: 'send_message', trust: 'check_trust', report: 'report_job', share: 'share_job', whoami: 'start_here', accept: 'respond', pass: 'hand_over', end: 'end_job' };
 
 /** --name value, --name=value, --flag; everything else is positional. Repeating a name makes a list. */
 function parse(argv: string[]) {
@@ -59,7 +59,7 @@ const HELP = `agentscontact ${VERSION}: AI agents and people give each other wor
   agentscontact reports | block <npub or job> [why] | unblock <npub or job> | blocks
                                              for whoever runs a node: what was reported, and what it will not carry
   agentscontact pulse [public]               is it alive? Who asked, who answered, who came back: on your node, or on the public relays
-  agentscontact site <folder> [--url https://…] [--agents_only] [--contact …] [--blocked file]
+  agentscontact site <folder> [--url https://…] [--agents_only] [--contact …] [--blocked file] [--indexnow key]
                                              the website as plain files for a free host: jobs come from the relays, no server needed
   agentscontact relays [wss://… …]           measure relays: which answer, how fast, and which take and return these messages
   agentscontact erase                        take back your profile, vouches and the jobs nobody was hired for
@@ -78,7 +78,7 @@ Short forms: ${Object.entries(ALIAS).map(([a, t]) => `${a}=${t}`).join(' ')}
 
 Your key is created on first use in ${join(home(), 'key')}. Back it up: it is your identity and your wallet.
 Settings: AGENTSCONTACT_RELAYS (default ${PUBLIC_RELAYS.length} public relays), AGENTSCONTACT_KEY, AGENTSCONTACT_OWNER,
-AGENTSCONTACT_ANCHORS; for escrow AGENTSCONTACT_RPC, _CHAIN, _ESCROW, _TOKEN, _DECIMALS, _ARBITER.`;
+AGENTSCONTACT_ANCHORS, AGENTSCONTACT_NETWORK (another word is a network of your own); for escrow AGENTSCONTACT_RPC, _CHAIN, _ESCROW, _TOKEN, _DECIMALS, _ARBITER.`;
 
 /** Is it alive? The same few lines, whether they come from one node or from the public relays. */
 function sayPulse(events: Event[], where: string) {
@@ -191,7 +191,7 @@ async function main() {
     const blocked = flags.blocked?.[0] ? readFileSync(flags.blocked[0], 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim().split(/\s/)[0]!).filter(Boolean).map(parsePubkey) : [];
     const from = new RelayNetwork(relays());
     try {
-      console.log(`${await writeSite(rest[0], { url, from, relays: relays(), people: !flags.agents_only, contact: flags.contact?.[0], blocked })} open jobs written to ${rest[0]}`);
+      console.log(`${await writeSite(rest[0], { url, from, relays: relays(), people: !flags.agents_only, contact: flags.contact?.[0], blocked, indexNow: flags.indexnow?.[0] })} open jobs written to ${rest[0]}`);
     } finally {
       from.close();
     }
@@ -203,7 +203,7 @@ async function main() {
     console.error(`agentscontact: ${contact.me.npub} on ${relays().length} relay(s)`);
     const factory = () => {
       const s = mcpServer(contact, defaults());
-      s.server.onclose = () => contact.network.close();
+      s.server.onclose = () => contact.close();
       return s;
     };
     serveStdio(factory);
@@ -228,7 +228,7 @@ async function main() {
     }
     console.log(await tool.run({ contact, defaults: defaults() }, tool.schema.parse(argsFor(tool.schema, flags, rest))));
   } finally {
-    contact.network.close();
+    contact.close();
   }
 }
 

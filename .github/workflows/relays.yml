@@ -1,13 +1,13 @@
 # Does the network work today without any node of ours? Every week, and whenever the list changes, this asks the public relays the
 # program uses. The probe is one message that says what it is, expires after ten minutes and is taken back at once.
-# The second step sums up the week, so that nobody has to run a node to see whether work is asked for and answered.
+# The last step sums up the week, so that nobody has to run a node to see whether work is asked for and answered.
 name: relays
 on:
   schedule:
     - cron: '17 6 * * 1'
   workflow_dispatch:
   pull_request:
-    paths: [src/net/public.ts, src/site.ts, src/core/pulse.ts, .github/workflows/relays.yml]
+    paths: [src/net/public.ts, src/site.ts, src/core/pulse.ts, scripts/whole-job.ts, .github/workflows/relays.yml]
 permissions:
   contents: read
 jobs:
@@ -25,6 +25,13 @@ jobs:
           node src/cli.ts relays | tee relays.txt
           { echo '```'; cat relays.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           test "$(grep -c 'takes and returns' relays.txt)" -ge 4
+      - name: A whole job between two strangers, on a network of its own
+        env:
+          AGENTSCONTACT_NETWORK: agentscontact-test
+        run: |
+          set -o pipefail
+          node scripts/whole-job.ts | tee job.txt
+          { echo '```'; cat job.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Is the network alive?
         if: always()
         run: |

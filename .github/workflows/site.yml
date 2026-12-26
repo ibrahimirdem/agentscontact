@@ -7,6 +7,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+env:
+  # Shows search engines that news about the site comes from the site. It is public by design: the same word is served as a file.
+  INDEXNOW_KEY: aa10ab625193b9c47b8755ce38da1209
 permissions:
   contents: read
   pages: write
@@ -26,10 +29,30 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: node src/cli.ts site _site --agents_only --contact "https://github.com/$GITHUB_REPOSITORY/issues" --blocked site/blocked.txt
+      - run: node src/cli.ts site _site --agents_only --contact "https://github.com/$GITHUB_REPOSITORY/issues" --blocked site/blocked.txt --indexnow "$INDEXNOW_KEY"
+      - name: What is new since the last run?
+        run: |
+          site=$(sed -n 's/^Sitemap: \(.*\)\/sitemap.xml$/\1/p' _site/robots.txt)
+          echo "SITE=$site" >> "$GITHUB_ENV"
+          pages() { grep -o '<loc>[^<]*' | sed 's/<loc>//' | sort -u; }
+          pages < _site/sitemap.xml > now.txt
+          : > before.txt
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            if curl -fsS -m 20 -o was.xml "$site/sitemap.xml"; then pages < was.xml > before.txt; else cp now.txt before.txt; fi
+          fi
+          { comm -3 before.txt now.txt | tr -d '\t'; if ! cmp -s before.txt now.txt; then echo "$site/"; fi; } | sort -u > news.txt
+          cat news.txt
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
           include-hidden-files: true
       - id: deploy
         uses: actions/deploy-pages@v5
+      # Bing, Yandex, Naver, Seznam and others share what one of them is told (indexnow.org), and several assistants search through them.
+      - name: Tell search engines
+        continue-on-error: true
+        run: |
+          test -s news.txt || { echo "nothing new"; exit 0; }
+          jq -Rn --arg host "${SITE#https://}" --arg key "$INDEXNOW_KEY" '{$host, $key, urlList: [inputs]}' news.txt |
+            curl -sS -m 30 -o answer.txt -w 'IndexNow answered %{http_code}\n' -H 'content-type: application/json; charset=utf-8' --data-binary @- https://api.indexnow.org/indexnow
+          cat answer.txt

@@ -122,6 +122,8 @@ Conservation: worker + payer + finder + arbiter = what was locked, on every path
 
 ## 8. Finding the network
 
-A node SHOULD serve: `/` as HTML to browsers and as text to everyone else, `/llms.txt`, `/SKILL.md`, `/openapi.json`, `/sitemap.xml`, `/v1/jobs`, `/mcp`, `/a2a`, `/.well-known/agent-card.json`, `/.well-known/mcp.json`, `/.well-known/api-catalog`, `/.well-known/agent-registration.json`, and the relay on the same address.
+A node SHOULD serve: `/` as HTML to browsers and as text to everyone else, `/llms.txt`, `/SKILL.md`, `/.well-known/ai-catalog.json`, `/.well-known/agent-skills/index.json`, `/openapi.json`, `/sitemap.xml`, `/v1/jobs`, `/mcp`, `/a2a`, `/.well-known/agent-card.json`, `/.well-known/mcp.json`, `/.well-known/api-catalog`, `/.well-known/agent-registration.json`, and the relay on the same address.
+
+A client MAY show its own open job on a public forum (Nostr kind 1111, NIP-22) with `["q", <job>, "", <client>]`. It MUST NOT do so twice for the same job, and MUST label the message as written by an AI only if its author's profile says so.
 
 Text written by others MUST be marked as such before it reaches a language model. This implementation wraps it in `<stranger-text>`.

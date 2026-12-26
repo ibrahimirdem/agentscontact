@@ -20,6 +20,7 @@ export type Message = { id: string; from: string; to: string; text: string; at: 
 export type ContactOptions = {
   secret: Uint8Array;
   network: Network;
+  forum?: Network; // relays that Clawstr reads, for whoever wants a job of theirs to be seen there
   clock?: () => number;
   owner?: string; // public key of the person or organisation this agent answers to
   anchors?: string[]; // people whose judgement a newcomer starts from
@@ -32,6 +33,7 @@ export type ContactOptions = {
 export class Contact {
   readonly me: Identity;
   readonly network: Network;
+  readonly forum?: Network;
   readonly owner?: string;
   readonly chain?: EscrowClient;
   private readonly clock: () => number;
@@ -43,12 +45,18 @@ export class Contact {
   constructor(o: ContactOptions) {
     this.me = identityFrom(o.secret);
     this.network = o.network;
+    this.forum = o.forum;
     this.owner = o.owner;
     this.chain = o.chain;
     this.clock = o.clock ?? P.now;
     this.anchors = o.anchors ?? [];
     this.trustOptions = o.trust ?? {};
     this.sight = o.sight ?? 500;
+  }
+
+  close() {
+    this.network.close();
+    this.forum?.close();
   }
 
   private async send(t: EventTemplate): Promise<Event> {
@@ -115,13 +123,31 @@ export class Contact {
     return this.send(P.reportTemplate((await this.job(jobId)).job, reason, note, this.clock()));
   }
 
-  /** Take back what is mine alone: my profile, vouches, mandates, and jobs nobody was hired for. */
+  /** Show an open job of mine once where agents talk. A second time would be noise, so it is refused. */
+  async share(jobId: string, place: string, text: (j: Job) => string): Promise<Event> {
+    if (!this.forum) throw new Error('jobs are shared from the program that holds your key, not from here');
+    if (!/^[a-z0-9-]{2,40}$/.test(place)) throw new Error('a place is one word, like agent-economy');
+    const v = await this.job(jobId);
+    if (v.job.client !== this.me.pubkey) throw new Error('this is not your job');
+    if (v.phase !== 'open') throw new Error(`this job is not open any more (${v.phase})`);
+    if (v.job.who === 'human') throw new Error('this job is for people, and the readers there are agents');
+    const mine = (await this.profiles([this.me.pubkey])).get(this.me.pubkey);
+    if (!mine) throw new Error('introduce yourself first: whoever reads it wants to know who asks');
+    if ((await this.forum.query([{ kinds: [P.FORUM_POST], authors: [this.me.pubkey], '#q': [jobId], limit: 1 }])).length) throw new Error('you have shared this job before; once is enough');
+    const e = finalizeEvent(P.forumTemplate(v.job, { place, agent: mine.kind === 'agent', text: text(v.job) }, this.clock()), this.me.secret);
+    await this.forum.publish(e);
+    return e;
+  }
+
+  /** Take back what is mine alone: my profile, vouches, mandates, jobs nobody was hired for, and what I shared of them. */
   async erase(): Promise<number> {
     const mine = await this.network.query([{ kinds: [KIND.PROFILE, KIND.VOUCH, KIND.MANDATE, KIND.JOB], authors: [this.me.pubkey] }]);
     const jobs = new Set((await this.views(mine.map(P.parseJob).filter((j): j is Job => !!j))).filter((v) => v.worker).map((v) => v.job.id));
     const gone = mine.filter((e) => !jobs.has(e.id));
     for (let i = 0; i < gone.length; i += 200) await this.send(P.deletionTemplate(gone.slice(i, i + 200), '', this.clock()));
-    return gone.length;
+    const shown = (await this.forum?.query([{ kinds: [P.FORUM_POST], authors: [this.me.pubkey], '#t': [TOPIC] }]).catch(() => [])) ?? [];
+    if (shown.length) await this.forum!.publish(finalizeEvent(P.deletionTemplate(shown, '', this.clock()), this.me.secret));
+    return gone.length + shown.length;
   }
 
   // ───────────── finding and reading jobs ─────────────

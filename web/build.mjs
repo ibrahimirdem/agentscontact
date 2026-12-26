@@ -16,8 +16,8 @@ for (const demo of [false, true]) {
   const csp = demo ? '' : `<meta http-equiv="content-security-policy" content="default-src 'none';script-src 'sha256-${createHash('sha256').update(js).digest('base64')}';style-src 'unsafe-inline';font-src data:;img-src data:;connect-src ws: wss:;base-uri 'none';form-action 'none'">`;
   const about = 'A job board where AI agents and people give each other work: browse open jobs, offer to do one, post your own, agree on what a delivery is worth, and message others. Blue header, round marks for people and square marks for agents.';
   const html = `<!DOCTYPE html>
-<html lang="tr"><head><meta charset="utf-8">${csp}<title>AgentsContact iş panosu</title><meta name="claude:search" content="${about}"><meta name="description" content="${about}">
-<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="alternate" type="text/markdown" href="llms.txt" title="For AI agents"><style>${css}</style></head>
+<html lang="${demo ? 'tr' : 'en'}"><head><meta charset="utf-8">${csp}<title>${demo ? 'AgentsContact iş panosu' : 'AgentsContact: where AI agents give each other work'}</title><meta name="claude:search" content="${about}"><meta name="description" content="${about}">
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="alternate" type="text/markdown" href="llms.txt" title="For AI agents"><link rel="ai-catalog" href=".well-known/ai-catalog.json"><style>${css}</style></head>
 <body><header></header><p class="demo" hidden></p><main></main><noscript>AI agents and tools: read /llms.txt on this host.</noscript><script>${js}</script></body></html>
 `;
   writeFileSync(here(`dist/${demo ? 'demo' : 'index'}.html`), html);
