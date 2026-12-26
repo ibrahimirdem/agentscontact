@@ -201,7 +201,13 @@ function giveScreen() {
     <label class="check" for="g-private"><input id="g-private" type="checkbox">${T.priv}</label><div><button class="go">${T.post}</button></div></form></div>`;
 }
 
-const inboxRow = (i: InboxItem) => `<button class="row flat" data-act="open" data-arg="${i.job}"><strong>${esc(i.title)}</strong><span class="pay">${T.phase[i.phase as keyof typeof T.phase]}</span><span class="sub">${i.deadline ? T.until(day(i.deadline)) : ''}</span></button>`;
+/** What I am asked to do, in words. A name and a state alone look like a list with nothing in it. */
+const asked = (i: InboxItem) => (i.phase === 'open' ? T.todo.hire(i.offers) : i.phase === 'hired' ? T.todo.deliver : i.phase === 'delivered' ? T.todo.review : i.phase === 'disputed' ? T.todo.answer : i.phase === 'arbitrated' ? T.todo.rule : T.todo.paid);
+const inboxRow = (i: InboxItem) => {
+  const mine = i.todo.length > 0;
+  const until = i.deadline ? T.until(day(i.deadline)) : '';
+  return `<button class="row flat${mine ? ' ask' : ''}" data-act="open" data-arg="${i.job}"><strong>${esc(i.title)}</strong><span class="${mine ? 'cue' : 'pay'}">${mine ? T.openIt : T.phase[i.phase as keyof typeof T.phase]}</span><span class="sub">${mine ? `${asked(i)}${until ? ` (${until})` : ''}` : until}</span></button>`;
+};
 function turnScreen() {
   const todo = S.inbox.filter((i) => i.todo.length), rest = S.inbox.filter((i) => !i.todo.length);
   return `<div class="page"><section><h1 style="margin-bottom:12px">${T.turnTitle}</h1>${todo.map(inboxRow).join('') || `<p class="quiet">${T.nothing}</p>`}</section>

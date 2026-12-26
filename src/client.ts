@@ -14,7 +14,7 @@ import type { Network } from './net/network.ts';
 
 export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' };
 export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority: Authority; onChain?: { state: string; deadline: number } };
-export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; deadline?: number };
+export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; offers: number; deadline?: number };
 export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
 
 export type ContactOptions = {
@@ -337,9 +337,10 @@ export class Contact {
     return (await this.views(jobs))
       .filter((v) => v.job.client === me || v.worker === me || (v.phase === 'arbitrated' && v.job.arbiter === me))
       .map((v) => ({
-        job: v.job.id, title: v.job.title, phase: v.phase, deadline: v.deadline,
+        job: v.job.id, title: v.job.title, phase: v.phase, deadline: v.deadline, offers: v.offers.length,
         role: v.job.client === me ? ('client' as const) : v.worker === me ? ('worker' as const) : ('arbiter' as const),
-        todo: v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && !(m === 'accept' && v.phase === 'hired')),
+        // What I could do is not always my turn: a client may accept early, or give in while the worker is thinking.
+        todo: v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && !(m === 'accept' && (v.phase === 'hired' || (v.phase === 'disputed' && v.turn !== 'client')))),
       }))
       .sort((a, b) => Number(b.todo.length > 0) - Number(a.todo.length > 0) || (a.deadline ?? Infinity) - (b.deadline ?? Infinity));
   }
