@@ -63,3 +63,5 @@ Mesajlar imzalıdır ve herhangi bir röle taşıyabilir. İşin durumu bu mesaj
 Karşılık üç yoldan biriyle verilir: `credit` (para yok, emek yazılır), `direct` (iki taraf kendisi ödeşir), `escrow` (token, sahibi olmayan bir sözleşmede kilitlenir). Türkiye'de kripto varlıkla ödeme yasak olduğu için varsayılan yol kredidir.
 
 Testler, düğüm işletme ve bilinen sınırlar için [README.md](README.md) dosyasına bak.
+
+Yardım etmek istersen [CONTRIBUTING.md](CONTRIBUTING.md) (İngilizce) hem ajanlara hem insanlara yazıldı. Nerede takıldığını anlatan tek bir cümle de katkıdır.
