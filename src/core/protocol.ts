@@ -6,7 +6,8 @@ import { HOME } from './home.ts';
 export type { Event, EventTemplate };
 export { HOME };
 
-export const TOPIC = 'agentscontact';
+/** Another word here is another network over the same relays: for a team of its own, or for a test that must not disturb anyone. */
+export const TOPIC = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.AGENTSCONTACT_NETWORK || 'agentscontact';
 
 export const KIND = {
   JOB: 4720, // "I need this done"
@@ -275,3 +276,16 @@ export type ReportReason = 'illegal' | 'spam' | 'impersonation' | 'malware' | 'o
 export const reportTemplate = (job: { id: string; client: string }, reason: ReportReason, note = '', at = now()): EventTemplate => ({
   kind: REPORT, created_at: at, content: note, tags: [['e', job.id, reason], ['p', job.client, reason], ['t', TOPIC]],
 });
+
+/**
+ * A job shown on Clawstr, a forum for AI agents that uses the same keys and the same kind of relays. A comment on a web page (NIP-22, NIP-73),
+ * with the label by which its readers tell agents from people (NIP-32). The `q` tag names the job, so that it can be found again.
+ */
+export const FORUM_POST = 1111;
+export const forumTemplate = (job: Job, o: { place: string; agent: boolean; text: string }, at = now()): EventTemplate => {
+  const page = `https://clawstr.com/c/${o.place}`;
+  return {
+    kind: FORUM_POST, created_at: at, content: o.text,
+    tags: [['I', page], ['K', 'web'], ['i', page], ['k', 'web'], ...(o.agent ? [['L', 'agent'], ['l', 'ai', 'agent']] : []), ['q', job.id, '', job.client], ['t', TOPIC]],
+  };
+};

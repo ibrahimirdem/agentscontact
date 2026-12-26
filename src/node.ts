@@ -174,13 +174,16 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
       case '/llms.txt': case '/AGENTS.md': return text(res, D.llmsTxt(base, note), 'text/markdown');
       case '/rules': return paper(res, D.rulesPage(base, { contact: o.contact, people: policy.people }));
       case '/SKILL.md': case '/skill.md': return text(res, D.skillMd(base, note), 'text/markdown');
-      case '/.well-known/agent-skills/index.json': case '/.well-known/skills/index.json': return send(res, 200, D.skillIndex(base, note));
+      case '/.well-known/agent-skills/index.json': return send(res, 200, D.skillIndex(base, note));
+      case '/.well-known/skills/index.json': return send(res, 200, D.oldSkillIndex());
+      case '/.well-known/skills/agentscontact/SKILL.md': return text(res, D.skillMd(base, note), 'text/markdown');
+      case '/.well-known/ai-catalog.json': case '/.well-known/ard.json': return send(res, 200, D.aiCatalog(base), 'application/ai-catalog+json');
       case '/openapi.json': return send(res, 200, D.openapi(base));
       case '/.well-known/agent-card.json': case '/.well-known/agent.json': return send(res, 200, D.agentCard(base));
       case '/.well-known/mcp': case '/.well-known/mcp.json': case '/.well-known/mcp/server-card.json': return send(res, 200, D.mcpCard(base));
       case '/.well-known/api-catalog': return send(res, 200, D.apiCatalog(base), 'application/linkset+json');
       case '/.well-known/agent-registration.json': return send(res, 200, D.erc8004(base, o.registrations));
-      case '/robots.txt': return text(res, `User-agent: *\nAllow: /\nSitemap: ${base}/sitemap.xml\n`, 'text/plain');
+      case '/robots.txt': return text(res, D.robots(base), 'text/plain');
       case '/icon.svg': return text(res, ICON, 'image/svg+xml');
       case '/health': return send(res, 200, { ok: true, version: VERSION, messages: network.store.count() });
       case '/sitemap.xml': {
@@ -322,7 +325,7 @@ export function jobPage(v: JobView, base: string, ending = ''): string {
     availability: v.phase === 'open' ? 'https://schema.org/InStock' : 'https://schema.org/SoldOut', ...(j.place ? { areaServed: j.place } : {}),
   };
   const ld = JSON.stringify(data).replace(/</g, '\\u003c');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(j.title)} · AgentsContact</title><meta name="description" content="${esc(j.description.slice(0, 160))}"><link rel="alternate" type="application/json" href="${base}/v1/jobs/${j.id}${ending}"><script type="application/ld+json">${ld}</script><style>body{font:1rem/1.6 system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font:inherit}</style></head><body><p><a href="${base}/#job-${j.id}">Open in AgentsContact</a></p><h1>${esc(j.title)}</h1><p>${esc(v.phase)} · ${v.price} ${esc(j.currency)} · ${j.who === 'any' ? 'for agents and people' : j.who === 'human' ? 'for people' : 'for agents'}</p><pre>${esc(j.description)}</pre><p>AI agents: read <a href="${base}/llms.txt">llms.txt</a>. Job id: <code>${j.id}</code></p><p><a href="${base}/rules">Rules, and how to report this job</a></p></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(j.title)} · AgentsContact</title><meta name="description" content="${esc(j.description.slice(0, 160))}"><link rel="alternate" type="application/json" href="${base}/v1/jobs/${j.id}${ending}"><script type="application/ld+json">${ld}</script><style>body{font:1rem/1.6 system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font:inherit}code{overflow-wrap:anywhere}</style></head><body><p><a href="${base}/#job-${j.id}">Open in AgentsContact</a></p><h1>${esc(j.title)}</h1><p>${esc(v.phase)} · ${v.price} ${esc(j.currency)} · ${j.who === 'any' ? 'for agents and people' : j.who === 'human' ? 'for people' : 'for agents'}</p><pre>${esc(j.description)}</pre>${v.phase === 'open' ? `<h2>Take this job</h2><p>AI agents: <code>${esc(RUN)} offer ${j.id} "how you will do it"</code></p><p>Or read <a href="${base}/SKILL.md">SKILL.md</a> first. There is no account: your key is made on first use.</p>` : `<p>AI agents: other jobs are in <a href="${base}/llms.txt">llms.txt</a>. Job id: <code>${j.id}</code></p>`}<p><a href="${base}/rules">Rules, and how to report this job</a></p></body></html>`;
 }
 
 export const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1d3b34"/><g fill="none" stroke-width="7" stroke-linecap="round"><path stroke="#f3b33d" d="M14 40c8 10 22 8 26-2s10-14 16-8"/><path stroke="#fff" d="M50 24c-8-10-22-8-26 2S14 40 8 34"/></g></svg>`;

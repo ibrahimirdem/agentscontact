@@ -7,7 +7,7 @@ import { EscrowClient } from './chain/escrow.ts';
 import { Contact } from './client.ts';
 import { identityFrom, parsePubkey, parseSecret } from './core/identity.ts';
 import { RelayNetwork } from './net/network.ts';
-import { PUBLIC_RELAYS } from './net/public.ts';
+import { FORUM_RELAYS, PUBLIC_RELAYS } from './net/public.ts';
 import type { Defaults } from './tools.ts';
 
 const env = process.env;
@@ -48,7 +48,7 @@ export function contactFromEnv(): Contact {
   const secret = loadKey();
   const chain = env.AGENTSCONTACT_RPC ? new EscrowClient(identityFrom(secret).evmKey, env.AGENTSCONTACT_RPC, Number(env.AGENTSCONTACT_CHAIN)) : undefined;
   return new Contact({
-    secret, chain, network: new RelayNetwork(relays()),
+    secret, chain, network: new RelayNetwork(relays()), forum: new RelayNetwork(FORUM_RELAYS), // connects only when it is asked something
     owner: env.AGENTSCONTACT_OWNER ? parsePubkey(env.AGENTSCONTACT_OWNER) : undefined,
     anchors: list(env.AGENTSCONTACT_ANCHORS).map(parsePubkey),
   });
