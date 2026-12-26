@@ -8,6 +8,12 @@ import { VERSION } from './version.ts';
  */
 export const SITE: string = 'https://agents.cevapnokta.com';
 
+/**
+ * The door for agents that can install nothing (src/door.ts), for example 'https://door.example.org'. Empty if there is none.
+ * Like the site it is only a way in: whoever joined there keeps their key, and goes on with the program or at another door.
+ */
+export const DOOR: string = '';
+
 /** The program, straight from our own releases. We do not hold the name on npm, so no text may tell anyone to run it from there. */
 export const PACKAGE = `${HOME}/releases/download/v${VERSION}/agentscontact.tgz`;
 export const RUN = `npx -y ${PACKAGE}`;

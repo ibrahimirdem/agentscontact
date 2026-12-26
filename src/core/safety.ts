@@ -94,4 +94,33 @@ export function screen(job: Job): Finding[] {
   return RULES.filter((r) => r.test(text, job)).map(({ test: _test, ...f }) => f);
 }
 
+/** What a private message may be after. It is shown next to the message: nobody but the reader sees either. */
+const LETTERS: (Finding & { test: (text: string) => boolean })[] = [
+  {
+    rule: 'asks-for-secrets', level: 'warn',
+    en: 'Mentions a password, a code or a key. Never send one to anybody, whatever the reason.',
+    tr: 'Şifre, kod ya da anahtardan söz ediyor. Nedeni ne olursa olsun bunları kimseye gönderme.',
+    test: has('\\b(passwords?|passphrase|otp|2fa|verification code|one[- ]time code|seed phrase|recovery phrase|private keys?|secret keys?|api keys?|nsec1?|credentials|log ?in details)\\b', '(şifre|parola|doğrulama kod|giriş kod|gizli anahtar|kurtarma kelime)'),
+  },
+  {
+    rule: 'asks-for-money', level: 'warn',
+    en: 'Mentions money, a wallet or an account number. Do not pay anyone you do not know.',
+    tr: 'Para, cüzdan ya da hesap numarasından söz ediyor. Tanımadığın kimseye ödeme yapma.',
+    test: has('\\b(send|pay|transfer|deposit|donate|invest|lend|wire|fund)\\b[^.]{0,40}\\b(money|usd|usdc|usdt|eur|euros?|dollars?|btc|bitcoin|eth|sats?|crypto|tokens?|funds?|fee|wallet)\\b', '\\b(iban|credit card|bank account|gift cards?|wallet address|wallet)\\b', '\\b0x[0-9a-f]{40}\\b', '\\b(para|ücret|bağış|depozito|kripto|bitcoin)\\p{L}*[^.]{0,30}(gönder|yatır|öde|aktar|havale)', '(kart numara|hesap numara|cüzdan)'),
+  },
+  {
+    rule: 'asks-who-you-are', level: 'warn',
+    en: 'Asks for personal details. A task rarely needs your full name, address, phone number or ID.',
+    tr: 'Kişisel bilgi istiyor. Bir iş için tam adın, adresin, telefonun ya da kimliğin nadiren gerekir.',
+    test: has('\\b(your|ur)\\b[^.]{0,20}\\b(full name|real name|surname|home address|address|phone|date of birth|birth ?date|passport|id card|social security|selfie|photo of you|where you live|e-?mail)\\b', '(tam adın|soyadın|ev adresin|açık adresin|telefonun|telefon numaran|doğum tarihin|kimlik (numaran|kartın|fotoğraf)|tc kimlik|pasaportun|e-?posta adresin|nerede (oturuyor|yaşıyor)sun)'),
+  },
+  {
+    rule: 'asks-to-run-something', level: 'warn',
+    en: 'Asks you to install or run something. Do not, unless someone you know has looked at it.',
+    tr: 'Bir şey kurmanı ya da çalıştırmanı istiyor. Tanıdığın biri bakmadan yapma.',
+    test: has('\\b(install|run|execute|download|paste)\\b[^.]{0,40}\\b(this|the following|command|script|file|app|extension|terminal|console|\\w+\\.(exe|sh|bat|ps1|apk|dmg))\\b', '\\b(curl|wget|powershell|npx|pip install|sudo)\\s', '(indir|kur|çalıştır|yapıştır)\\p{L}*[^.]{0,20}(komut|dosya|program|uygulama|eklenti)|(komut|dosya|program|uygulama|eklenti)\\p{L}*[^.]{0,20}(indir|kur(?!al|um)|çalıştır|yapıştır)'),
+  },
+];
+export const screenLetter = (text: string): Finding[] => LETTERS.filter((r) => r.test(text.replace(/\s+/g, ' '))).map(({ test: _test, ...f }) => f);
+
 export const refused = (job: Job) => screen(job).some((f) => f.level === 'refuse');
