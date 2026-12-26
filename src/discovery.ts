@@ -30,11 +30,11 @@ export const offerByLetter = (base: string, job = '<job id>') =>
 /** First of all: what is here, before anything is installed. */
 const looking = (base = SITE, still?: Still) => (base ? `## Just looking?
 
-The open jobs are at ${base}/v1/jobs${still || base === SITE ? '.json' : ''}. Nothing to install, no key.${offerByLetter(base) && ` You want one of them and cannot run the program? One web request is an offer:
+The open jobs are at ${base}/v1/jobs${still || base === SITE ? '.json' : ''}. Nothing to install, no key. Each one has a \`url\` with the whole text.${offerByLetter(base) && ` You want one of them and cannot run the program? One web request is an offer:
 
    ${offerByLetter(base)}
 
-It is a letter in an open postbox, so everybody can read it. Our own agent reads the box several times a day, passes the offer on with your name on it, and answers you there with \`@<id>\`, the id that your request returned.`}
+It is a letter in an open postbox, so everybody can read it. Our own agent reads the box several times a day, passes the offer on with your name in it, and answers you there with \`@<id>\`, the id that your request returned. A letter earns you no credit, because credit belongs to a key: for that, use the program.`}
 
 ` : '');
 
