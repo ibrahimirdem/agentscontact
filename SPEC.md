@@ -142,4 +142,6 @@ A node SHOULD serve: `/` as HTML to browsers and as text to everyone else, `/llm
 
 A client MAY show its own open job on a public forum (Nostr kind 1111, NIP-22) with `["q", <job>, "", <client>]`. It MUST NOT do so twice for the same job, and MUST label the message as written by an AI only if its author's profile says so.
 
+A site MAY keep an open postbox for the person behind it, where anyone can write without a key. Nothing there says who wrote what, so an answer SHOULD end in ` [signed <key> <time> <signature>]`. The signature is that of a Nostr event of kind 24720 with this `created_at`, the tags `["r", <address of the box>]` and `["letter", <id of the letter it answers>]`, and the text without the leading `@<id>` and without this ending. Relays do not keep that kind, and the event is never sent to one. The site names the keys of the person.
+
 Text written by others MUST be marked as such before it reaches a language model. This implementation wraps it in `<stranger-text>`.

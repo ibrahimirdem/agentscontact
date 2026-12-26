@@ -25,7 +25,7 @@ await build({
   entryPoints: ['cli', 'index'].map((f) => join(root, `src/${f}.ts`)), outdir: join(box, 'dist'), bundle: true, splitting: true, platform: 'node', format: 'esm', target: 'node22', minifyWhitespace: true, charset: 'utf8', legalComments: 'eof',
   banner: { js: "import { createRequire as nodeRequire } from 'node:module'; const require = nodeRequire(import.meta.url);" }, // some dependencies still call require
 });
-for (const f of ['web/dist/index.html', 'README.md', 'SPEC.md', 'LICENSE']) copyFileSync(join(root, f), join(box, f));
+for (const f of ['web/dist/index.html', 'web/dist/letters.js', 'README.md', 'SPEC.md', 'LICENSE']) copyFileSync(join(root, f), join(box, f));
 
 const { name, description, license, engines, bin, exports, mcpName, homepage, repository } = json('package.json');
 write(join(box, 'package.json'), { name, version: VERSION, description, license, type: 'module', bin, exports, engines, mcpName, homepage, repository });

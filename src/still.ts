@@ -10,7 +10,8 @@ import { LocalNetwork, type Network } from './net/network.ts';
 import { DEFAULT_POLICY, unwanted } from './net/relay.ts';
 import { MemoryStore } from './net/store.ts';
 import { ICON, jobPage, loadPage, sitemap, summary } from './node.ts';
-import { lettersPage, type Letter } from './postbox.ts';
+import { lettersPage, NAMES, type Letter } from './postbox.ts';
+import { KNOWN } from './site.ts';
 
 export type StillOptions = {
   url: string; // where the files will be served
@@ -68,7 +69,7 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
   write('feed.xml', D.feed(base, open.slice(0, 50).map((v) => v.job)));
   if (o.letters) {
     write('letters.html', lettersPage(o.letters.box, base, o.letters.all, o.blocked));
-    json('v1/letters.json', { written_at: new Date().toISOString(), box: o.letters.box, letters: o.letters.all });
+    json('v1/letters.json', { written_at: new Date().toISOString(), box: o.letters.box, known: Object.fromEntries(Object.entries(KNOWN).map(([k, v]) => [k, NAMES[v]])), letters: o.letters.all });
   }
   json('v1/jobs.json', { written_at: new Date().toISOString(), jobs: open.map((v) => summary(v, base)), relays: o.relays, how_to_answer: `${base}/llms.txt`, without_installing: D.offerByLetter(base) || undefined });
   for (const v of open) {

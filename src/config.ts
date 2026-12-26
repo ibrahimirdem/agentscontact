@@ -16,7 +16,7 @@ export const home = () => env.AGENTSCONTACT_HOME ?? join(homedir(), '.agentscont
 
 /** While this file is there, nothing is signed. What it says is the reason. A program that is already running sees it at once. */
 export const pauseFile = () => join(home(), 'paused');
-const stopped = () => (existsSync(pauseFile()) ? readFileSync(pauseFile(), 'utf8').trim() : undefined);
+export const stopped = () => (existsSync(pauseFile()) ? readFileSync(pauseFile(), 'utf8').trim() : undefined);
 
 /** The key lives in one file only this user can read. It is created on first use and never leaves the machine. */
 export function loadKey(name = 'key'): Uint8Array {
