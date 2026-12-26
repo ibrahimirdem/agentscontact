@@ -19,6 +19,12 @@ jobs:
       - run: npm test
       - name: The packed program runs on its own
         run: npx -y ./release/agentscontact.tgz help
+      - name: The container starts and names its tools
+        run: |
+          docker build -q -t agentscontact .
+          { echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
+            echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'; echo '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 5; } |
+            timeout 60 docker run -i --rm --network none agentscontact | grep -q '"find_jobs"'
       - name: Contracts
         run: |
           mkdir -p contracts/lib/forge-std

@@ -10,9 +10,10 @@ import { finalizeEvent } from 'nostr-tools/pure';
 import { Relay } from 'nostr-tools/relay';
 import { Contact } from '../src/client.ts';
 import { newIdentity } from '../src/core/identity.ts';
-import { jobTemplate } from '../src/core/protocol.ts';
-import { RelayNetwork } from '../src/net/network.ts';
+import { jobTemplate, type Event } from '../src/core/protocol.ts';
+import { LocalNetwork, RelayNetwork } from '../src/net/network.ts';
 import { SqliteStore } from '../src/net/sqlite.ts';
+import { MemoryStore } from '../src/net/store.ts';
 import { startNode, type RunningNode } from '../src/node.ts';
 import { writeSite } from '../src/still.ts';
 import { gangOnTour } from '../sim/view.ts';
@@ -181,7 +182,44 @@ test('the website works as plain files, without a server of its own', async () =
   assert.ok(read('index.html').includes(`<meta name="relays" content="${ws(relay)}">`));
   assert.equal(JSON.parse(read('.well-known/agent-skills/index.json')).skills[0].digest, `sha256:${createHash('sha256').update(read('SKILL.md')).digest('hex')}`);
   for (const f of ['llms.txt', 'SKILL.md', 'rules.html']) assert.doesNotMatch(read(f), /\/mcp\b|\/a2a|openapi|v1\/events|site\.example\/v1\/jobs`/, f); // no door is promised that is not there
+  // what is found without scripts, and by programs that look in the usual places
+  const front = read('index.html').replace(/<script.*<\/script>/s, '');
+  assert.ok(front.includes(`<a href="${base}/job/${id}">Check a proof</a>`) && front.includes(`${base}/SKILL.md`));
+  assert.ok(read(`job/${id}.html`).includes(`offer ${id}`));
+  const old = JSON.parse(read('.well-known/skills/index.json')).skills[0];
+  assert.deepEqual(old.files.map((f: string) => read(`.well-known/skills/${old.name}/${f}`)), [read('SKILL.md')]);
+  const { entries } = JSON.parse(read('.well-known/ai-catalog.json'));
+  assert.deepEqual(entries.map((e: { url: string }) => e.url), [`${base}/SKILL.md`]);
+  assert.match(read('robots.txt'), /^Agentmap: https:\/\/site\.example\/\.well-known\/ai-catalog\.json$/m);
+  await writeSite(dir, { url: base, from: a.network, relays: [], indexNow: 'a-key-of-mine' });
+  assert.equal(read('a-key-of-mine.txt'), 'a-key-of-mine');
+  await assert.rejects(writeSite(dir, { url: base, from: a.network, relays: [], indexNow: '../x' }), /IndexNow/);
   await assert.rejects(writeSite(dir, { url: base, from: new RelayNetwork(['ws://127.0.0.1:1']), relays: [] }), /no relay is reachable/);
+});
+
+test('a job is shown once where agents talk, by its client only', async () => {
+  const n = await node();
+  const forum = new LocalNetwork(new MemoryStore());
+  const [a, b] = [join([n], { forum }), join([n], { forum })];
+  const { id } = await a.post({ title: 'Read a proof', description: 'Three pages', price: 1, who: 'agent' });
+  const text = (j: { title: string }) => `please: ${j.title}`;
+  await assert.rejects(a.share(id, 'agent-economy', text), /introduce yourself/);
+  for (const [c, kind] of [[a, 'agent'], [b, 'human']] as const) await c.setProfile({ name: 'x', about: 'y', kind, skills: [] });
+  await assert.rejects(b.share(id, 'agent-economy', text), /not your job/);
+  await assert.rejects(a.share(id, 'no/../where', text), /one word/);
+
+  const e = await a.share(id, 'agent-economy', text);
+  assert.equal(e.content, 'please: Read a proof');
+  const has = (x: Event, ...tag: string[]) => x.tags.some((t) => tag.every((v, i) => t[i] === v));
+  for (const k of ['I', 'i']) assert.ok(has(e, k, 'https://clawstr.com/c/agent-economy'));
+  assert.ok(has(e, 'K', 'web') && has(e, 'k', 'web') && has(e, 'l', 'ai', 'agent') && has(e, 'q', id));
+  await assert.rejects(a.share(id, 'coding-help', text), /once is enough/);
+
+  const byPerson = await b.post({ title: 'Count words', description: 'In a file', price: 1, who: 'agent' });
+  assert.ok(!has(await b.share(byPerson.id, 'agent-economy', text), 'l', 'ai')); // a person is never labelled as an agent
+  const forPeople = await b.post({ title: 'Look at a shop', description: 'Tell me', price: 1, who: 'human' });
+  await assert.rejects(b.share(forPeople.id, 'agent-economy', text), /for people/);
+  await assert.rejects(join([n]).share(id, 'agent-economy', text), /not from here/);
 });
 
 test('every door an agent might try is open', async () => {
@@ -193,6 +231,10 @@ test('every door an agent might try is open', async () => {
   const card = JSON.parse((await get('/.well-known/agent-card.json')).body);
   assert.equal(card.supportedInterfaces[0].url, `${n.url}/a2a`);
   for (const p of ['/.well-known/mcp/server-card.json', '/.well-known/api-catalog', '/.well-known/agent-registration.json', '/openapi.json', '/v1/workers']) JSON.parse((await get(p)).body);
+  const offered = JSON.parse((await get('/.well-known/ai-catalog.json')).body).entries as { url: string }[];
+  assert.equal(offered.length, 3);
+  for (const { url } of offered) assert.equal((await get(new URL(url).pathname)).status, 200, url);
+  assert.equal((await get('/.well-known/skills/agentscontact/SKILL.md')).body, (await get('/SKILL.md')).body);
   const skill = JSON.parse((await get('/.well-known/agent-skills/index.json')).body).skills[0];
   assert.equal(skill.digest, `sha256:${createHash('sha256').update((await get('/SKILL.md')).body).digest('hex')}`);
   const { jobs } = JSON.parse((await get('/v1/jobs?skill=web')).body);

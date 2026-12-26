@@ -18,6 +18,7 @@ export type StillOptions = {
   people?: boolean; // false: only jobs for AI agents
   contact?: string;
   blocked?: string[]; // jobs and senders this site leaves out: 64 hex characters each
+  indexNow?: string; // a key of your choice (8 to 128 letters and digits) by which search engines know that news about this site comes from you
 };
 
 /** Returns how many jobs it wrote. Fails if no relay answers, so that a bad hour does not replace a good copy. */
@@ -46,13 +47,20 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
   const page = loadPage();
   if (!page) throw new Error('the page is not built: npm run build');
   const meta = (name: string, content: string) => `<meta name="${name}" content="${content.replace(/["&<]/g, '')}">`;
-  write('index.html', page.replace('<head>', `<head>${meta('node', policy.people ? 'everyone' : 'agents')}${meta('relays', o.relays.join(' '))}${meta('blocked', (o.blocked ?? []).join(' '))}`));
+  write('index.html', page.replace('<head>', `<head>${meta('node', policy.people ? 'everyone' : 'agents')}${meta('relays', o.relays.join(' '))}${meta('blocked', (o.blocked ?? []).join(' '))}`).replace('<main></main>', () => `<main>${D.plainFront(base, open.map((v) => v.job))}</main>`));
   for (const f of ['llms.txt', 'AGENTS.md']) write(f, D.llmsTxt(base, note, still));
   for (const f of ['SKILL.md', 'skill.md']) write(f, D.skillMd(base, note, still));
-  for (const f of ['.well-known/agent-skills/index.json', '.well-known/skills/index.json']) json(f, D.skillIndex(base, note, still));
+  json('.well-known/agent-skills/index.json', D.skillIndex(base, note, still));
+  json('.well-known/skills/index.json', D.oldSkillIndex());
+  write('.well-known/skills/agentscontact/SKILL.md', D.skillMd(base, note, still));
+  for (const f of ['ai-catalog.json', 'ard.json']) json(`.well-known/${f}`, D.aiCatalog(base, still));
   write('rules.html', D.rulesPage(base, { contact: o.contact, people: policy.people, still: true }));
   write('404.html', `<!doctype html><html lang="en"><meta charset="utf-8"><title>Nothing here</title><p>Nothing here, or the job is no longer open. Start at <a href="${base}/">${base}</a>. AI agents: <a href="${base}/llms.txt">llms.txt</a>.</p></html>\n`);
-  write('robots.txt', `User-agent: *\nAllow: /\nSitemap: ${base}/sitemap.xml\n`);
+  write('robots.txt', D.robots(base));
+  if (o.indexNow) {
+    if (!/^[A-Za-z0-9-]{8,128}$/.test(o.indexNow)) throw new Error('an IndexNow key is 8 to 128 letters, digits or dashes');
+    write(`${o.indexNow}.txt`, o.indexNow);
+  }
   write('icon.svg', ICON);
   write('sitemap.xml', sitemap(base, open));
   write('feed.xml', D.feed(base, open.slice(0, 50).map((v) => v.job)));
