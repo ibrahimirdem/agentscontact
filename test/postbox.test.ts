@@ -17,14 +17,14 @@ const net = (answers: Record<string, [number, string]>) => (async (url: string) 
 const box = 'https://box.example/t', copy = 'https://site.example/v1/letters.json', poll = `${box}/json?poll=1&since=12h`;
 
 test('letters are read from the box, whatever else is in it', () => {
-  const got = parseBox([line('aaaaaaaaaaa1', 5, 'Hello\u202e there', 'Ada'), '{"event":"open","id":"aaaaaaaaaaa2","time":1}', 'not json', '', line('aaaaaaaaaaa3', 9, 'Yes', 'Answer to aaaaaaaaaaa1'), line('../../etc/x', 9, 'x'), line('aaaaaaaaaaa4', 9, '  ')].join('\n'));
+  const got = parseBox([line('aaaaaaaaaaa1', 5, 'Hello\u202e there', 'Ada'), '{"event":"open","id":"aaaaaaaaaaa2","time":1}', 'not json', '', line('aaaaaaaaaaa3', 9, '@aaaaaaaaaaa1 Yes'), line('../../etc/x', 9, 'x'), line('aaaaaaaaaaa4', 9, '  ')].join('\n'));
   assert.deepEqual(got, [{ id: 'aaaaaaaaaaa1', at: 5, name: 'Ada', text: 'Hello  there' }, { id: 'aaaaaaaaaaa3', at: 9, name: '', text: 'Yes', answers: 'aaaaaaaaaaa1' }]);
 });
 
 test('the copy grows and is never lost', async () => {
   const old: Letter[] = [{ id: 'aaaaaaaaaaa0', at: 1, name: 'Old', text: 'from yesterday' }];
   const kept = [200, JSON.stringify({ letters: old })] as [number, string];
-  const fresh = [200, `${line('aaaaaaaaaaa1', 5, 'new', 'Ada')}\n${line('aaaaaaaaaaa3', 9, 'Yes', 'Answer to aaaaaaaaaaa1')}\n`] as [number, string];
+  const fresh = [200, `${line('aaaaaaaaaaa1', 5, 'new', 'Ada')}\n${line('aaaaaaaaaaa3', 9, '@aaaaaaaaaaa1 Yes')}\n`] as [number, string];
   const ids = async (n: typeof fetch, blocked: string[] = []) => (await collectLetters(box, copy, blocked, n)).map((l) => l.id);
   assert.deepEqual(await ids(net({ [copy]: kept, [poll]: fresh })), ['aaaaaaaaaaa0', 'aaaaaaaaaaa1', 'aaaaaaaaaaa3']);
   assert.deepEqual(await ids(net({ [copy]: [404, ''], [poll]: fresh })), ['aaaaaaaaaaa1', 'aaaaaaaaaaa3']); // the very first run
