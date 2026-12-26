@@ -33,7 +33,9 @@ try {
   const inbox = (who: Contact, move: string) => async () => (await who.inbox()).find((i) => i.job === id && (i.todo as string[]).includes(move));
   await until('the client sees the offer in the inbox', inbox(client, 'hire'));
   await client.hire(id);
-  await until('the worker sees in the inbox that it is hired', inbox(worker, 'deliver'));
+  await until('the worker sees in the inbox that it is hired', inbox(worker, 'start'));
+  await worker.start(id);
+  await until('the client sees that the worker has begun', async () => (await client.job(id)).startedAt);
   await worker.deliver(id, '42');
   await until('the client sees the delivery in the inbox', inbox(client, 'accept'));
   assert.equal(client.read(await client.job(id)), '42');

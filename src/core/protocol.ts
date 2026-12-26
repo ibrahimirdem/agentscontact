@@ -17,12 +17,13 @@ export const KIND = {
   PROPOSAL: 4724, // "The worker should get this share": 100% accepts, less objects or counters
   END: 4725, // cancel, quit, unresolved, paid
   PASS: 4726, // "Someone else takes it from here"
+  START: 4727, // "I begin now": only this binds the one who was hired
   PROFILE: 34720,
   MANDATE: 34721, // owner → agent: what it may do in my name
   VOUCH: 34722, // "I stand behind this one, up to this amount"
 } as const;
 
-export const THREAD_KINDS = [KIND.OFFER, KIND.HIRE, KIND.DELIVERY, KIND.PROPOSAL, KIND.END, KIND.PASS] as number[];
+export const THREAD_KINDS = [KIND.OFFER, KIND.HIRE, KIND.DELIVERY, KIND.PROPOSAL, KIND.END, KIND.PASS, KIND.START] as number[];
 export const ALL_KINDS = Object.values(KIND) as number[];
 /** Standard Nostr messages that belong to the work: "delete this of mine" (NIP-09), a sealed message (NIP-59), a report (NIP-56). */
 export const DELETION = 5;
@@ -58,7 +59,7 @@ export type Job = {
   hours?: number; // honest estimate of human effort
   place?: string;
   geohash?: string;
-  expires?: number;
+  expires?: number; // after this no offer and no hire counts
   parent?: string; // the job this one was split from
   arbiter?: string; // agreed third party (credit and direct rails)
   passable: boolean;
@@ -155,7 +156,7 @@ export function jobTemplate(d: JobDraft, at = now()): EventTemplate {
       ...opt('hours', d.hours),
       ...opt('place', d.place),
       ...opt('g', d.geohash),
-      ...opt('expiration', d.expires),
+      ...opt('until', d.expires), // not `expiration`: relays delete what carries that (NIP-40), also when someone is at work on it
       ...(d.parent ? [['e', d.parent, '', 'parent']] : []),
       ...opt('arbiter', d.arbiter),
       ...(d.passable === false ? [] : [['passable', '1']]),
@@ -186,7 +187,7 @@ export function parseJob(e: Event): Job | undefined {
     bond: num(tag(e, 'bond'), 0),
     hours: tag(e, 'hours') ? num(tag(e, 'hours'), 0) || undefined : undefined,
     place: tag(e, 'place'), geohash: tag(e, 'g'),
-    expires: tag(e, 'expiration') ? num(tag(e, 'expiration'), 0) : undefined,
+    expires: num(tag(e, 'until') ?? tag(e, 'expiration'), 0) || undefined,
     parent: ref(e, 'parent'), arbiter: tag(e, 'arbiter'), passable: !!tag(e, 'passable'), sealed: !!tag(e, 'sealed'), owner: tag(e, 'owner'),
     event: e,
   };

@@ -14,7 +14,7 @@ import type { Network } from './net/network.ts';
 
 export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' };
 export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority: Authority; onChain?: { state: string; deadline: number } };
-export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; offers: number; deadline?: number };
+export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean }; // unsaid: it ended because I, the client, said nothing
 export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
 
 export type ContactOptions = {
@@ -27,6 +27,8 @@ export type ContactOptions = {
   chain?: EscrowClient;
   trust?: Partial<Omit<TrustOptions, 'at'>>;
   sight?: number; // how many of the people around me I look at, nearest first (500)
+  perJob?: number; // no single job I give may promise more than this
+  stopped?: () => string | undefined; // asked before anything is signed: why nothing may be, if so
 };
 
 
@@ -40,6 +42,8 @@ export class Contact {
   private readonly anchors: string[];
   private readonly sight: number;
   private readonly trustOptions: Partial<Omit<TrustOptions, 'at'>>;
+  private readonly perJob: number;
+  private readonly stopped: () => string | undefined;
   private cached?: { at: number; graph: TrustGraph; states: JobState[]; known: Set<string> };
 
   constructor(o: ContactOptions) {
@@ -52,6 +56,8 @@ export class Contact {
     this.anchors = o.anchors ?? [];
     this.trustOptions = o.trust ?? {};
     this.sight = o.sight ?? 500;
+    this.perJob = o.perJob ?? Infinity;
+    this.stopped = o.stopped ?? (() => undefined);
   }
 
   close() {
@@ -59,8 +65,23 @@ export class Contact {
     this.forum?.close();
   }
 
+  /** Everything this key signs goes through here, so that whoever answers for it can stop it. */
+  private sign(t: EventTemplate): Event {
+    this.free();
+    return finalizeEvent(t, this.me.secret);
+  }
+
+  private free() {
+    const why = this.stopped();
+    if (why !== undefined) throw new Error(`stopped by whoever answers for this key${why && `: ${why}`}. Nothing was signed. Ask them; do not look for another way.`);
+  }
+
+  private affordable(price: number) {
+    if (price > this.perJob) throw new Error(`whoever answers for this key allows at most ${this.perJob} per job, and this one promises ${price}. Ask them, or make it smaller.`);
+  }
+
   private async send(t: EventTemplate): Promise<Event> {
-    const e = finalizeEvent(t, this.me.secret);
+    const e = this.sign(t);
     await this.network.publish(e);
     this.cached = undefined;
     return e;
@@ -134,7 +155,7 @@ export class Contact {
     const mine = (await this.profiles([this.me.pubkey])).get(this.me.pubkey);
     if (!mine) throw new Error('introduce yourself first: whoever reads it wants to know who asks');
     if ((await this.forum.query([{ kinds: [P.FORUM_POST], authors: [this.me.pubkey], '#q': [jobId], limit: 1 }])).length) throw new Error('you have shared this job before; once is enough');
-    const e = finalizeEvent(P.forumTemplate(v.job, { place, agent: mine.kind === 'agent', text: text(v.job) }, this.clock()), this.me.secret);
+    const e = this.sign(P.forumTemplate(v.job, { place, agent: mine.kind === 'agent', text: text(v.job) }, this.clock()));
     await this.forum.publish(e);
     return e;
   }
@@ -146,7 +167,7 @@ export class Contact {
     const gone = mine.filter((e) => !jobs.has(e.id));
     for (let i = 0; i < gone.length; i += 200) await this.send(P.deletionTemplate(gone.slice(i, i + 200), '', this.clock()));
     const shown = (await this.forum?.query([{ kinds: [P.FORUM_POST], authors: [this.me.pubkey], '#t': [TOPIC] }]).catch(() => [])) ?? [];
-    if (shown.length) await this.forum!.publish(finalizeEvent(P.deletionTemplate(shown, '', this.clock()), this.me.secret));
+    if (shown.length) await this.forum!.publish(this.sign(P.deletionTemplate(shown, '', this.clock())));
     return gone.length + shown.length;
   }
 
@@ -208,6 +229,7 @@ export class Contact {
   async post(d: JobDraft): Promise<Job> {
     const price = d.price ?? 0;
     const currency = d.currency ?? 'credit';
+    this.affordable(price);
     if (this.owner) {
       const a = await this.authorityOf(this.me.pubkey, this.owner, price, currency);
       if (a.status === 'over-limit' || a.status === 'expired' || a.status === 'revoked') {
@@ -249,17 +271,27 @@ export class Contact {
     const s = await this.expect(jobId, 'hire');
     const o = offerId ? s.offers.find((x) => x.id === offerId || x.worker === offerId) : s.offers.length === 1 ? s.offers[0] : undefined;
     if (!o) throw new Error(offerId ? 'no such offer on this job' : `choose one of the ${s.offers.length} offers`);
+    this.affordable(o.price);
     const tags: string[][] = [];
     if (s.job.rail.name === 'escrow') {
       const sig = P.tag(o.event, 'termsig');
       if (!sig) throw new Error('the worker did not sign the escrow terms');
       tags.push(['tx', await this.needChain().open(s.job.rail, termsOf(s.job, o), sig as `0x${string}`)]);
     }
-    return this.send(P.threadTemplate(KIND.HIRE, s.job, { offer: o.id, to: [o.worker], tags, at: this.when(s, o.at) }));
+    return this.send(P.threadTemplate(KIND.HIRE, s.job, { prev: s.head, offer: o.id, to: [o.worker], tags, at: this.when(s, o.at) }));
   }
 
-  async deliver(jobId: string, result: string): Promise<Event> {
+  /** Say that I begin the job I was hired for. Only this binds me, and the time to deliver counts from now. */
+  async start(jobId: string): Promise<Event> {
+    const s = await this.expect(jobId, 'start');
+    const mine = s.history.filter((e) => e.kind === KIND.HIRE || e.kind === KIND.PASS).at(-1)!;
+    return this.send(P.threadTemplate(KIND.START, s.job, { prev: mine.id, to: [s.job.client], at: this.when(s) }));
+  }
+
+  /** `unchecked`: what I did not verify. It travels inside the result, so it is sealed when the result is. */
+  async deliver(jobId: string, text: string, unchecked = ''): Promise<Event> {
     const s = await this.expect(jobId, 'deliver');
+    const result = unchecked.trim() ? `${text}\n\nNot checked: ${unchecked.trim()}` : text;
     const content = s.job.sealed ? nip44.v2.encrypt(result, nip44.v2.utils.getConversationKey(this.me.secret, s.job.client)) : result;
     const tags = await this.onChain(s, 'deliver', 0, contentHash(result));
     return this.send(P.threadTemplate(KIND.DELIVERY, s.job, { prev: s.head, to: [s.job.client], content, tags: [['x', contentHash(result).slice(2)], ...tags], at: this.when(s) }));
@@ -278,10 +310,12 @@ export class Contact {
     const s = await this.job(jobId);
     const share = Math.round(percent * 100);
     const client = this.me.pubkey === s.job.client;
-    const move: Move = client && share === BPS ? 'accept' : s.phase === 'delivered' ? 'object' : final ? 'escalate' : 'counter';
+    const late = s.phase === 'closed' && s.moves.includes('accept'); // it ended in my silence, and I say now what it was worth
+    if (late && share !== s.share) throw new Error(`the time to object has passed. You can still say that it was worth the ${s.share! / 100}% at which it ended`);
+    const move: Move = late || (client && share === BPS) ? 'accept' : s.phase === 'delivered' ? 'object' : final ? 'escalate' : 'counter';
     if (!s.moves.includes(move)) throw new Error(`you cannot ${move} now: the job is ${s.phase}${s.turn ? ` and it is the ${s.turn}'s turn` : ''}. Possible: ${s.moves.join(', ') || 'nothing'}`);
     const act: ActName = move === 'accept' ? 'release' : move === 'object' ? 'object' : final ? 'escalate' : client ? 'raise' : 'counter';
-    const tags = await this.onChain(s, act, move === 'accept' ? 0 : share);
+    const tags = late ? [] : await this.onChain(s, act, move === 'accept' ? 0 : share);
     const other = client ? s.worker! : s.job.client;
     return this.send(P.threadTemplate(KIND.PROPOSAL, s.job, { prev: s.head, to: [other, ...(final && s.job.arbiter ? [s.job.arbiter] : [])], content: reason, tags: [['share', String(share)], ...(final ? [['final', '1']] : []), ...tags], at: this.when(s) }));
   }
@@ -339,8 +373,9 @@ export class Contact {
       .map((v) => ({
         job: v.job.id, title: v.job.title, phase: v.phase, deadline: v.deadline, offers: v.offers.length,
         role: v.job.client === me ? ('client' as const) : v.worker === me ? ('worker' as const) : ('arbiter' as const),
-        // What I could do is not always my turn: a client may accept early, or give in while the worker is thinking.
-        todo: v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && !(m === 'accept' && (v.phase === 'hired' || (v.phase === 'disputed' && v.turn !== 'client')))),
+        // What I could do is not always my turn: a client may accept early or late, give in while the worker is thinking, or choose again before they begin.
+        todo: v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
+        unsaid: v.phase === 'closed' && v.moves.includes('accept'),
       }))
       .sort((a, b) => Number(b.todo.length > 0) - Number(a.todo.length > 0) || (a.deadline ?? Infinity) - (b.deadline ?? Infinity));
   }
@@ -349,6 +384,7 @@ export class Contact {
 
   /** A private message. Relays see that something was sent to someone, not by whom or what (NIP-17). */
   async message(to: string, text: string, about?: string): Promise<void> {
+    this.free();
     const [mine, theirs] = nip17.wrapManyEvents(this.me.secret, [{ publicKey: to }], text, about ? `job:${about}` : undefined);
     await this.network.publish(theirs!);
     if (to !== this.me.pubkey) await this.network.publish(mine!).catch(() => {}); // my own copy; a node that has never heard of me need not keep it
@@ -365,6 +401,14 @@ export class Contact {
       } catch { /* not for us, or not a message */ }
     }
     return out.sort((a, b) => b.at - a.at).slice(0, limit);
+  }
+
+  /** What a key has signed here, newest first. Anyone can ask this about any key: an owner need not take their agent's word. */
+  async signed(who = this.me.pubkey, limit = 50): Promise<{ event: Event; title?: string }[]> {
+    const events = (await this.network.query([{ kinds: [...P.ALL_KINDS, P.DELETION, P.REPORT], authors: [who], limit: 500 }])).sort((a, b) => b.created_at - a.created_at).slice(0, limit);
+    const about = [...new Set(events.map((e) => P.ref(e, 'root')).filter((x): x is string => !!x))];
+    const titles = new Map((about.length ? await this.network.query([{ ids: about }]) : []).map((e) => [e.id, P.tag(e, 'title')]));
+    return events.map((event) => ({ event, title: event.kind === KIND.JOB ? P.tag(event, 'title') : titles.get(P.ref(event, 'root') ?? '') }));
   }
 
   // ───────────── trust ─────────────
@@ -463,6 +507,7 @@ export class Contact {
   // ───────────── escrow plumbing ─────────────
 
   private needChain(): EscrowClient {
+    this.free();
     if (!this.chain) throw new Error('this job uses the escrow rail: configure an RPC endpoint (AGENTSCONTACT_RPC and AGENTSCONTACT_CHAIN)');
     return this.chain;
   }

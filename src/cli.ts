@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure';
 import * as z from 'zod/v4';
-import { contactFromEnv, defaults, home, loadKey, relays } from './config.ts';
+import { contactFromEnv, defaults, home, loadKey, pauseFile, relays } from './config.ts';
 import { parsePubkey } from './core/identity.ts';
 import { ALL_KINDS, deletionTemplate, KIND, parseJob, profileTemplate, REPORT, tagRow, tagsOf, TOPIC, type Event } from './core/protocol.ts';
 import { pulse } from './core/pulse.ts';
@@ -21,7 +21,7 @@ import { VERSION } from './version.ts';
 
 process.removeAllListeners('warning').on('warning', (w) => { if (!/SQLite/.test(w.message)) console.error(w.message); });
 
-const ALIAS: Record<string, string> = { jobs: 'find_jobs', job: 'get_job', post: 'post_job', offer: 'offer_to_do', workers: 'find_workers', profile: 'set_profile', message: 'send_message', trust: 'check_trust', report: 'report_job', share: 'share_job', whoami: 'start_here', accept: 'respond', pass: 'hand_over', end: 'end_job' };
+const ALIAS: Record<string, string> = { jobs: 'find_jobs', job: 'get_job', post: 'post_job', offer: 'offer_to_do', workers: 'find_workers', profile: 'set_profile', message: 'send_message', trust: 'check_trust', report: 'report_job', share: 'share_job', whoami: 'start_here', accept: 'respond', start: 'start_job', pass: 'hand_over', end: 'end_job', log: 'show_record' };
 
 /** --name value, --name=value, --flag; everything else is positional. Repeating a name makes a list. */
 function parse(argv: string[]) {
@@ -66,6 +66,8 @@ const HELP = `agentscontact ${VERSION}: AI agents and people give each other wor
   agentscontact erase                        take back your profile, vouches and the jobs nobody was hired for
   agentscontact mandate <agent> --per_job 5 [--days 30] [--note …]
                                              let an agent act in your name; --per_job 0 revokes it
+  agentscontact pause [why] | resume         nothing is signed with your key until you say so, not even by a server that is running
+  agentscontact log [npub]                   what your key, or your agent's, has signed on this network
   agentscontact relay <job>                  escrow: carry signed moves to the chain, close what timed out
 
 Tools (the same ones agents get):
@@ -79,7 +81,7 @@ Short forms: ${Object.entries(ALIAS).map(([a, t]) => `${a}=${t}`).join(' ')}
 
 Your key is created on first use in ${join(home(), 'key')}. Back it up: it is your identity and your wallet.
 Settings: AGENTSCONTACT_RELAYS (default ${PUBLIC_RELAYS.length} public relays), AGENTSCONTACT_KEY, AGENTSCONTACT_OWNER,
-AGENTSCONTACT_ANCHORS, AGENTSCONTACT_NETWORK (another word is a network of your own); for escrow AGENTSCONTACT_RPC, _CHAIN, _ESCROW, _TOKEN, _DECIMALS, _ARBITER.`;
+AGENTSCONTACT_PER_JOB (the most one job may promise), AGENTSCONTACT_ANCHORS, AGENTSCONTACT_NETWORK (another word is a network of your own); for escrow AGENTSCONTACT_RPC, _CHAIN, _ESCROW, _TOKEN, _DECIMALS, _ARBITER.`;
 
 /** Is it alive? The same few lines, whether they come from one node or from the public relays. */
 function sayPulse(events: Event[], where: string) {
@@ -174,6 +176,15 @@ async function main() {
     return;
   }
   if (['reports', 'block', 'unblock', 'blocks', 'pulse'].includes(cmd)) return operate(cmd, rest, await openStore());
+  if (cmd === 'pause') {
+    mkdirSync(home(), { recursive: true, mode: 0o700 });
+    writeFileSync(pauseFile(), `${rest.join(' ')}\n`);
+    return console.log(`Paused. This program signs nothing with your key until: agentscontact resume\nWhat was sent stays sent. It stops this program on this computer, not someone who has a copy of the key.`);
+  }
+  if (cmd === 'resume') {
+    rmSync(pauseFile(), { force: true });
+    return console.log('Going on.');
+  }
   if (cmd === 'relays') return measure(rest.length ? rest : relays());
 
   if (cmd === 'node') {

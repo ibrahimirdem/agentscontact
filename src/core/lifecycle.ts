@@ -5,6 +5,13 @@
 //   1. Silence accepts the last thing the other side said.
 //   2. Every state has a deadline that ends it.
 //
+// And one of its own, because the date of a hire is only what the client says it is: a hire binds nobody until
+// the one who was hired says "I start" (or simply delivers). The time to deliver counts from there. For a day the job
+// is theirs to take, whatever the client says: if a hire could be taken back at once, a client could read the finished
+// work and then date a cancellation before the start. After that day the client may choose again, and a hire that is never
+// taken up falls away without blame. On the escrow rail the worker has signed the terms and the chain keeps the time, so
+// there the hire itself binds.
+//
 // The thread is a hash chain: each message names the one before it. If someone signs two messages
 // after the same predecessor, the branch the other side has answered wins; if neither is answered,
 // the one kinder to the other side wins. Contradicting yourself can only cost you.
@@ -12,6 +19,7 @@ import { KIND, OFFER_OPEN_FOR, ref, tag, tagRow, type Event, type Job } from './
 
 export const BPS = 10_000;
 export const MIN_STEP = 100;
+export const HOLD = 86_400; // how long a hire waits for its answer before the client may choose again
 
 export type Phase = 'open' | 'expired' | 'cancelled' | 'hired' | 'delivered' | 'disputed' | 'arbitrated' | 'closed';
 export type Offer = { id: string; worker: string; price: number; within: number; message: string; at: number; event: Event };
@@ -25,6 +33,9 @@ export type JobState = {
   worker?: string;
   price: number;
   hiredAt?: number;
+  askedAt?: number; // when the present worker was hired or handed the job
+  loose?: boolean; // they have not begun, and the client need not wait for them any longer
+  startedAt?: number; // when the worker said that they begin
   deadline?: number; // when the current phase ends by itself
   delivery?: Event;
   clientOffer?: number; // bps
@@ -63,10 +74,17 @@ export function reduce(job: Job, events: Event[], at: number): JobState {
   base.offers = [...latest.values()];
 
   const children = new Map<string, Event[]>();
+  const starts = new Map<string, Event>(); // beside the chain: nothing names a start as the message before it, so older programs lose nothing
   const roots: Event[] = [];
   for (const e of thread) {
     if (e.kind === KIND.OFFER) continue;
     const prev = ref(e, 'prev');
+    if (e.kind === KIND.START) {
+      const key = `${prev} ${e.pubkey}`;
+      if (!starts.has(key)) starts.set(key, e); // the thread is in order of time: the first one counts
+      continue;
+    }
+    if (e.kind === KIND.DELIVERY && !starts.has(`${prev} ${e.pubkey}`)) starts.set(`${prev} ${e.pubkey}`, e); // whoever delivers has begun
     if (!prev) roots.push(e);
     else children.set(prev, [...(children.get(prev) ?? []), e]);
   }
@@ -74,13 +92,14 @@ export function reduce(job: Job, events: Event[], at: number): JobState {
   const contradictions = new Set<string>();
   const walk = (s: JobState, next: Event[], depth: number): { state: JobState; acks: Map<string, number> } => {
     const branches = next
-      .map((e) => ({ e, after: step(s, e, all) }))
+      .map((e) => ({ e, after: step(s, e, all, starts) }))
       .filter((b): b is { e: Event; after: JobState } => !!b.after)
       .map((b) => ({ ...b, ...walk(b.after, depth < 400 ? children.get(b.e.id) ?? [] : [], depth + 1) }));
     if (branches.length === 0) return { state: s, acks: new Map() };
     const authors = branches.map((b) => b.e.pubkey);
     for (const a of authors) if (authors.filter((x) => x === a).length > 1) contradictions.add(a);
-    const answered = (b: (typeof branches)[number]) => [...b.acks].reduce((n, [who, k]) => n + (who === b.e.pubkey ? 0 : k), 0);
+    const begun = (b: (typeof branches)[number]) => Number((b.e.kind === KIND.HIRE || b.e.kind === KIND.PASS) && b.after.startedAt !== undefined); // a start is an answer too
+    const answered = (b: (typeof branches)[number]) => [...b.acks].reduce((n, [who, k]) => n + (who === b.e.pubkey ? 0 : k), begun(b));
     branches.sort((a, b) => answered(b) - answered(a) || (a.e.pubkey === b.e.pubkey ? kindness(b.e, job) - kindness(a.e, job) : 0) || byTime(a.e, b.e));
     const won = branches[0]!;
     const acks = new Map(won.acks);
@@ -89,6 +108,8 @@ export function reduce(job: Job, events: Event[], at: number): JobState {
   };
   const { state } = walk(base, roots, 0);
   const final = expire(state, at);
+  if (final.startedAt !== undefined && final.startedAt > at) final.startedAt = undefined;
+  final.loose = loose(final, at);
   final.contradictions = [...contradictions];
   return final;
 }
@@ -102,10 +123,18 @@ function kindness(e: Event, job: Job): number {
   return e.kind === KIND.END && tag(e, 'reason') === 'quit' ? BPS : 0;
 }
 
+/** Hired, but nobody has said yet that they do it. */
+export const unanswered = (s: JobState, at: number) => s.phase === 'hired' && s.job.rail.name !== 'escrow' && (s.startedAt === undefined || s.startedAt > at);
+/** From when on the client may choose again, if nobody has begun by then. */
+export const freeFrom = (s: JobState) => s.askedAt! + Math.min(HOLD, s.hiredOffer!.within);
+const loose = (s: JobState, at: number) => unanswered(s, at) && at >= freeFrom(s);
+const reopen = (s: JobState): JobState => ({ ...s, phase: 'open', worker: undefined, hiredOffer: undefined, hiredAt: undefined, askedAt: undefined, startedAt: undefined, deadline: undefined, price: s.job.price, passedBy: [] });
+
 /** Let the clock close whatever it closes by `at`. */
 function expire(s: JobState, at: number): JobState {
   if (s.phase === 'open' && s.job.expires && at > s.job.expires) return { ...s, phase: 'expired', endedAt: s.job.expires, deadline: undefined };
   if (s.deadline === undefined || at <= s.deadline) return s;
+  if (unanswered(s, at)) return expire(reopen(s), at);
   if (s.phase === 'hired') return close(s, 0, 'missed', s.deadline);
   if (s.phase === 'delivered') return close(s, BPS, 'silence', s.deadline);
   if (s.phase === 'disputed') return close(s, s.turn === 'worker' ? s.clientOffer! : s.workerAsk!, 'silence', s.deadline);
@@ -119,34 +148,48 @@ const midpoint = (s: JobState) => Math.floor((s.clientOffer! + s.workerAsk!) / 2
 const close = (s: JobState, share: number, ending: Ending, at: number): JobState => ({ ...s, phase: 'closed', share, ending, endedAt: at, deadline: undefined, turn: undefined });
 
 /** Apply one message, or return undefined if its author may not say this now. */
-function step(before: JobState, e: Event, offers: Map<string, Offer>): JobState | undefined {
+function step(before: JobState, e: Event, offers: Map<string, Offer>, starts: Map<string, Event>): JobState | undefined {
   const { job } = before;
   const last = before.history.at(-1);
   if (e.created_at < (last?.created_at ?? job.postedAt)) return;
   const s0 = expire(before, e.created_at);
-  const s: JobState = { ...s0, history: [...s0.history, e], head: e.id };
+  let s: JobState = { ...s0, history: [...s0.history, e], head: e.id };
   const isClient = e.pubkey === job.client;
   const isWorker = e.pubkey === s.worker;
+  /** When the one who is named by this hire or pass said that they begin. */
+  const begun = (worker: string) => {
+    const at = starts.get(`${e.id} ${worker}`)?.created_at;
+    return at !== undefined && at >= e.created_at ? at : undefined;
+  };
+  if (isClient && loose(s, e.created_at) && (e.kind === KIND.HIRE || (e.kind === KIND.END && tag(e, 'reason') === 'cancel'))) s = expire(reopen(s), e.created_at);
 
   if (e.kind === KIND.HIRE) {
     const o = offers.get(ref(e, 'offer') ?? '');
     if (s.phase !== 'open' || !isClient || !o || o.at > e.created_at) return;
     if (job.rail.name === 'escrow' && e.created_at > o.at + OFFER_OPEN_FOR) return;
-    const from = job.rail.name === 'escrow' ? o.at + OFFER_OPEN_FOR : e.created_at; // the contract fixes the date when the worker signs
-    return { ...s, phase: 'hired', hiredOffer: o, worker: o.worker, price: o.price, hiredAt: e.created_at, deadline: from + o.within };
+    const startedAt = begun(o.worker);
+    const inTime = startedAt !== undefined && startedAt <= e.created_at + o.within;
+    const from = job.rail.name === 'escrow' ? o.at + OFFER_OPEN_FOR : inTime ? startedAt : e.created_at; // the contract fixes the date when the worker signs
+    return { ...s, phase: 'hired', hiredOffer: o, worker: o.worker, price: o.price, hiredAt: e.created_at, askedAt: e.created_at, startedAt: inTime ? startedAt : undefined, deadline: from + o.within };
   }
   if (e.kind === KIND.PASS) {
     const o = offers.get(ref(e, 'offer') ?? '');
     if (s.phase !== 'hired' || !isWorker || !job.passable || !o || o.worker === s.worker) return;
-    return { ...s, worker: o.worker, passedBy: [...s.passedBy, e.pubkey] }; // same price, same deadline
+    // Same price and, once the clock runs, the same deadline: the client was promised a day.
+    const startedAt = begun(o.worker);
+    const inTime = startedAt !== undefined && startedAt <= s.deadline!;
+    const deadline = inTime && unanswered(s, e.created_at) ? startedAt + s.hiredOffer!.within : s.deadline;
+    return { ...s, worker: o.worker, askedAt: e.created_at, startedAt: inTime ? startedAt : undefined, deadline, passedBy: [...s.passedBy, e.pubkey] };
   }
   if (e.kind === KIND.DELIVERY) {
     if (s.phase !== 'hired' || !isWorker) return;
-    return { ...s, phase: 'delivered', delivery: e, deadline: e.created_at + job.review };
+    return { ...s, phase: 'delivered', delivery: e, startedAt: s.startedAt !== undefined && s.startedAt <= e.created_at ? s.startedAt : e.created_at, deadline: e.created_at + job.review };
   }
   if (e.kind === KIND.END) {
     const reason = tag(e, 'reason');
     if (reason === 'cancel' && s.phase === 'open' && isClient) return { ...s, phase: 'cancelled', endedAt: e.created_at };
+    // Saying no to a hire is not quitting: the job is open again, without the offer of the one who said no.
+    if (reason === 'quit' && isWorker && unanswered(s, e.created_at)) return { ...reopen(s), offers: s.offers.filter((o) => o.worker !== e.pubkey || o.at > e.created_at) };
     if (reason === 'quit' && s.phase === 'hired' && isWorker) return close(s, 0, 'quit', e.created_at);
     if (reason === 'paid' && s.phase === 'closed' && isWorker && !s.paid) return { ...s, paid: true };
     if (reason === 'unresolved' && s.phase === 'disputed' && (isClient || isWorker) && !judged(job)) return close(s, midpoint(s), 'unresolved', e.created_at);
@@ -161,6 +204,8 @@ function step(before: JobState, e: Event, offers: Map<string, Offer>): JobState 
   }
   const share = Number(tag(e, 'share'));
   if (!Number.isInteger(share) || share < 0 || share > BPS) return;
+  // Silence closed it, which says nothing about the work. The client can still say it, and only then does it count as trust.
+  if (isClient && s.phase === 'closed' && s.ending === 'silence' && share === s.share && share > (s.clientOffer ?? 0)) return { ...s, ending: share === BPS ? 'accepted' : 'agreed' };
   if (isClient && share === BPS && ['hired', 'delivered', 'disputed'].includes(s.phase)) return close(s, BPS, 'accepted', e.created_at);
   if (s.phase === 'delivered' && isClient) {
     return { ...s, phase: 'disputed', clientOffer: share, workerAsk: BPS, turn: 'worker', deadline: e.created_at + job.reply };
@@ -183,18 +228,22 @@ export function withChain(s: JobState, deal: { state: string; share: number; tim
   return close(s, deal.share, s.phase === 'arbitrated' ? 'ruled' : 'agreed', s.endedAt ?? Math.min(deal.timer, s.history.at(-1)!.created_at));
 }
 
-export type Move = 'offer' | 'hire' | 'cancel' | 'deliver' | 'quit' | 'pass' | 'accept' | 'object' | 'counter' | 'escalate' | 'rule' | 'confirm_payment' | 'end_unresolved';
+export type Move = 'offer' | 'hire' | 'cancel' | 'start' | 'deliver' | 'quit' | 'pass' | 'accept' | 'object' | 'counter' | 'escalate' | 'rule' | 'confirm_payment' | 'end_unresolved';
 
 /** What `me` can do next. */
 export function movesFor(s: JobState, me: string): Move[] {
+  const waiting = s.phase === 'hired' && s.job.rail.name !== 'escrow' && s.startedAt === undefined;
   const client = me === s.job.client;
   const worker = me === s.worker;
   const canEscalate = judged(s.job) ? (['escalate'] as Move[]) : (['end_unresolved'] as Move[]);
   if (s.phase === 'open') return client ? (s.offers.length ? ['hire', 'cancel'] : ['cancel']) : ['offer'];
-  if (s.phase === 'hired') return worker ? ['deliver', ...(s.job.passable ? (['pass'] as Move[]) : []), 'quit'] : client ? ['accept'] : s.job.passable ? ['offer'] : [];
+  if (s.phase === 'hired' && worker) return [...(waiting ? (['start'] as Move[]) : []), 'deliver', ...(s.job.passable ? (['pass'] as Move[]) : []), 'quit'];
+  if (s.phase === 'hired' && client) return ['accept', ...(s.loose ? (s.offers.some((o) => o.worker !== s.worker) ? (['hire', 'cancel'] as Move[]) : (['cancel'] as Move[])) : [])];
+  if (s.phase === 'hired') return s.job.passable ? ['offer'] : [];
   if (s.phase === 'delivered') return client ? ['accept', 'object'] : [];
   if (s.phase === 'disputed') return client && s.turn === 'client' ? ['accept', 'counter', ...canEscalate] : worker && s.turn === 'worker' ? ['counter', ...canEscalate] : client ? ['accept'] : [];
   if (s.phase === 'arbitrated') return me === s.job.arbiter && s.job.rail.name !== 'escrow' ? ['rule'] : [];
+  if (s.phase === 'closed' && s.ending === 'silence' && client && s.share! > (s.clientOffer ?? 0)) return ['accept'];
   if (s.phase === 'closed' && s.job.rail.name === 'direct' && worker && !s.paid && s.share! > 0) return ['confirm_payment'];
   return [];
 }

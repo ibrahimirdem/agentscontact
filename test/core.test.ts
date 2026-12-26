@@ -7,7 +7,7 @@ import { movesFor, reduce } from '../src/core/lifecycle.ts';
 import { jobTemplate, KIND, parseJob, profileTemplate, threadTemplate, type Event, type Job, type JobDraft } from '../src/core/protocol.ts';
 import { pulse } from '../src/core/pulse.ts';
 import { screen } from '../src/core/safety.ts';
-import { creditBalance, evidenceFrom, TrustGraph } from '../src/core/trust.ts';
+import { creditBalance, evidenceFrom, record, TrustGraph } from '../src/core/trust.ts';
 
 const T0 = 1_800_000_000;
 const DAY = 86_400;
@@ -49,13 +49,111 @@ test('the happy path', () => {
 
 test('silence accepts the last thing the other side said', () => {
   const { job, all, hire, delivery } = delivered();
-  assert.deepEqual(pick(reduce(job, all.slice(0, 2), T0 + 30 * DAY)), ['closed', 0, 'missed']);
+  const start = say(worker, job, KIND.START, 30, [], { prev: hire });
+  assert.deepEqual(pick(reduce(job, [...all.slice(0, 2), start], T0 + 30 * DAY)), ['closed', 0, 'missed']);
   assert.deepEqual(pick(reduce(job, all, T0 + 30 * DAY)), ['closed', 10_000, 'silence']);
   const no = say(client, job, KIND.PROPOSAL, 200, share(30), { prev: delivery });
   assert.deepEqual(pick(reduce(job, [...all, no], T0 + 30 * DAY)), ['closed', 3_000, 'silence']);
   const counter = say(worker, job, KIND.PROPOSAL, 300, share(80), { prev: no });
   assert.deepEqual(pick(reduce(job, [...all, no, counter], T0 + 30 * DAY)), ['closed', 8_000, 'silence']);
-  assert.ok(hire);
+});
+
+test('a hire binds nobody until the one who was hired begins', () => {
+  const job = post({ within: 3 * DAY });
+  const [mine, theirs] = [say(worker, job, KIND.OFFER, 10), say(other, job, KIND.OFFER, 11)];
+  const hire = say(client, job, KIND.HIRE, 20, [], { offer: mine });
+  const base = [mine, theirs, hire];
+  const start = (at: number, prev = hire, who = worker) => say(who, job, KIND.START, at, [], { prev });
+  const view = (events: Event[], at: number) => { const s = reduce(job, [...base, ...events], T0 + at); return [s.phase, s.worker, s.deadline && s.deadline - T0]; };
+
+  // The clock runs from the start, which the worker dates, and not from the hire, which the client dates.
+  assert.deepEqual(view([start(DAY - 1)], DAY), ['hired', worker.pubkey, 4 * DAY - 1]);
+  assert.deepEqual(movesFor(reduce(job, base, T0 + 30), worker.pubkey), ['start', 'deliver', 'pass', 'quit']);
+  assert.deepEqual(movesFor(reduce(job, [...base, start(30)], T0 + 40), worker.pubkey), ['deliver', 'pass', 'quit']);
+  assert.deepEqual(view([start(50), start(30)], 60), ['hired', worker.pubkey, 30 + 3 * DAY], 'saying it twice wins no time');
+  assert.deepEqual(view([start(30, hire, other)], 60), ['hired', worker.pubkey, 20 + 3 * DAY], 'nobody can say it for them');
+
+  // Nobody begins: the job is open again, and that is not the worker's fault.
+  const lapsed = reduce(job, base, T0 + 20 + 3 * DAY + 1);
+  assert.deepEqual([lapsed.phase, lapsed.worker, lapsed.offers.length, evidenceFrom(lapsed, { at: T0 + 9 * DAY, rates: { credit: 1 } })], ['open', undefined, 2, []]);
+  assert.deepEqual(view([start(4 * DAY)], 5 * DAY), ['open', undefined, undefined], 'too late to begin');
+
+  // Saying no opens it at once.
+  const no = say(worker, job, KIND.END, 40, [['reason', 'quit']], { prev: hire });
+  const left = reduce(job, [...base, no], T0 + 50);
+  assert.deepEqual([left.phase, left.offers.map((o) => o.worker)], ['open', [other.pubkey]]);
+  assert.equal(reduce(job, [...base, no, say(client, job, KIND.HIRE, 60, [], { prev: no, offer: theirs })], T0 + 70).worker, other.pubkey);
+
+  // The client owes them a day. Then they may choose someone else, or take the job back.
+  const moves = (at: number, ...more: Event[]) => movesFor(reduce(job, [...base, ...more], T0 + at), client.pubkey);
+  assert.deepEqual([moves(DAY), moves(DAY + 20), moves(DAY + 20, start(30))], [['accept'], ['accept', 'hire', 'cancel'], ['accept']]);
+  const again = (at: number) => say(client, job, KIND.HIRE, at, [], { prev: hire, offer: theirs });
+  assert.equal(view([again(DAY)], 2 * DAY)[1], worker.pubkey);
+  assert.deepEqual(view([again(DAY + 20)], 2 * DAY), ['hired', other.pubkey, 4 * DAY + 20]);
+  const cancel = say(client, job, KIND.END, DAY + 20, [['reason', 'cancel']], { prev: hire });
+  assert.equal(view([cancel], 2 * DAY)[0], 'cancelled');
+});
+
+test('whoever has seen the work cannot undo the hire, however they date it', () => {
+  const { job, all, offer, hire } = delivered();
+  const o2 = say(other, job, KIND.OFFER, 11);
+  for (const at of [21, 99, 101, DAY - 1, DAY + 20, 2 * DAY]) {
+    const back = say(client, job, KIND.END, at, [['reason', 'cancel']], { prev: hire });
+    assert.equal(reduce(job, [...all, back], T0 + 2 * DAY).worker, worker.pubkey, `cancelled at ${at}`);
+    // The second one is a friend of the client, who begins and delivers at once.
+    const second = say(client, job, KIND.HIRE, at, [], { prev: hire, offer: o2 });
+    const theirs = say(other, job, KIND.DELIVERY, at + 1, [], { prev: second });
+    assert.equal(reduce(job, [...all, o2, second, theirs], T0 + 2 * DAY + 2).worker, worker.pubkey, `hired someone else at ${at}`);
+  }
+  // Nor before any work is there: the start is an answer to the hire, and a second first hire has none.
+  const start = say(worker, job, KIND.START, 30, [], { prev: hire });
+  const backdated = say(client, job, KIND.HIRE, 12, [], { offer: o2 });
+  assert.equal(reduce(job, [offer, o2, hire, start, backdated], T0 + 50).worker, worker.pubkey);
+});
+
+test('on the escrow rail the chain keeps the time, so the hire itself binds', () => {
+  const job = post({ rail: { name: 'escrow', chainId: 1, escrow: `0x${'1'.repeat(40)}`, token: `0x${'2'.repeat(40)}`, decimals: 6, arbiter: `0x${'3'.repeat(40)}`, arbiterFee: '0' }, currency: 'USDC' });
+  const offer = say(worker, job, KIND.OFFER, 10);
+  const hire = say(client, job, KIND.HIRE, 20, [], { offer });
+  const s = reduce(job, [offer, hire], T0 + 30);
+  assert.deepEqual([s.phase, s.loose, movesFor(s, worker.pubkey).includes('start'), movesFor(s, client.pubkey)], ['hired', false, false, ['accept']]);
+  assert.equal(reduce(job, [offer, hire], T0 + 30 * DAY).ending, 'missed');
+});
+
+test('silence settles a job, but only the client\'s own word is trust', () => {
+  const o = { at: T0 + 30 * DAY, rates: { credit: 1 } };
+  const { job, all, delivery } = delivered();
+  const good = (...more: Event[]) => { const s = reduce(job, [...all, ...more], o.at); return [s.share, s.ending, evidenceFrom(s, o)[0]!.good]; };
+  assert.deepEqual(good(), [10_000, 'silence', 0]);
+  const half = say(client, job, KIND.PROPOSAL, 200, share(50), { prev: delivery });
+  const ask = say(worker, job, KIND.PROPOSAL, 300, share(90), { prev: half });
+  assert.deepEqual(good(half), [5_000, 'silence', 2]); // the worker was silent; the client had said half of 4
+  assert.deepEqual(good(half, ask), [9_000, 'silence', 2]); // the client was silent about the rest
+
+  // They can still say it later, at the share it ended with and no other.
+  const late = (n: number, prev: Event) => say(client, job, KIND.PROPOSAL, 20 * DAY, share(n), { prev });
+  assert.deepEqual(movesFor(reduce(job, all, o.at), client.pubkey), ['accept']);
+  assert.deepEqual(good(late(100, delivery)), [10_000, 'accepted', 4]);
+  assert.deepEqual(good(late(60, delivery)), [10_000, 'silence', 0]);
+  assert.deepEqual(good(half, ask, late(90, ask)), [9_000, 'agreed', 3.6]);
+  assert.deepEqual(movesFor(reduce(job, [...all, late(100, delivery)], o.at), client.pubkey), []);
+
+  // What was taken in silence is still taken: the client's own line shrinks, the worker's does not grow.
+  const g = new TrustGraph({ at: T0 + 30 * DAY });
+  g.add({ from: worker.pubkey, to: client.pubkey, good: 10, bad: 0, at: o.at });
+  record(g, [reduce(job, all, o.at)]);
+  assert.ok(Math.abs(g.creditLine(worker.pubkey, client.pubkey) - 6) < 0.5, `${g.creditLine(worker.pubkey, client.pubkey)}`);
+  assert.equal(g.creditLine(client.pubkey, worker.pubkey), 0);
+});
+
+test('a job has a last day for offers, and old messages keep theirs', () => {
+  const job = post({ expires: T0 + 100 });
+  assert.equal(job.event.tags.some((t) => t[0] === 'expiration'), false); // relays delete what carries that, also in the middle of the work
+  assert.equal(job.expires, T0 + 100);
+  const { event } = post();
+  const old = finalizeEvent({ kind: event.kind, content: event.content, created_at: event.created_at, tags: [...event.tags, ['expiration', String(T0 + 50)]] }, client.secret);
+  assert.equal(parseJob(old)!.expires, T0 + 50);
+  assert.equal(reduce(job, [say(worker, job, KIND.OFFER, 101)], T0 + 102).phase, 'expired');
 });
 const pick = (s: ReturnType<typeof reduce>) => [s.phase, s.share, s.ending];
 

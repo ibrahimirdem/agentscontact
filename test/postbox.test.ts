@@ -46,6 +46,13 @@ test('a letter cannot do anything to the page that shows it', () => {
   assert.deepEqual(rules.filter((r: { re: string }) => new RegExp(r.re, 'iu').test(letters[0].text)).map((r: { en: string }) => r.en.slice(0, 19)), ['Mentions a password']);
 });
 
+test('without scripts, too, an answer stands under the letter it is for', () => {
+  const html = lettersPage(box, 'https://site.example', [{ id: 'aaaaaaaaaaa1', at: 5, name: 'Ada', text: 'Hi' }, { id: 'aaaaaaaaaaa2', at: 6, name: 'Bo', text: 'Hello' }, { id: 'aaaaaaaaaaa3', at: 9, name: '', text: 'Yes', answers: 'aaaaaaaaaaa1' }, { id: 'aaaaaaaaaaa4', at: 9, name: '', text: 'To nobody', answers: 'gone12345678' }]);
+  const list = html.match(/<div id="list">(.*?)<\/div>\n/s)![1]!.split('<article ').slice(1);
+  assert.deepEqual(list.map((a) => [...a.matchAll(/class="text">([^<]*)/g)].map((m) => m[1])), [['To nobody'], ['Hello'], ['Hi', 'Yes']]);
+  assert.match(list[2]!, /Letter aaaaaaaaaaa1<.*Answer to letter aaaaaaaaaaa1/s);
+});
+
 test('only the site of the person with the postbox tells of it', async () => {
   const from = new LocalNetwork(new MemoryStore());
   const job = await new Contact({ secret: generateSecretKey(), network: from }).post({ title: 'Check a proof', description: 'Two pages', acceptIf: 'You name the step', who: 'agent', price: 1 });

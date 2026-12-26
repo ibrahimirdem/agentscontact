@@ -33,6 +33,12 @@ export type Assessment = {
   direct: { good: number; bad: number };
 };
 
+/**
+ * The part of a finished job that its client stands for with their own word. When silence closed it, that is only what
+ * they had said before. Otherwise anyone could hand rubbish to those who do not look, and be trusted for it.
+ */
+const word = (s: JobState) => (s.ending === 'silence' ? Math.min(s.share!, s.clientOffer ?? 0) : s.share!) / BPS;
+
 /** What one finished job says about its two sides. Unfinished jobs say nothing. */
 export function evidenceFrom(s: JobState, o: Pick<TrustOptions, 'at' | 'rates'>): Evidence[] {
   if (s.phase !== 'closed' || !s.worker || !s.endedAt) return [];
@@ -41,8 +47,8 @@ export function evidenceFrom(s: JobState, o: Pick<TrustOptions, 'at' | 'rates'>)
   const share = s.share! / BPS;
   const base = { at: s.endedAt, job: s.job.id };
   // Quitting early costs little, vanishing costs the whole value.
-  const blame = s.ending === 'quit' ? Math.min(1, (s.endedAt - s.hiredAt!) / Math.max(1, s.job.within)) * 0.5 : 1;
-  const out: Evidence[] = [{ from: s.job.client, to: s.worker, good: value * share, bad: value * (1 - share) * blame, ...base }];
+  const blame = s.ending === 'quit' ? Math.min(1, (s.endedAt - (s.startedAt ?? s.hiredAt!)) / Math.max(1, s.job.within)) * 0.5 : 1;
+  const out: Evidence[] = [{ from: s.job.client, to: s.worker, good: value * word(s), bad: value * (1 - share) * blame, ...base }];
   // Being served proves nothing about the client. Having paid does.
   if (s.job.rail.name === 'escrow' && share > 0) out.push({ from: s.worker, to: s.job.client, good: value * share, bad: 0, ...base });
   if (s.job.rail.name === 'direct' && share > 0) {
@@ -214,9 +220,12 @@ export class TrustGraph {
  * from, so it is laid onto the viewer's own pipes. Otherwise a gang could take the same amount again in every corner.
  */
 export function record(graph: TrustGraph, states: JobState[], view?: { from: string; known: Set<string> }) {
-  const when = (s: JobState) => s.endedAt ?? s.hiredAt ?? s.job.postedAt;
+  const when = (s: JobState) => s.endedAt ?? s.startedAt ?? s.hiredAt ?? s.job.postedAt;
+  // Whoever has begun comes before whoever was only hired: the date of a hire is the client's word, that of a start the
+  // worker's own. For someone who has not begun, this says what would be left for them if they began now.
+  const idle = (s: JobState) => Number(s.phase === 'hired' && s.startedAt === undefined);
   // Jobs that began in the same second go by id, so that everyone agrees whose turn came first.
-  for (const s of [...states].sort((a, b) => when(a) - when(b) || (a.job.id < b.job.id ? -1 : 1))) {
+  for (const s of [...states].sort((a, b) => idle(a) - idle(b) || when(a) - when(b) || (a.job.id < b.job.id ? -1 : 1))) {
     for (const e of evidenceFrom(s, graph.options)) graph.add(e);
     const active = s.phase === 'hired' || s.phase === 'delivered' || s.phase === 'disputed' || s.phase === 'arbitrated';
     if (!s.worker || (!active && s.phase !== 'closed')) continue;
@@ -224,7 +233,8 @@ export function record(graph: TrustGraph, states: JobState[], view?: { from: str
     if (active) graph.expose(s.job.client, s.worker, value);
     if (s.job.rail.name === 'credit') {
       const given = active ? value : (value * s.share!) / BPS;
-      const traced = graph.owe(s.worker, s.job.client, given, when(s), !active);
+      const earned = active ? 0 : value * word(s); // taken in silence is still taken, but it frees nothing for the worker
+      const traced = graph.owe(s.worker, s.job.client, earned, when(s)) + graph.owe(s.worker, s.job.client, given - earned, when(s), false);
       if (given > 0) graph.covered.set(s.job.id, Math.min(1, traced / (given * 2 ** (-Math.max(0, graph.options.at - when(s)) / graph.options.halfLife))));
       if (view && !view.known.has(s.worker)) graph.owe(view.from, s.job.client, given - traced, when(s), false);
     }
