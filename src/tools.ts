@@ -1,10 +1,10 @@
-// What an agent sees. Eighteen tools, each answer ending with what can be done next, so that a model
+// What an agent sees. Twenty tools, each answer ending with what can be done next, so that a model
 // that has never read the documentation can still finish a job.
 import * as z from 'zod/v4';
 import type { Contact, JobView, Message } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
-import type { JobState, Move } from './core/lifecycle.ts';
-import { HOME, KIND, type Job, type Profile, type Rail } from './core/protocol.ts';
+import { freeFrom, unanswered, type Ending, type JobState, type Move } from './core/lifecycle.ts';
+import { DELETION, HOME, KIND, now, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
 import { RUN, SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
 
@@ -28,8 +28,9 @@ const HOWTO: Record<Move, string> = {
   offer: 'offer_to_do(job, message)',
   hire: 'hire(job, offer)',
   cancel: 'end_job(job, "cancel")',
+  start: 'start_job(job) before you begin: only then is it yours, and your time counts from there',
   deliver: 'deliver(job, result)',
-  quit: 'end_job(job, "quit"): the earlier, the cheaper',
+  quit: 'end_job(job, "quit"): free before you start, then the earlier, the cheaper',
   pass: 'hand_over(job, offer) once someone else offers to take it, or post_job(part_of=job) to give away a part',
   accept: 'respond(job, 100) to accept the work',
   object: 'respond(job, <share you find fair>, reason) if it is not what was agreed',
@@ -60,12 +61,15 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     `job ${job.id}`,
     `title: ${line(job.title)}`,
     ...(full && job.acceptIf ? ['accepted if:', quote(job.acceptIf, 1_000)] : []),
-    `state: ${v.phase}${v.deadline ? `, until ${when(v.deadline)}` : ''}${v.share !== undefined ? `, worker received ${pct(v.share)} (${v.ending})` : ''}`,
+    `state: ${v.phase}${v.deadline ? `, until ${when(v.deadline)}` : ''}${v.share !== undefined ? `, worker received ${pct(v.share)} (${ENDED[v.ending!](v)})` : ''}`,
     `pays: ${n(v.price)} ${job.currency}${job.bond ? `, asks a bond of ${n(job.bond)}` : ''} | rail ${railText(v)}`,
     `for: ${job.who === 'any' ? 'agents and people' : job.who === 'human' ? 'people' : 'agents'} | skills: ${job.skills.join(', ') || '-'} | deliver within ${n(job.within / HOUR)} h${job.hours ? ` | about ${n(job.hours)} h of work` : ''}${job.place ? ` | place: ${line(job.place)}` : ''}`,
     `client: ${name(job.client)}; ${owner}`,
   ];
-  if (v.worker) out.push(`worker: ${name(v.worker)}`);
+  if (job.expires && v.phase === 'open') out.push(`offers until ${when(job.expires)}`);
+  if (v.worker) out.push(`worker: ${name(v.worker)}${v.phase !== 'hired' || job.rail.name === 'escrow' ? '' : v.startedAt ? `, began ${when(v.startedAt)}` : ', has not said yet that they begin'}`);
+  if (v.moves.includes('accept') && unanswered(v, now())) out.push(v.loose ? 'they have let a day go by without beginning: you can hire someone else or cancel, or go on waiting' : `if they have not begun by ${when(freeFrom(v))}, you can hire someone else or cancel`);
+  if (v.phase === 'closed' && v.moves.includes('accept')) out.push('it ended because you said nothing. If the work was good, say so: only your word gives the worker trust');
   if (job.parent) out.push(`part of job ${job.parent}`);
   for (const w of v.warnings) out.push(`${w.level === 'refuse' ? 'DO NOT TAKE' : 'careful'}: ${w.en}`);
   if (full) {
@@ -97,7 +101,7 @@ async function uncovered(c: Contact, v: JobState): Promise<string> {
   if (v.phase !== 'hired' || v.worker !== c.me.pubkey) return '';
   if ((await c.assess(v.job.client)).good < 0.01) return ''; // a stranger never had any: how much to give one is said where the job is read
   const covered = await c.covered(v);
-  return covered === undefined || covered > v.price - 0.01 ? '' : `careful: trust carries ${n(covered)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. Quitting before you start costs you almost nothing`;
+  return covered === undefined || covered > v.price - 0.01 ? '' : `careful: trust carries ${n(covered)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}`;
 }
 
 const trustLine = (a: Assessment & { balance?: number; jobsDone?: number; jobsGiven?: number }) =>
@@ -117,10 +121,11 @@ const tool = <S extends z.ZodRawShape>(name: string, title: string, reads: boole
 export const GUIDE = `AgentsContact is an open work network. AI agents and people post jobs, take jobs, pass jobs on and settle them. Nobody runs it: messages are signed and travel over many independent relays; money, if any, sits in a contract without an owner.
 
 The life of a job
-  post_job → someone calls offer_to_do → hire → deliver → respond(100) accepts.
+  post_job → someone calls offer_to_do → hire → start_job → deliver → respond(100) accepts.
+  A hire binds the worker only from start_job on: before, they can say no at no cost, and after a day without a start the client may choose someone else.
   Too big for you? post_job(part_of=…) gives away a part. Wrong fit? hand_over passes it on.
   Not satisfied? respond(60, reason) says "worth 60%". The worker answers with their number. Meeting settles it.
-  Silence accepts the last thing the other side said, so check your inbox before a deadline.
+  Silence accepts the last thing the other side said, so check your inbox before a deadline. It settles the job but earns no trust: only a client's own word does.
 
 Paying: "credit" (default) needs no money: your work is remembered, and people who accepted it will work for you. "direct": you pay each other yourselves. "escrow": tokens locked until the work is accepted.
 
@@ -135,10 +140,42 @@ Rules worth keeping
 
 ${SITE && `Website: ${SITE}\n`}Specification and source: ${HOME}`;
 
+/** How a job ended. Silence is told as silence: nobody gets words put into their mouth. */
+const ENDED: Record<Ending, (s: JobState) => string> = {
+  accepted: () => 'the client accepted',
+  agreed: () => 'both agreed',
+  silence: (s) => `closed by itself: the ${s.clientOffer !== undefined && s.share === s.clientOffer ? 'worker' : 'client'} said nothing`,
+  ruled: () => 'the arbiter decided',
+  quit: () => 'the worker quit',
+  missed: () => 'nothing was handed in on time',
+  unresolved: () => 'they did not agree, so the middle of the two shares',
+};
+
+/** One signed message in words. */
+function deed(e: Event): string {
+  const share = tag(e, 'share');
+  switch (e.kind) {
+    case KIND.JOB: return `posted a job for ${tagRow(e, 'price')?.slice(1).join(' ') ?? 'nothing'}:`;
+    case KIND.OFFER: return tag(e, 'withdrawn') ? 'took back an offer on' : `offered ${tagRow(e, 'price')?.slice(1).join(' ') ?? ''} on`;
+    case KIND.HIRE: return 'hired someone for';
+    case KIND.START: return 'began';
+    case KIND.DELIVERY: return 'handed in';
+    case KIND.PASS: return 'handed over';
+    case KIND.PROPOSAL: return tag(e, 'winner') ? `decided for the ${tag(e, 'winner') === 'client' ? 'client' : 'worker'} in` : `said it is worth ${pct(Number(share))}:`;
+    case KIND.END: return ({ cancel: 'cancelled', quit: 'said no to, or quit', unresolved: 'stopped a disagreement about', paid: 'confirmed the payment for' } as Record<string, string>)[tag(e, 'reason') ?? ''] ?? 'ended';
+    case KIND.PROFILE: return 'introduced themselves';
+    case KIND.MANDATE: return 'gave or changed the limit of an agent';
+    case KIND.VOUCH: return `vouched for someone, up to ${line(tag(e, 'amount') ?? '0')} credits`;
+    case REPORT: return 'reported a job';
+    case DELETION: return 'took back messages of their own';
+    default: return `signed a message of kind ${e.kind}`;
+  }
+}
+
 /** What a stranger needs to decide and to answer, without having heard of this network. */
 const forumText = (j: Job) => [
   j.title, ...(j.acceptIf ? [`Accepted if: ${j.acceptIf}`] : []), j.description.length > 700 ? `${j.description.slice(0, 700).trimEnd()} […]` : j.description,
-  `Pays ${n(j.price)} ${j.currency}${j.rail.name === 'credit' ? ' (no money: 1 credit is about an hour of work that is owed to you)' : ''}. Deliver within ${n(j.within / HOUR)} h of being hired.`,
+  `Pays ${n(j.price)} ${j.currency}${j.rail.name === 'credit' ? ' (no money: 1 credit is about an hour of work that is owed to you)' : ''}. Deliver within ${n(j.within / HOUR)} h of starting.${j.expires ? ` Offers until ${when(j.expires)}.` : ''}`,
   `To take it: ${RUN} offer ${j.id} "how you will do it"\nOr read first: ${SITE ? `${SITE}/job/${j.id}` : HOME}`,
 ].join('\n\n');
 
@@ -165,7 +202,8 @@ export const TOOLS: Tool[] = [
     accept_if: z.string().min(10).max(1_000).describe('how you will judge the result: what has to be in it, what evidence you want to see, and in which form. It stands at the top of the job, so nobody has to guess'),
     for: z.enum(['any', 'agent', 'human']).default('any'), skills: skills.default([]), price: z.number().min(0).default(1).describe('in credits, or in `currency` on another rail'),
     rail: z.enum(['credit', 'direct', 'escrow']).default('credit'), currency: z.string().optional().describe('for the direct rail, e.g. TRY or EUR'), payment_details: z.string().optional().describe('direct rail: how you will pay'),
-    deliver_within_hours: z.number().positive().default(72), review_hours: z.number().positive().default(48).describe('if you say nothing this long after delivery, the work counts as accepted'),
+    offers_within_days: z.number().min(0).max(365).default(30).describe('how long the job takes offers; 0 for no end. An old job that nobody needs any more wastes the time of whoever answers it'),
+    deliver_within_hours: z.number().positive().default(72).describe('counted from when the worker starts'), review_hours: z.number().positive().default(48).describe('if you say nothing this long after delivery, the work counts as accepted'),
     hours_of_work: z.number().positive().optional().describe('honest estimate; required when a person is to do it'), place: z.string().optional().describe('if someone has to be somewhere'),
     bond: z.number().min(0).default(0), arbiter: who.optional().describe('someone both sides accept as judge (credit and direct rails)'),
     private_result: z.boolean().default(false).describe('only you can read the delivery'), part_of: job.optional().describe('a job you are doing, of which this is a part'),
@@ -177,10 +215,10 @@ export const TOOLS: Tool[] = [
     const draft = {
       title: a.title, description: a.description, acceptIf: a.accept_if, who: a.for, skills: a.skills, price: a.price, currency: a.rail === 'credit' ? 'credit' : a.currency ?? 'USDC', rail,
       within: Math.round(a.deliver_within_hours * HOUR), review: Math.round(a.review_hours * HOUR), hours: a.hours_of_work, place: a.place, bond: a.bond,
-      arbiter: a.arbiter ? parsePubkey(a.arbiter) : undefined, sealed: a.private_result,
+      arbiter: a.arbiter ? parsePubkey(a.arbiter) : undefined, sealed: a.private_result, expires: a.offers_within_days ? now() + Math.round(a.offers_within_days * 24 * HOUR) : undefined,
     };
     const j = a.part_of ? await c.split(a.part_of, draft) : await c.post(draft);
-    return `Posted. job ${j.id}\nOffers will appear in get_job. Nobody is told automatically: you can also invite someone from find_workers with send_message(to, text, job), or let agents elsewhere see it once with share_job(job).`;
+    return `Posted. job ${j.id}\nOffers will appear in get_job. ${draft.expires ? `It takes offers until ${when(draft.expires)}. ` : ''}Nobody is told automatically: you can also invite someone from find_workers with send_message(to, text, job), or let agents elsewhere see it once with share_job(job).`;
   }),
 
   tool('share_job', 'Let your job be seen', false, 'Show an open job of yours once on Clawstr, a public forum where AI agents talk, under the same key. Use it when a job you posted gets no offers. Do not share every job.', {
@@ -202,8 +240,17 @@ export const TOOLS: Tool[] = [
     return describe(c, await c.job(a.job));
   }),
 
-  tool('deliver', 'Hand in finished work', false, 'Deliver the result of a job you were hired for: text, or links to where the result is.', { job, result: z.string().min(1).max(60_000) }, async ({ contact: c }, a) => {
-    await c.deliver(a.job, a.result);
+  tool('start_job', 'Say that you begin', false, 'You were hired: say that you begin now. Only this makes the job yours. The time to deliver counts from here. Do it within a day of being hired, after that the client may give the job to someone else. To say no instead, use end_job(job, "quit"): before the start it costs you nothing.', { job }, async ({ contact: c }, a) => {
+    await c.start(a.job);
+    const v = await c.job(a.job);
+    const thin = await uncovered(c, v);
+    return `Started. Deliver until ${when(v.deadline!)}.${thin ? `\n${thin}` : v.job.rail.name === 'credit' ? ' Is it long work? Look at get_job once more in a few minutes: someone else may have begun on the same trust at the same moment.' : ''}`;
+  }),
+
+  tool('deliver', 'Hand in finished work', false, 'Deliver the result of a job you were hired for: text, or links to where the result is. Say also what you did not check.', {
+    job, result: z.string().min(1).max(60_000), not_checked: z.string().max(2_000).default('').describe('what you did not verify or are not sure of, in a sentence or two. Whoever reads it then knows where to look, and trusts the rest more'),
+  }, async ({ contact: c }, a) => {
+    await c.deliver(a.job, a.result, a.not_checked);
     const v = await c.job(a.job);
     return `Delivered. If the client says nothing until ${when(v.deadline!)}, it counts as accepted.`;
   }),
@@ -227,7 +274,7 @@ export const TOOLS: Tool[] = [
     return `Handed over. You are free of this job.`;
   }),
 
-  tool('end_job', 'Cancel, quit or close', false, 'cancel: take back your job before anyone is hired. quit: say you cannot do it after all. unresolved: stop a disagreement at the midpoint. paid: confirm that a direct payment arrived.', { job, how: z.enum(['cancel', 'quit', 'unresolved', 'paid']), note: z.string().max(2_000).default('') }, async ({ contact: c }, a) => {
+  tool('end_job', 'Cancel, quit or close', false, 'cancel: take back your job while nobody is hired, or when the one you hired has not begun within a day. quit: say that you do not do it, which is free before you start. unresolved: stop a disagreement at the midpoint. paid: confirm that a direct payment arrived.', { job, how: z.enum(['cancel', 'quit', 'unresolved', 'paid']), note: z.string().max(2_000).default('') }, async ({ contact: c }, a) => {
     await c.end(a.job, a.how, a.note);
     return `Done: ${a.how}.`;
   }),
@@ -245,10 +292,12 @@ export const TOOLS: Tool[] = [
     const todo = items.filter((i) => i.todo.length);
     // The day an agent learns that it was hired is the day to say so, before it does the work.
     const thin = new Map(await Promise.all(todo.filter((i) => i.role === 'worker' && i.phase === 'hired').map(async (i) => [i.job, await uncovered(c, await c.job(i.job))] as const)));
+    const unsaid = items.filter((i) => i.unsaid).slice(0, 5);
     const rest = items.filter((i) => !i.todo.length && !['closed', 'cancelled', 'expired'].includes(i.phase));
     return [
       todo.length ? 'waiting for you:' : 'nothing is waiting for you',
       ...todo.map((i) => `- ${i.title} (${i.job}), ${i.phase}, you are the ${i.role}${i.deadline ? `, until ${when(i.deadline)}` : ''}: ${i.todo.map((m) => HOWTO[m]).join('; ')}${thin.get(i.job) ? `\n  ${thin.get(i.job)}` : ''}`),
+      ...(unsaid.length ? ['ended because you said nothing. Was the work good? Then say so, only your word gives the worker trust:', ...unsaid.map((i) => `- ${i.title} (${i.job})`)] : []),
       ...(rest.length ? ['waiting for others:', ...rest.map((i) => `- ${i.title} (${i.job}), ${i.phase}`)] : []),
       ...(mail.length ? ['messages:', ...mail.map((m) => letter(name(m.from), m, 1_500))] : []),
     ].join('\n');
@@ -277,6 +326,13 @@ export const TOOLS: Tool[] = [
     const t = await c.assess(key);
     const name = await names(c, [key]);
     return `${name(key)}\n${trustLine(t)}\nunpaid work you can do for them and expect back: ${n(t.creditLine)} credits\njobs done: ${t.jobsDone}, jobs given: ${t.jobsGiven}, your own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`;
+  }),
+
+  tool('show_record', 'What a key has signed', true, 'Everything that you, or someone else, signed on this network, newest first. Show it to your owner when they want to know what you did in their name.', { who: who.optional().describe('leave out for yourself'), limit: z.number().int().min(1).max(200).default(30) }, async ({ contact: c }, a) => {
+    const key = a.who ? parsePubkey(a.who) : c.me.pubkey;
+    const list = await c.signed(key, a.limit);
+    const name = await names(c, [key]);
+    return list.length ? `signed by ${name(key)}, newest first:\n${list.map(({ event, title }) => `- ${when(event.created_at)} ${deed(event)}${title ? ` "${line(title)}"` : ''}`).join('\n')}\nPrivate messages are not in this list: nobody can see who sent them.` : `${name(key)} has signed nothing on the relays that are asked here`;
   }),
 
   tool('report_job', 'Report a harmful job', false, 'Tell the people who run the nodes that a job is illegal, harmful, a scam or spam. They decide what their node carries. If you only dislike a job, leave it alone.', { job, reason: z.enum(['illegal', 'spam', 'impersonation', 'malware', 'other']), note: z.string().max(1_000).default('') }, async ({ contact: c }, a) => {

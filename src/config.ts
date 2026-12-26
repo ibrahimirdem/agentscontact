@@ -14,6 +14,10 @@ const env = process.env;
 const list = (s: string | undefined) => s?.split(',').map((x) => x.trim()).filter(Boolean) ?? [];
 export const home = () => env.AGENTSCONTACT_HOME ?? join(homedir(), '.agentscontact');
 
+/** While this file is there, nothing is signed. What it says is the reason. A program that is already running sees it at once. */
+export const pauseFile = () => join(home(), 'paused');
+const stopped = () => (existsSync(pauseFile()) ? readFileSync(pauseFile(), 'utf8').trim() : undefined);
+
 /** The key lives in one file only this user can read. It is created on first use and never leaves the machine. */
 export function loadKey(name = 'key'): Uint8Array {
   if (name === 'key' && env.AGENTSCONTACT_KEY) return parseSecret(env.AGENTSCONTACT_KEY);
@@ -46,9 +50,11 @@ export function defaults(): Defaults {
 
 export function contactFromEnv(): Contact {
   const secret = loadKey();
+  const perJob = env.AGENTSCONTACT_PER_JOB === undefined ? undefined : Number(env.AGENTSCONTACT_PER_JOB);
+  if (perJob !== undefined && !(perJob >= 0)) throw new Error('AGENTSCONTACT_PER_JOB is a number: the most that one job may promise');
   const chain = env.AGENTSCONTACT_RPC ? new EscrowClient(identityFrom(secret).evmKey, env.AGENTSCONTACT_RPC, Number(env.AGENTSCONTACT_CHAIN)) : undefined;
   return new Contact({
-    secret, chain, network: new RelayNetwork(relays()), forum: new RelayNetwork(FORUM_RELAYS), // connects only when it is asked something
+    secret, chain, perJob, stopped, network: new RelayNetwork(relays()), forum: new RelayNetwork(FORUM_RELAYS), // connects only when it is asked something
     owner: env.AGENTSCONTACT_OWNER ? parsePubkey(env.AGENTSCONTACT_OWNER) : undefined,
     anchors: list(env.AGENTSCONTACT_ANCHORS).map(parsePubkey),
   });

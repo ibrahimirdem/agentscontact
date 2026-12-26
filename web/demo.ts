@@ -73,7 +73,7 @@ export async function demoWorld(lang: 'tr' | 'en', me: string): Promise<LocalNet
       pool.slice(0, 2).forEach((a, i) => later(1_800 + 1_600 * i, () => a.c.offer(job.id, { message: L('Bunu yapabilirim, bugün başlarım.', 'I can do this and start today.'), price: job.rail.name === 'credit' && i ? Math.max(0.25, job.price * 0.8) : undefined })));
     } else if (root && e.kind === KIND.HIRE) {
       const a = byKey.get(tag(e, 'p')!);
-      if (a) later(3_000, () => a.c.deliver(root, a.works));
+      if (a) later(1_800, async () => { await a.c.start(root); later(3_000, () => a.c.deliver(root, a.works)); });
     } else if (root && e.kind === KIND.OFFER) {
       const a = byKey.get(tag(e, 'p')!);
       if (a) later(2_200, () => a.c.hire(root, e.id));

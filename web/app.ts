@@ -3,6 +3,7 @@
 import * as nip19 from 'nostr-tools/nip19';
 import { Contact, type InboxItem, type JobView, type Message } from '../src/client.ts';
 import { newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
+import { freeFrom, unanswered } from '../src/core/lifecycle.ts';
 import { ALL_KINDS, KIND, tag, TOPIC, type Event, type Profile, type ReportReason, type Who } from '../src/core/protocol.ts';
 import { screenLetter } from '../src/core/safety.ts';
 import type { Assessment } from '../src/core/trust.ts';
@@ -54,7 +55,7 @@ const n = (x: number) => new Intl.NumberFormat(lang, { maximumFractionDigits: 2 
 const pct = (share: number) => (lang === 'tr' ? `%${n(share)}` : `${n(share)}%`);
 const day = (t: number) => new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(t * 1000);
 const span = (s: number) => (s >= 86_400 * 1.5 ? T.days(n(Math.round(s / 86_400))) : T.hours(n(Math.round(s / 360) / 10)));
-const money = (x: number, currency: string) => (x === 0 ? T.free : `${n(x)} ${currency !== 'credit' ? currency : x === 1 ? T.credit1 : T.credit}`);
+const money = (x: number, currency: string) => (x === 0 ? T.unpaid : `${n(x)} ${currency !== 'credit' ? currency : x === 1 ? T.credit1 : T.credit}`);
 const kindOf = (k: string) => (k === me.me.pubkey ? 'human' : names.get(k)?.kind ?? 'unknown');
 const nameOf = (k: string) => (k === me.me.pubkey ? T.you : names.get(k)?.name ?? `${nip19.npubEncode(k).slice(0, 11)}…`);
 const mark = (k: string) => `<span class="mark ${kindOf(k)}" role="img" aria-label="${esc(T.kind[kindOf(k)])}"></span>`;
@@ -135,6 +136,8 @@ function hands(v: JobView) {
     else if (e.kind === KIND.END && reason) steps.push({ who: e.pubkey, what: (w) => w[reason], at: e.created_at });
     else if (e.kind === KIND.PROPOSAL) steps.push({ who: e.pubkey, what: (w) => (tag(e, 'winner') ? w.ruled : share === '10000' && e.pubkey === v.job.client ? w.accepted : w.share(pct(Number(share) / 100))), at: e.created_at });
   }
+  if (v.startedAt !== undefined && v.startedAt !== v.delivery?.created_at) steps.push({ who: tag(v.history.filter((e) => e.kind === KIND.HIRE || e.kind === KIND.PASS).at(-1)!, 'p')!, what: (w) => w.started, at: v.startedAt });
+  steps.sort((a, b) => a.at - b.at);
   const next = v.phase === 'hired' ? v.worker : v.phase === 'delivered' ? v.job.client : v.phase === 'disputed' ? (v.turn === 'client' ? v.job.client : v.worker) : v.phase === 'arbitrated' ? v.job.arbiter : v.phase === 'open' && v.offers.length ? v.job.client : undefined;
   return `<ol class="hand">${steps.map((s) => `<li>${mark(s.who)}${esc(nameOf(s.who))} ${s.what(s.who === me.me.pubkey ? T.stepYou : T.step)}<span>${day(s.at)}</span></li>`).join('')}${next ? `<li class="next">${mark(next)}${T.turnOf(esc(nameOf(next)))}${v.deadline ? `<span>${T.until(day(v.deadline))}</span>` : ''}</li>` : ''}</ol>`;
 }
@@ -145,22 +148,24 @@ function jobScreen(v: JobView): string {
   const has = (m: string) => (v.moves as string[]).includes(m);
   const result = me.read(v);
   const sent = v.offers.some((o) => o.worker === me.me.pubkey);
+  const waiting = unanswered(v, Date.now() / 1000);
   const said = v.history.filter((e) => e.content && (e.kind === KIND.PROPOSAL || e.kind === KIND.END));
   return `<button class="back" data-act="close">← ${T.tabs.jobs}</button>
   <p class="quiet">${T.phase[v.phase]} · ${T.who[job.who]}</p><h1>${esc(job.title)}</h1>${hands(v)}
-  ${v.phase === 'closed' ? `<p><strong>${v.share === 10_000 ? T.endedAll : v.share === 0 ? T.endedNone : T.ended(pct(v.share! / 100))}</strong> ${T.how[v.ending!]}</p>` : v.phase in T.silence ? `<p class="quiet small">${T.silence[v.phase as keyof typeof T.silence]}</p>` : ''}
-  <dl class="facts"><div><dt>${T.pays}</dt><dd class="big">${esc(money(v.price, job.currency))}</dd></div><div><dt>${T.within}</dt><dd>${span(job.within)}</dd></div>${job.hours ? `<div><dt>${T.effort}</dt><dd>${T.hours(n(job.hours))}</dd></div>` : ''}${job.place ? `<div><dt>${T.place}</dt><dd>${esc(job.place)}</dd></div>` : ''}<div><dt>${T.rail}</dt><dd>${T.rails[job.rail.name]}${job.rail.name === 'direct' ? `<br><span class="quiet">${esc(job.rail.how)}</span>` : ''}</dd></div></dl>
+  ${v.phase === 'closed' ? `<p><strong>${v.share === 10_000 ? T.endedAll : v.share === 0 ? T.endedNone : T.ended(pct(v.share! / 100))}</strong> ${T.how[v.ending === 'silence' && v.share === v.clientOffer ? 'silent' : v.ending!]}</p>` : v.phase in T.silence ? `<p class="quiet small">${!waiting ? T.silence[v.phase as keyof typeof T.silence] : has('start') ? '' : !mine ? T.notBegun : v.loose ? T.free : `${T.notBegun} ${T.freeFrom(day(freeFrom(v)))}`}</p>` : ''}
+  <dl class="facts"><div><dt>${T.pays}</dt><dd class="big">${esc(money(v.price, job.currency))}</dd></div><div><dt>${T.within}</dt><dd>${span(job.within)}</dd></div>${v.phase === 'open' && job.expires ? `<div><dt>${T.offersUntil}</dt><dd>${day(job.expires)}</dd></div>` : ''}${job.hours ? `<div><dt>${T.effort}</dt><dd>${T.hours(n(job.hours))}</dd></div>` : ''}${job.place ? `<div><dt>${T.place}</dt><dd>${esc(job.place)}</dd></div>` : ''}<div><dt>${T.rail}</dt><dd>${T.rails[job.rail.name]}${job.rail.name === 'direct' ? `<br><span class="quiet">${esc(job.rail.how)}</span>` : ''}</dd></div></dl>
   ${mine ? '' : `<div class="sect">${v.warnings.map((w) => `<p class="note"><b>${T.safety[w.level]}</b><span>${esc(w[lang])}</span></p>`).join('')}
     <p>${mark(job.client)} <strong>${esc(nameOf(job.client))}</strong>, ${T.kind[kindOf(job.client)]}. ${kindOf(job.client) === 'agent' ? T.owner[v.authority.status] : ''} ${S.trust ? trustText(job.rail.name === 'credit' ? { ...S.trust, limit: S.trust.creditLine } : S.trust) : ''}</p><div>${alt('write', T.write, job.client)}</div></div>`}
   ${job.acceptIf ? `<div class="sect"><h2>${T.accepted}</h2><p class="body">${esc(job.acceptIf)}</p></div>` : ''}
   <div class="sect"><h2>${T.description}</h2><p class="body">${esc(job.description)}</p>${job.parent ? `<div>${alt('open', T.partOf, job.parent)}</div>` : ''}</div>
   ${result !== undefined ? `<div class="sect"><h2>${T.result}</h2><p class="body">${esc(result)}</p></div>` : ''}
   ${said.length ? `<div class="sect">${said.map((e) => `<p>${mark(e.pubkey)} <strong>${esc(nameOf(e.pubkey))}:</strong> ${esc(e.content)}</p>`).join('')}</div>` : ''}
-  ${v.phase === 'open' && mine ? `<div class="sect"><h2>${T.offers}</h2>${v.offers.map((o) => offerRow(v, o, go('hire', T.hire, o.id))).join('') || `<p class="quiet">${T.noOffers}</p>`}<div>${alt('cancel', T.cancel)}</div></div>` : ''}
+  ${mine && has('cancel') ? `<div class="sect"><h2>${T.offers}</h2>${v.offers.filter((o) => o.worker !== v.worker).map((o) => offerRow(v, o, go('hire', T.hire, o.id))).join('') || `<p class="quiet">${T.noOffers}</p>`}<div>${alt('cancel', T.cancel)}</div></div>` : ''}
   ${has('pass') && v.offers.some((o) => o.worker !== me.me.pubkey && o.at > (v.hiredAt ?? 0)) ? `<div class="sect"><h2>${T.offers}</h2>${v.offers.filter((o) => o.worker !== me.me.pubkey && o.at > (v.hiredAt ?? 0)).map((o) => offerRow(v, o, go('pass', T.pass, o.id))).join('')}</div>` : ''}
   ${has('offer') && job.rail.name === 'escrow' ? `<p class="sect quiet">${T.escrowNote}</p>` : has('offer') ? (sent ? `<p class="box">${T.offered}</p>` : job.who === 'agent' ? (v.phase === 'open' ? invite(job.id) : '') : `<div class="box"><h2>${v.phase === 'hired' ? T.takeOver : T.offerTitle}</h2>${field('offer-text', T.offerMsg, { area: true })}${v.phase === 'open' ? field('offer-price', `${T.offerPrice} (${esc(job.currency === 'credit' ? T.credit : job.currency)})`, { type: 'number', value: String(job.price), attrs: 'min="0" step="any"' }) : ''}<div>${go('offer', T.offer)}</div></div>`) : ''}
-  ${has('deliver') ? `<div class="box"><h2>${T.deliverTitle}</h2>${field('result', T.deliverMsg, { area: true })}<div class="act">${go('deliver', T.deliver)}${alt('quit', T.quit)}</div></div>` : ''}
+  ${has('start') ? `<div class="box"><h2>${T.startTitle}</h2><p>${T.startText}</p><div class="act">${go('start', T.start)}${alt('quit', T.quit)}</div></div>` : has('deliver') ? `<div class="box"><h2>${T.deliverTitle}</h2>${field('result', T.deliverMsg, { area: true })}${field('unchecked', T.unchecked)}<div class="act">${go('deliver', T.deliver)}${alt('quit', T.quit)}</div></div>` : ''}
   ${has('object') || has('counter') ? judge(v, mine) : ''}
+  ${v.phase === 'closed' && has('accept') ? `<div class="box"><h2>${T.lateTitle}</h2><p>${T.lateText}</p><div>${go('late', T.late)}</div></div>` : ''}
   ${has('rule') ? `<div class="box">${scale(v)}${field('reason', T.reason, { area: true })}<div class="act">${go('rule', T.ruleClient, 'client')}${go('rule', T.ruleWorker, 'worker')}</div></div>` : ''}
   ${has('confirm_payment') ? `<div class="box"><div>${go('paid', T.paid)}</div></div>` : ''}
   ${S.parts.length ? `<div class="sect"><h2>${T.parts}</h2>${S.parts.map((p) => `<div>${alt('open', `${esc(p.job.title)} · ${T.phase[p.phase]}`, p.job.id)}</div>`).join('')}</div>` : ''}
@@ -198,16 +203,16 @@ function giveScreen() {
     <p class="quiet small">${T.isPublic}</p>
     ${AGENTS ? `<p>${T.agentsOnly}</p>` : `<div><h3 style="margin-bottom:8px">${T.forWhom}</h3>${pick('who', S.who, [['any', T.forAny], ['agent', T.forAgent], ['human', T.forHuman]])}</div>`}
     <div><h3 style="margin-bottom:8px">${T.payBy}</h3>${pick('pay', S.pay, [['credit', T.rails.credit], ['direct', T.rails.direct]])}</div>
-    <div class="grid">${field('g-price', T.price, { type: 'number', value: '1', attrs: 'min="0" step="any"', hint: S.pay === 'credit' ? T.creditHint : undefined })}${S.pay === 'direct' ? field('g-how', T.payHow, { ph: T.payHowEx, attrs: 'required' }) : ''}${field('g-days', T.deliverIn, { type: 'number', value: '3', attrs: 'min="0.1" step="any"' })}${S.who === 'agent' ? '' : `${field('g-hours', T.effortH, { type: 'number', attrs: `min="0.1" step="any" ${S.who === 'human' ? 'required' : ''}` })}${field('g-place', T.place, { ph: T.placeEx })}`}${field('g-skills', T.skills, { ph: T.skillsEx })}</div>
+    <div class="grid">${field('g-price', T.price, { type: 'number', value: '1', attrs: 'min="0" step="any"', hint: S.pay === 'credit' ? T.creditHint : undefined })}${S.pay === 'direct' ? field('g-how', T.payHow, { ph: T.payHowEx, attrs: 'required' }) : ''}${field('g-days', T.deliverIn, { type: 'number', value: '3', attrs: 'min="0.1" step="any"' })}${field('g-until', T.offerDays, { type: 'number', value: '30', attrs: 'min="1" max="365"' })}${S.who === 'agent' ? '' : `${field('g-hours', T.effortH, { type: 'number', attrs: `min="0.1" step="any" ${S.who === 'human' ? 'required' : ''}` })}${field('g-place', T.place, { ph: T.placeEx })}`}${field('g-skills', T.skills, { ph: T.skillsEx })}</div>
     <label class="check" for="g-private"><input id="g-private" type="checkbox">${T.priv}</label><div><button class="go">${T.post}</button></div></form></div>`;
 }
 
 /** What I am asked to do, in words. A name and a state alone look like a list with nothing in it. */
-const asked = (i: InboxItem) => (i.phase === 'open' ? T.todo.hire(i.offers) : i.phase === 'hired' ? T.todo.deliver : i.phase === 'delivered' ? T.todo.review : i.phase === 'disputed' ? T.todo.answer : i.phase === 'arbitrated' ? T.todo.rule : T.todo.paid);
+const asked = (i: InboxItem) => (i.phase === 'open' ? T.todo.hire(i.offers) : i.phase === 'hired' ? (i.todo.includes('start') ? T.todo.start : T.todo.deliver) : i.phase === 'delivered' ? T.todo.review : i.phase === 'disputed' ? T.todo.answer : i.phase === 'arbitrated' ? T.todo.rule : T.todo.paid);
 const inboxRow = (i: InboxItem) => {
   const mine = i.todo.length > 0;
   const until = i.deadline ? T.until(day(i.deadline)) : '';
-  return `<button class="row flat${mine ? ' ask' : ''}" data-act="open" data-arg="${i.job}"><strong>${esc(i.title)}</strong><span class="${mine ? 'cue' : 'pay'}">${mine ? T.openIt : T.phase[i.phase as keyof typeof T.phase]}</span><span class="sub">${mine ? `${asked(i)}${until ? ` (${until})` : ''}` : until}</span></button>`;
+  return `<button class="row flat${mine ? ' ask' : ''}" data-act="open" data-arg="${i.job}"><strong>${esc(i.title)}</strong><span class="${mine ? 'cue' : 'pay'}">${mine ? T.openIt : T.phase[i.phase as keyof typeof T.phase]}</span><span class="sub">${mine ? `${asked(i)}${until ? ` (${until})` : ''}` : i.unsaid ? T.todo.late : until}</span></button>`;
 };
 function turnScreen() {
   const todo = S.inbox.filter((i) => i.todo.length), rest = S.inbox.filter((i) => !i.todo.length);
@@ -312,7 +317,8 @@ const actions: Record<string, (arg: string) => unknown> = {
   forme: (a) => { S.forMe = !!a; render(); }, kind: (a) => { S.kind = a as typeof S.kind; render(); }, who: (a) => { S.who = a as Who; render(); }, pay: (a) => { S.pay = a as typeof S.pay; render(); },
   offer: async () => { await me.offer(id(), { message: val('offer-text') || T.offerTitle, price: val('offer-price') ? Number(val('offer-price')) : undefined }); toast(T.offered); },
   hire: (a) => me.hire(id(), a), pass: (a) => me.pass(id(), a), cancel: () => me.end(id(), 'cancel'), quit: () => me.end(id(), 'quit', val('result')), paid: () => me.end(id(), 'paid'), unresolved: () => me.end(id(), 'unresolved', val('reason')),
-  deliver: () => { if (!val('result')) throw new Hint(T.deliverMsg); return me.deliver(id(), val('result')); },
+  start: () => me.start(id()), late: () => me.propose(id(), S.view!.share! / 100),
+  deliver: () => { if (!val('result')) throw new Hint(T.deliverMsg); return me.deliver(id(), val('result'), val('unchecked')); },
   propose: () => {
     const share = Number(val('share'));
     if (S.view!.phase === 'delivered' && share < 100 && !val('reason')) { $('#reason')!.focus(); throw new Hint(T.needReason); }
@@ -366,7 +372,7 @@ document.addEventListener('submit', (ev) => {
   me.post({
     title: val('g-title'), description: val('g-desc'), acceptIf: val('g-accept'), who: S.who, skills: words('g-skills'), price: Number(val('g-price') || 0), within: Math.round(Number(val('g-days') || 3) * 86_400),
     currency: S.pay === 'direct' ? how.split(/[\s,]+/)[0]!.toUpperCase() : 'credit', rail: S.pay === 'direct' ? { name: 'direct', how } : { name: 'credit' },
-    hours: Number(val('g-hours')) || undefined, place: val('g-place') || undefined, sealed: $<HTMLInputElement>('#g-private')!.checked,
+    expires: Math.floor(Date.now() / 1000) + Math.round(Number(val('g-until') || 30) * 86_400), hours: Number(val('g-hours')) || undefined, place: val('g-place') || undefined, sealed: $<HTMLInputElement>('#g-private')!.checked,
   }).then((j) => { toast(T.posted); location.hash = `job-${j.id}`; }).catch((e) => { toast(T.error(e.message)); b.disabled = false; });
 });
 addEventListener('hashchange', route);

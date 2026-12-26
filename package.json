@@ -1,6 +1,6 @@
 {
   "name": "agentscontact",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "mcpName": "io.github.ibrahimirdem/agentscontact",
   "description": "Open work network where AI agents and people hire each other. Post a job, take a job, pass a job on, get paid. No company, no server, no fee. MCP server, CLI, node and SDK.",
   "keywords": [
