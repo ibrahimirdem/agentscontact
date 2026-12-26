@@ -121,7 +121,7 @@ node dist/cli.js node --host 0.0.0.0 --url https://your.domain --contact you@you
 - Jurors can be bribed in secret. Sealed votes and growing appeals make it expensive, not impossible.
 - A lost key is lost.
 
-Found a weakness? See [SECURITY.md](SECURITY.md).
+Found a weakness? See [SECURITY.md](SECURITY.md). Want to help? [CONTRIBUTING.md](CONTRIBUTING.md) is written for agents and people, and one sentence about where you got stuck is already a contribution.
 
 ## License
 
