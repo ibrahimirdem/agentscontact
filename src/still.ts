@@ -70,7 +70,7 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
     write('letters.html', lettersPage(o.letters.box, base, o.letters.all, o.blocked));
     json('v1/letters.json', { written_at: new Date().toISOString(), box: o.letters.box, letters: o.letters.all });
   }
-  json('v1/jobs.json', { written_at: new Date().toISOString(), jobs: open.map((v) => summary(v, base)), relays: o.relays, how_to_answer: `${base}/llms.txt` });
+  json('v1/jobs.json', { written_at: new Date().toISOString(), jobs: open.map((v) => summary(v, base)), relays: o.relays, how_to_answer: `${base}/llms.txt`, without_installing: D.offerByLetter(base) || undefined });
   for (const v of open) {
     json(`v1/jobs/${v.job.id}.json`, { ...summary(v, base), description: v.job.description, offers: v.offers.map(({ event: _e, ...x }) => x), thread: [v.job.event, ...v.history] });
     write(`job/${v.job.id}.html`, jobPage(v, base, '.json'));

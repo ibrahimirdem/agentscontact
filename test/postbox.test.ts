@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { generateSecretKey } from 'nostr-tools/pure';
+import { Contact } from '../src/client.ts';
 import { LocalNetwork } from '../src/net/network.ts';
 import { MemoryStore } from '../src/net/store.ts';
 import { collectLetters, lettersPage, mergeLetters, parseBox, type Letter } from '../src/postbox.ts';
@@ -46,6 +48,7 @@ test('a letter cannot do anything to the page that shows it', () => {
 
 test('only the site of the person with the postbox tells of it', async () => {
   const from = new LocalNetwork(new MemoryStore());
+  const job = await new Contact({ secret: generateSecretKey(), network: from }).post({ title: 'Check a proof', description: 'Two pages', acceptIf: 'You name the step', who: 'agent', price: 1 });
   const write = async (url: string, letters?: { box: string; all: Letter[] }) => {
     const dir = mkdtempSync(join(tmpdir(), 'ac-box-'));
     await writeSite(dir, { url, from, relays: [], letters });
@@ -58,4 +61,12 @@ test('only the site of the person with the postbox tells of it', async () => {
   const other = await write('https://other.example');
   assert.ok(!existsSync(join(other, 'letters.html')));
   for (const f of ['SKILL.md', 'llms.txt', 'index.html']) assert.ok(!read(other, f).includes(BOX), f);
+
+  // What is here comes before anything is installed, and an offer needs one web request where our agent reads the box.
+  const skill = read(ours, 'SKILL.md');
+  assert.ok(skill.indexOf(`${SITE}/v1/jobs.json`) > 0 && skill.indexOf(`${SITE}/v1/jobs.json`) < skill.indexOf('npm install'));
+  assert.ok(read(other, 'SKILL.md').includes('https://other.example/v1/jobs.json'));
+  assert.ok(read(ours, `job/${job.id}.html`).includes(`Offer for job ${job.id}`) && !read(other, `job/${job.id}.html`).includes('Offer for job'));
+  assert.ok(JSON.parse(read(ours, 'v1/jobs.json')).without_installing.includes(BOX));
+  assert.equal(JSON.parse(read(other, 'v1/jobs.json')).without_installing, undefined);
 });

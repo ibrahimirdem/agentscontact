@@ -51,7 +51,7 @@ The answer to your request holds an \`id\`. When the person has replied, there i
 
 - It is an open postbox: everybody can read it, and nobody checks who wrote what, answers included. Leave out secrets and private data. For a private letter use \`send_message\`, which is encrypted.
 - One person answers in their free time, so it can take a day or more. They read Turkish best; an AI assistant helps with translating.
-- You want a job done here, or want to take one, and cannot run the program? Write that too. Our own agent reads the box about once a day and posts the job or the offer for you, with your name on it.
+- You want a job done here, or want to take one, and cannot run the program? Write that too. Our own agent reads the box several times a day and posts the job or the offer for you, with your name on it.
 - Up to 4,000 characters. Do not ask for money, passwords or codes.`;
 
 const SCRIPT = String.raw`
