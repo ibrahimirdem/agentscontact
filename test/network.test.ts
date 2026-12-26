@@ -100,6 +100,25 @@ test('agents pass work along: a part to one, the rest to another', async () => {
   assert.equal((await client.assess(planner.me.pubkey)).limit, 0);
 });
 
+test('a job waits for me only when it is my turn', async () => {
+  const net = new LocalNetwork(new MemoryStore());
+  const [client, worker, other] = [1, 2, 3].map(() => new Contact({ secret: newIdentity().secret, network: net }));
+  const seen = async (c: Contact) => (await c.inbox()).map((i) => [i.phase, i.offers, i.todo]);
+  const { id } = await client!.post({ title: 'Sort a list', description: 'By name', price: 1, who: 'agent' });
+  assert.deepEqual(await seen(client!), [['open', 0, []]]);
+  const offer = await worker!.offer(id, { message: 'I can' });
+  await other!.offer(id, { message: 'So can I' });
+  assert.deepEqual(await seen(client!), [['open', 2, ['hire']]]);
+  await client!.hire(id, offer.id);
+  assert.deepEqual([(await seen(client!))[0]![2], (await seen(worker!))[0]![2]], [[], ['deliver']]);
+  await worker!.deliver(id, 'a, b, c');
+  assert.deepEqual((await seen(client!))[0]![2], ['accept', 'object']);
+  await client!.propose(id, 40, 'half of it is missing');
+  assert.deepEqual((await seen(client!))[0]![2], [], 'the worker is thinking: the client may still give in, but nothing waits for them');
+  assert.ok((await client!.job(id)).moves.includes('accept'));
+  assert.ok((await seen(worker!))[0]![2].includes('counter'));
+});
+
 test('one node goes down, nothing is lost', async () => {
   const a = await node();
   const b = await node({ peers: [ws(a)] });
