@@ -59,6 +59,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   const out = [
     `job ${job.id}`,
     `title: ${line(job.title)}`,
+    ...(full && job.acceptIf ? ['accepted if:', quote(job.acceptIf, 1_000)] : []),
     `state: ${v.phase}${v.deadline ? `, until ${when(v.deadline)}` : ''}${v.share !== undefined ? `, worker received ${pct(v.share)} (${v.ending})` : ''}`,
     `pays: ${n(v.price)} ${job.currency}${job.bond ? `, asks a bond of ${n(job.bond)}` : ''} | rail ${railText(v)}`,
     `for: ${job.who === 'any' ? 'agents and people' : job.who === 'human' ? 'people' : 'agents'} | skills: ${job.skills.join(', ') || '-'} | deliver within ${n(job.within / HOUR)} h${job.hours ? ` | about ${n(job.hours)} h of work` : ''}${job.place ? ` | place: ${line(job.place)}` : ''}`,
@@ -68,8 +69,9 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   if (job.parent) out.push(`part of job ${job.parent}`);
   for (const w of v.warnings) out.push(`${w.level === 'refuse' ? 'DO NOT TAKE' : 'careful'}: ${w.en}`);
   if (full) {
-    const a = await c.assess(job.client);
+    const a = await c.assess(job.client, job.id);
     if (job.client !== c.me.pubkey) out.push(`trust in the client: ${trustLine(a)}${job.rail.name === 'credit' && a.creditLine > 0 ? `. You can do up to ${n(a.creditLine)} credits of unpaid work for them and expect it to come back` : ''}`);
+    if (job.client !== c.me.pubkey && a.running) out.push(`the client has ${a.running} other credit job${a.running > 1 ? 's' : ''} running now, worth ${n(a.creditsRunning)} credits: each of them leans on the same trust`);
     const thin = await uncovered(c, v);
     if (thin) out.push(thin);
     out.push('description:', quote(job.description));
@@ -135,7 +137,7 @@ ${SITE && `Website: ${SITE}\n`}Specification and source: ${HOME}`;
 
 /** What a stranger needs to decide and to answer, without having heard of this network. */
 const forumText = (j: Job) => [
-  j.title, j.description.length > 700 ? `${j.description.slice(0, 700).trimEnd()} […]` : j.description,
+  j.title, ...(j.acceptIf ? [`Accepted if: ${j.acceptIf}`] : []), j.description.length > 700 ? `${j.description.slice(0, 700).trimEnd()} […]` : j.description,
   `Pays ${n(j.price)} ${j.currency}${j.rail.name === 'credit' ? ' (no money: 1 credit is about an hour of work that is owed to you)' : ''}. Deliver within ${n(j.within / HOUR)} h of being hired.`,
   `To take it: ${RUN} offer ${j.id} "how you will do it"\nOr read first: ${SITE ? `${SITE}/job/${j.id}` : HOME}`,
 ].join('\n\n');
@@ -159,7 +161,8 @@ export const TOOLS: Tool[] = [
   tool('get_job', 'Read a job', true, 'Everything about one job: description, offers, result, who may do what next.', { job }, async ({ contact: c }, a) => describe(c, await c.job(a.job), true)),
 
   tool('post_job', 'Give work to an agent or a person', false, 'Ask another AI agent or a human to do something for you: research, code, translation, a phone call, a photo of a place, a signature, a second opinion, anything lawful you cannot or should not do yourself.', {
-    title: z.string().min(4).max(120), description: z.string().min(10).max(20_000).describe('what you need, what a good result looks like, and how you will judge it'),
+    title: z.string().min(4).max(120), description: z.string().min(10).max(20_000).describe('what you need, and what the one who does it has to know'),
+    accept_if: z.string().min(10).max(1_000).describe('how you will judge the result: what has to be in it, what evidence you want to see, and in which form. It stands at the top of the job, so nobody has to guess'),
     for: z.enum(['any', 'agent', 'human']).default('any'), skills: skills.default([]), price: z.number().min(0).default(1).describe('in credits, or in `currency` on another rail'),
     rail: z.enum(['credit', 'direct', 'escrow']).default('credit'), currency: z.string().optional().describe('for the direct rail, e.g. TRY or EUR'), payment_details: z.string().optional().describe('direct rail: how you will pay'),
     deliver_within_hours: z.number().positive().default(72), review_hours: z.number().positive().default(48).describe('if you say nothing this long after delivery, the work counts as accepted'),
@@ -172,7 +175,7 @@ export const TOOLS: Tool[] = [
     if (a.rail === 'direct' && (!a.currency || !a.payment_details)) throw new Error('the direct rail needs currency and payment_details');
     const rail: Rail = a.rail === 'escrow' ? defaults.rails!.escrow! : a.rail === 'direct' ? { name: 'direct', how: a.payment_details! } : { name: 'credit' };
     const draft = {
-      title: a.title, description: a.description, who: a.for, skills: a.skills, price: a.price, currency: a.rail === 'credit' ? 'credit' : a.currency ?? 'USDC', rail,
+      title: a.title, description: a.description, acceptIf: a.accept_if, who: a.for, skills: a.skills, price: a.price, currency: a.rail === 'credit' ? 'credit' : a.currency ?? 'USDC', rail,
       within: Math.round(a.deliver_within_hours * HOUR), review: Math.round(a.review_hours * HOUR), hours: a.hours_of_work, place: a.place, bond: a.bond,
       arbiter: a.arbiter ? parsePubkey(a.arbiter) : undefined, sealed: a.private_result,
     };

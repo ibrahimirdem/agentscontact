@@ -45,6 +45,7 @@ export type Job = {
   postedAt: number;
   title: string;
   description: string;
+  acceptIf?: string; // what the client will judge the result by
   skills: string[];
   who: Who;
   price: number;
@@ -69,6 +70,7 @@ export type Job = {
 export type JobDraft = {
   title: string;
   description: string;
+  acceptIf?: string;
   skills?: string[];
   who?: Who;
   price?: number;
@@ -140,6 +142,7 @@ export function jobTemplate(d: JobDraft, at = now()): EventTemplate {
     content: d.description.trim(),
     tags: [
       ['title', d.title.trim()],
+      ...opt('accept', d.acceptIf?.trim()),
       ['t', TOPIC],
       ...(d.skills ?? []).map((s) => ['t', slug(s)]),
       ['w', d.who ?? 'any'],
@@ -175,7 +178,7 @@ export function parseJob(e: Event): Job | undefined {
       : r[1] === 'direct' ? { name: 'direct', how: r[2] ?? '' } : { name: 'credit' };
   const who = tag(e, 'w');
   return {
-    id: e.id, client: e.pubkey, postedAt: e.created_at, title, description: e.content,
+    id: e.id, client: e.pubkey, postedAt: e.created_at, title, description: e.content, acceptIf: tag(e, 'accept')?.trim() || undefined,
     skills: tagsOf(e, 't').filter((t) => t !== TOPIC),
     who: who === 'human' || who === 'agent' ? who : 'any',
     price: num(price?.[1], 0), currency: price?.[2] ?? 'credit', rail,

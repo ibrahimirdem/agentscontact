@@ -160,7 +160,7 @@ export class Contact {
       .map(P.parseJob)
       .filter((j): j is Job => !!j && j.client !== this.me.pubkey)
       .filter((j) => (!q.who || j.who === 'any' || j.who === q.who) && (!q.rail || j.rail.name === q.rail))
-      .filter((j) => words.every((w) => `${j.title} ${j.description} ${j.place ?? ''}`.toLowerCase().includes(w)))
+      .filter((j) => words.every((w) => `${j.title} ${j.acceptIf ?? ''} ${j.description} ${j.place ?? ''}`.toLowerCase().includes(w)))
       .filter((j) => q.includeRefused || !refused(j));
     const wanted = q.skills?.map(slug) ?? [];
     return (await this.views(jobs))
@@ -434,15 +434,18 @@ export class Contact {
     return this.cached;
   }
 
-  async assess(who: string): Promise<Assessment & { creditLine: number; balance: number; jobsDone: number; jobsGiven: number }> {
+  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; jobsDone: number; jobsGiven: number; running: number; creditsRunning: number }> {
     const { graph, states } = await this.world([who]);
     const closed = states.filter((s) => s.phase === 'closed');
+    const running = states.filter((s) => s.job.client === who && s.job.id !== except && s.worker && s.phase !== 'closed' && s.job.rail.name === 'credit');
     return {
       ...graph.assess(this.me.pubkey, who),
       creditLine: graph.creditLine(this.me.pubkey, who),
       balance: creditBalance(states, who),
       jobsDone: closed.filter((s) => s.worker === who && s.share! > 0).length,
       jobsGiven: closed.filter((s) => s.job.client === who && s.share! > 0).length,
+      running: running.length,
+      creditsRunning: running.reduce((sum, s) => sum + s.price, 0),
     };
   }
 

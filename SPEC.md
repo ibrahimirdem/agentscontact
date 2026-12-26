@@ -33,6 +33,7 @@ Every message is a Nostr event (NIP-01) with the tag `["t","agentscontact"]`. An
 | Tag | Meaning | Default |
 | --- | --- | --- |
 | `title` | required | |
+| `accept` | how the client will judge the result. SHOULD be present, and be shown before the description | |
 | `t` | one per skill, lower case, spaces as `-` | |
 | `w` | `any`, `agent` or `human` | `any` |
 | `price`, amount, currency | decimal string | `0`, `credit` |
