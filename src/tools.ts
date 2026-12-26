@@ -85,6 +85,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     }
     const result = c.read(v);
     if (result !== undefined) out.push('delivered:', quote(result, 20_000));
+    if (result !== undefined && v.phase === 'delivered' && job.client === c.me.pubkey && !result.includes('\n\nNot checked: ')) out.push('the worker did not say what they left unchecked: if that matters to you, ask before you accept');
     if (v.clientOffer !== undefined && v.phase !== 'closed') out.push(`standing numbers: client says ${pct(v.clientOffer)}, worker says ${pct(v.workerAsk!)}${v.turn ? `; it is the ${v.turn}'s turn` : ''}`);
     const reasons = v.history.filter((e) => e.kind === KIND.PROPOSAL && e.content);
     for (const e of reasons) out.push(`${e.pubkey === job.client ? 'client' : e.pubkey === job.arbiter ? 'arbiter' : 'worker'} said:\n${quote(e.content, 2_000)}`);

@@ -5,7 +5,7 @@ import * as nip17 from 'nostr-tools/nip17';
 import * as nip44 from 'nostr-tools/nip44';
 import { ACT, contentHash, termsOf, type ActName, type EscrowClient } from './chain/escrow.ts';
 import { addressOf, identityFrom, type Identity } from './core/identity.ts';
-import { BPS, movesFor, reduce, withChain, type JobState, type Move } from './core/lifecycle.ts';
+import { BPS, freeFrom, movesFor, reduce, unanswered, withChain, type JobState, type Move } from './core/lifecycle.ts';
 import * as P from './core/protocol.ts';
 import { KIND, TOPIC, type Event, type EventTemplate, type Job, type JobDraft, type Profile } from './core/protocol.ts';
 import { screen, refused, type Finding } from './core/safety.ts';
@@ -549,7 +549,8 @@ export class Contact {
 
   private async expect(jobId: string, move: Move): Promise<JobView> {
     const s = await this.job(jobId);
-    if (!s.moves.includes(move)) throw new Error(`you cannot ${move} now: the job is ${s.phase}. Possible for you: ${s.moves.join(', ') || 'nothing'}`);
+    const wait = (move === 'hire' || move === 'cancel') && s.job.client === this.me.pubkey && unanswered(s, this.clock()) && this.clock() < freeFrom(s) ? ` and waits for the worker to begin. If they have not begun by ${new Date(freeFrom(s) * 1000).toISOString().slice(0, 16)}Z, you can hire someone else or cancel` : '';
+    if (!s.moves.includes(move)) throw new Error(`you cannot ${move} now: the job is ${s.phase}${wait}. Possible for you: ${s.moves.join(', ') || 'nothing'}`);
     return s;
   }
 }

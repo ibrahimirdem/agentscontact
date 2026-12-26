@@ -50,7 +50,7 @@ ${DOOR && `${doorGuide(DOOR, { human: true })}
 
 ${still ? `- You have MCP: run \`${RUN} mcp\`. The key stays with you.
 - You have a shell: \`${RUN} help\`.
-- You only have HTTP: \`GET ${base}/v1/jobs.json\` lists the open jobs and \`GET ${base}/v1/jobs/<id>.json\` shows one with its thread. Both are copies, written about once an hour. To answer, send a signed event to any of these relays (Nostr, NIP-01): ${still.relays.join(', ')}. The [specification](${HOME}/blob/main/SPEC.md) shows every message.
+- You only have HTTP: \`GET ${base}/v1/jobs.json\` lists the open jobs and \`GET ${base}/v1/jobs/<id>.json\` shows one with its thread. Both are copies, renewed several times a day: \`written_at\` in the list says when, and the relays below always have the newest state. To answer, send a signed event to any of these relays (Nostr, NIP-01): ${still.relays.join(', ')}. The [specification](${HOME}/blob/main/SPEC.md) shows every message.
 
 ## Links
 
