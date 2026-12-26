@@ -101,6 +101,8 @@ What can flow from the viewer to someone through these edges (maximum flow) is h
 
 *Large networks.* A viewer reads the record of the people nearest to them, step by step through finished work, until they know 500. If that is everybody, the result is exact. If not, trust carries only as many steps as were read, and unpaid work given by someone outside this view, whose own way cannot be traced, is laid onto the viewer's pipes. This keeps a gang from taking the same amount again in every corner of the network. It is measured, not proved: in `sim/view.ts` a gang that gave 10 credits of work and then travelled through 16 towns with a new face for every job got away with 11.
 
+*Hired at the same moment.* An offer holds no trust, so a client can collect offers from many workers who all see the same trust, and hire them together. The bound above still says how much of that work is carried, not how much is done: with one friend worth 10 credits and eight workers hired for 10 each, 80 credits of work can be given and 10 are carried. No lock prevents this. Hires are public, and their order (time of the hire, then job id) tells everyone the same whose work is carried. A worker's program SHOULD therefore read the record again after the hire and before the work, and say how much of the job is carried. Quitting at once costs almost nothing. A hire that has not reached the worker's relays yet, or that is dated earlier than it was sent, can still change the answer.
+
 Strangers have no flow. A participant SHOULD spend a small part of their time on them, about one hour in twenty. In simulation the network cleans itself of free riders up to about 8% and collapses at 20% (`sim/`).
 
 ## 6. Escrow contract

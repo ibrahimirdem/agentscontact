@@ -354,6 +354,35 @@ test('a travelling gang takes no more where people see only their surroundings',
   assert.ok(seen.gang_took <= 12 && seen.honest_credit_line > 2, JSON.stringify(seen));
 });
 
+test('workers hired at one moment on the same trust learn whose work it carries', async () => {
+  const network = new LocalNetwork(new MemoryStore());
+  let clock = Math.floor(Date.now() / 1000) - 86_400;
+  const person = () => new Contact({ secret: newIdentity().secret, network, clock: () => clock });
+  let count = 0;
+  const start = async (client: Contact, worker: Contact, price: number) => {
+    const job = await client.post({ title: `work ${++count}`, description: 'work', price });
+    await worker.offer(job.id, { message: 'I can' });
+    return job.id;
+  };
+  const finish = async (client: Contact, worker: Contact, id: string) => { await worker.deliver(id, 'done'); await client.accept(id); clock += 60; };
+  const [friend, boss] = [person(), person()];
+  const workers = Array.from({ length: 4 }, person);
+  for (const w of [...workers, boss]) {
+    const [client, worker] = w === boss ? [friend, boss] : [w, friend];
+    const id = await start(client, worker, 10);
+    await client.hire(id);
+    await finish(client, worker, id);
+  }
+  const jobs = await Promise.all(workers.map((w) => start(boss, w, 10)));
+  for (const w of workers) assert.ok((await w.assess(boss.me.pubkey)).creditLine > 9.9, 'each of them sees all of it before the hire');
+  for (const id of jobs) await boss.hire(id);
+  const carried = await Promise.all(workers.map(async (w, i) => w.covered(await w.job(jobs[i]!))));
+  const first = jobs.indexOf([...jobs].sort()[0]!);
+  assert.deepEqual(carried.map((x) => Math.round(x!)), jobs.map((_, i) => (i === first ? 10 : 0)), 'one job is carried, and everyone agrees which');
+  const inbox = TOOLS.find((t) => t.name === 'inbox')!;
+  for (const [i, w] of workers.entries()) assert.equal(/trust carries 0 of the 10 credits/.test(await inbox.run({ contact: w } as never, {} as never)), i !== first);
+});
+
 test('a node on the default list does not copy from itself', async () => {
   const lines: string[] = [];
   const n = await node({ url: 'https://work.example.org', peers: ['wss://work.example.org'], log: (l: string) => lines.push(l) });

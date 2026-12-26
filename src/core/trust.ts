@@ -58,6 +58,8 @@ const EPS = 1e-9;
 
 export class TrustGraph {
   readonly options: TrustOptions;
+  /** job → share (0..1) of its unpaid work that trust could carry when its turn came; `record` fills it */
+  readonly covered = new Map<string, number>();
   /** from → to → decayed evidence */
   private edges = new Map<string, Map<string, Edge>>();
   private into = new Map<string, Set<string>>();
@@ -213,7 +215,8 @@ export class TrustGraph {
  */
 export function record(graph: TrustGraph, states: JobState[], view?: { from: string; known: Set<string> }) {
   const when = (s: JobState) => s.endedAt ?? s.hiredAt ?? s.job.postedAt;
-  for (const s of [...states].sort((a, b) => when(a) - when(b))) {
+  // Jobs that began in the same second go by id, so that everyone agrees whose turn came first.
+  for (const s of [...states].sort((a, b) => when(a) - when(b) || (a.job.id < b.job.id ? -1 : 1))) {
     for (const e of evidenceFrom(s, graph.options)) graph.add(e);
     const active = s.phase === 'hired' || s.phase === 'delivered' || s.phase === 'disputed' || s.phase === 'arbitrated';
     if (!s.worker || (!active && s.phase !== 'closed')) continue;
@@ -222,6 +225,7 @@ export function record(graph: TrustGraph, states: JobState[], view?: { from: str
     if (s.job.rail.name === 'credit') {
       const given = active ? value : (value * s.share!) / BPS;
       const traced = graph.owe(s.worker, s.job.client, given, when(s), !active);
+      if (given > 0) graph.covered.set(s.job.id, Math.min(1, traced / (given * 2 ** (-Math.max(0, graph.options.at - when(s)) / graph.options.halfLife))));
       if (view && !view.known.has(s.worker)) graph.owe(view.from, s.job.client, given - traced, when(s), false);
     }
     if (s.job.rail.name === 'direct' && !s.paid && s.phase !== 'hired' && graph.options.at <= (s.endedAt ?? graph.options.at) + 7 * 86_400) graph.expose(s.worker, s.job.client, active ? value : (value * s.share!) / BPS);

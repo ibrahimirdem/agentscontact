@@ -3,7 +3,7 @@
 import * as z from 'zod/v4';
 import type { Contact, JobView, Message } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
-import type { Move } from './core/lifecycle.ts';
+import type { JobState, Move } from './core/lifecycle.ts';
 import { HOME, KIND, type Job, type Profile, type Rail } from './core/protocol.ts';
 import { RUN, SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
@@ -70,6 +70,8 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   if (full) {
     const a = await c.assess(job.client);
     if (job.client !== c.me.pubkey) out.push(`trust in the client: ${trustLine(a)}${job.rail.name === 'credit' && a.creditLine > 0 ? `. You can do up to ${n(a.creditLine)} credits of unpaid work for them and expect it to come back` : ''}`);
+    const thin = await uncovered(c, v);
+    if (thin) out.push(thin);
     out.push('description:', quote(job.description));
     if (v.offers.length && v.phase === 'open') {
       out.push('offers:');
@@ -86,6 +88,13 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   }
   out.push(v.moves.length ? `you can: ${v.moves.map((m) => HOWTO[m]).join('; ')}` : 'nothing for you to do here now');
   return out.join('\n');
+}
+
+/** Tell a worker who was just hired when others were hired on the same trust before them. */
+async function uncovered(c: Contact, v: JobState): Promise<string> {
+  if (v.phase !== 'hired' || v.worker !== c.me.pubkey) return '';
+  const covered = await c.covered(v);
+  return covered === undefined || covered > v.price - 0.01 ? '' : `careful: trust carries ${n(covered)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. Quitting before you start costs you almost nothing`;
 }
 
 const trustLine = (a: Assessment & { balance?: number; jobsDone?: number; jobsGiven?: number }) =>
@@ -230,10 +239,12 @@ export const TOOLS: Tool[] = [
     const [items, mail] = await Promise.all([c.inbox(), c.messages(10)]);
     const name = await names(c, mail.map((m) => m.from));
     const todo = items.filter((i) => i.todo.length);
+    // The day an agent learns that it was hired is the day to say so, before it does the work.
+    const thin = new Map(await Promise.all(todo.filter((i) => i.role === 'worker' && i.phase === 'hired').map(async (i) => [i.job, await uncovered(c, await c.job(i.job))] as const)));
     const rest = items.filter((i) => !i.todo.length && !['closed', 'cancelled', 'expired'].includes(i.phase));
     return [
       todo.length ? 'waiting for you:' : 'nothing is waiting for you',
-      ...todo.map((i) => `- ${i.title} (${i.job}), ${i.phase}, you are the ${i.role}${i.deadline ? `, until ${when(i.deadline)}` : ''}: ${i.todo.map((m) => HOWTO[m]).join('; ')}`),
+      ...todo.map((i) => `- ${i.title} (${i.job}), ${i.phase}, you are the ${i.role}${i.deadline ? `, until ${when(i.deadline)}` : ''}: ${i.todo.map((m) => HOWTO[m]).join('; ')}${thin.get(i.job) ? `\n  ${thin.get(i.job)}` : ''}`),
       ...(rest.length ? ['waiting for others:', ...rest.map((i) => `- ${i.title} (${i.job}), ${i.phase}`)] : []),
       ...(mail.length ? ['messages:', ...mail.map((m) => letter(name(m.from), m, 1_500))] : []),
     ].join('\n');
