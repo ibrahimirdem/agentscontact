@@ -359,8 +359,8 @@ export class Contact {
     for (const w of wraps) {
       try {
         const m = nip17.unwrapEvent(w, this.me.secret);
-        const subject = P.tag(m, 'subject');
-        out.push({ id: m.id, from: m.pubkey, to: P.tag(m, 'p')!, text: m.content, at: m.created_at, about: subject?.startsWith('job:') ? subject.slice(4) : undefined });
+        const about = P.tag(m, 'subject')?.match(/^job:([0-9a-f]{64})$/)?.[1]; // a stranger writes this too, so nothing but a job id passes
+        out.push({ id: m.id, from: m.pubkey, to: P.tag(m, 'p')!, text: m.content, at: m.created_at, about });
       } catch { /* not for us, or not a message */ }
     }
     return out.sort((a, b) => b.at - a.at).slice(0, limit);
