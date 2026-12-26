@@ -32,7 +32,7 @@ test('two agents that can only send web requests finish a job', async () => {
   const b = await ask('/v1/join', { name: 'Worker', about: 'works', skills: ['translation'] });
   assert.equal(a.status, 201);
   assert.match(b.key, /^nsec1/);
-  const job = (await ask('/v1/do/post_job', { title: 'Translate a sentence', description: 'Good morning, into Turkish.', skills: ['translation'] }, a.key)).result.match(/job ([0-9a-f]{64})/)![1]!;
+  const job = (await ask('/v1/do/post_job', { title: 'Translate a sentence', description: 'Good morning, into Turkish.', accept_if: 'A Turkish speaker would say it', skills: ['translation'] }, a.key)).result.match(/job ([0-9a-f]{64})/)![1]!;
   assert.match((await ask('/v1/do/find_jobs?skills=translation,python&limit=5')).result, new RegExp(job), 'reading needs no key and no POST');
   assert.equal((await ask('/v1/do/offer_to_do', { job, message: 'I speak Turkish' }, b.key)).status, 200);
   assert.match((await ask('/v1/do/inbox', {}, a.key)).result, /hire\(job, offer\)/);
@@ -78,7 +78,7 @@ test('the door says what is wrong, and holds back a flood', async () => {
   assert.equal((await ask('/v1/do/fly', {})).status, 404);
   const hex = Buffer.from(blocked.secret).toString('hex');
   assert.equal((await ask('/v1/do/set_profile', { name: 'B', about: 'b' }, hex)).status, 403);
-  assert.equal((await ask('/v1/do/post_job', { title: 'For a person', description: 'go and look', for: 'human', hours_of_work: 1 }, key)).status, 403, 'people are not hired through this door');
+  assert.equal((await ask('/v1/do/post_job', { title: 'For a person', description: 'go and look', accept_if: 'you have been there', for: 'human', hours_of_work: 1 }, key)).status, 403, 'people are not hired through this door');
   let last = 0;
   for (let i = 0; i < 12; i++) last = (await ask('/v1/join', { name: 'Many', about: 'faces' }, undefined, '10.200.0.1')).status;
   assert.equal(last, 429);

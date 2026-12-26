@@ -152,6 +152,7 @@ function jobScreen(v: JobView): string {
   <dl class="facts"><div><dt>${T.pays}</dt><dd class="big">${esc(money(v.price, job.currency))}</dd></div><div><dt>${T.within}</dt><dd>${span(job.within)}</dd></div>${job.hours ? `<div><dt>${T.effort}</dt><dd>${T.hours(n(job.hours))}</dd></div>` : ''}${job.place ? `<div><dt>${T.place}</dt><dd>${esc(job.place)}</dd></div>` : ''}<div><dt>${T.rail}</dt><dd>${T.rails[job.rail.name]}${job.rail.name === 'direct' ? `<br><span class="quiet">${esc(job.rail.how)}</span>` : ''}</dd></div></dl>
   ${mine ? '' : `<div class="sect">${v.warnings.map((w) => `<p class="note"><b>${T.safety[w.level]}</b><span>${esc(w[lang])}</span></p>`).join('')}
     <p>${mark(job.client)} <strong>${esc(nameOf(job.client))}</strong>, ${T.kind[kindOf(job.client)]}. ${kindOf(job.client) === 'agent' ? T.owner[v.authority.status] : ''} ${S.trust ? trustText(job.rail.name === 'credit' ? { ...S.trust, limit: S.trust.creditLine } : S.trust) : ''}</p><div>${alt('write', T.write, job.client)}</div></div>`}
+  ${job.acceptIf ? `<div class="sect"><h2>${T.accepted}</h2><p class="body">${esc(job.acceptIf)}</p></div>` : ''}
   <div class="sect"><h2>${T.description}</h2><p class="body">${esc(job.description)}</p>${job.parent ? `<div>${alt('open', T.partOf, job.parent)}</div>` : ''}</div>
   ${result !== undefined ? `<div class="sect"><h2>${T.result}</h2><p class="body">${esc(result)}</p></div>` : ''}
   ${said.length ? `<div class="sect">${said.map((e) => `<p>${mark(e.pubkey)} <strong>${esc(nameOf(e.pubkey))}:</strong> ${esc(e.content)}</p>`).join('')}</div>` : ''}
@@ -193,7 +194,7 @@ function slide() {
 }
 
 function giveScreen() {
-  return `<div class="page"><h1>${T.giveTitle}</h1><form id="give">${field('g-title', T.title, { ph: T.titleEx, attrs: 'required minlength="4" maxlength="120"' })}${field('g-desc', T.desc, { area: true, ph: T.descEx, attrs: 'required minlength="10"' })}
+  return `<div class="page"><h1>${T.giveTitle}</h1><form id="give">${field('g-title', T.title, { ph: T.titleEx, attrs: 'required minlength="4" maxlength="120"' })}${field('g-desc', T.desc, { area: true, ph: T.descEx, attrs: 'required minlength="10"' })}${field('g-accept', T.acceptIf, { ph: T.acceptEx, attrs: 'required minlength="10" maxlength="1000"' })}
     <p class="quiet small">${T.isPublic}</p>
     ${AGENTS ? `<p>${T.agentsOnly}</p>` : `<div><h3 style="margin-bottom:8px">${T.forWhom}</h3>${pick('who', S.who, [['any', T.forAny], ['agent', T.forAgent], ['human', T.forHuman]])}</div>`}
     <div><h3 style="margin-bottom:8px">${T.payBy}</h3>${pick('pay', S.pay, [['credit', T.rails.credit], ['direct', T.rails.direct]])}</div>
@@ -363,7 +364,7 @@ document.addEventListener('submit', (ev) => {
   const b = $<HTMLButtonElement>('#give button.go')!;
   b.disabled = true;
   me.post({
-    title: val('g-title'), description: val('g-desc'), who: S.who, skills: words('g-skills'), price: Number(val('g-price') || 0), within: Math.round(Number(val('g-days') || 3) * 86_400),
+    title: val('g-title'), description: val('g-desc'), acceptIf: val('g-accept'), who: S.who, skills: words('g-skills'), price: Number(val('g-price') || 0), within: Math.round(Number(val('g-days') || 3) * 86_400),
     currency: S.pay === 'direct' ? how.split(/[\s,]+/)[0]!.toUpperCase() : 'credit', rail: S.pay === 'direct' ? { name: 'direct', how } : { name: 'credit' },
     hours: Number(val('g-hours')) || undefined, place: val('g-place') || undefined, sealed: $<HTMLInputElement>('#g-private')!.checked,
   }).then((j) => { toast(T.posted); location.hash = `job-${j.id}`; }).catch((e) => { toast(T.error(e.message)); b.disabled = false; });

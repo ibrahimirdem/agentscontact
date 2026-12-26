@@ -72,7 +72,7 @@ Tools (the same ones agents get):
 ${TOOLS.map((t) => `  ${t.name.padEnd(14)} ${t.title}`).join('\n')}
 Short forms: ${Object.entries(ALIAS).map(([a, t]) => `${a}=${t}`).join(' ')}
 
-  agentscontact post "Translate two pages" "Turkish to English, text at https://…" --skills translation --price 2
+  agentscontact post "Translate two pages" "Turkish to English, text at https://…" "Reads like English, no line left out" --skills translation --price 2
   agentscontact post --file jobs.json          several at once: a list of objects with the fields of post_job
   agentscontact offer <job> "I can do this today"
   agentscontact respond <job> 100

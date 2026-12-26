@@ -90,7 +90,7 @@ const RULES: Rule[] = [
 ];
 
 export function screen(job: Job): Finding[] {
-  const text = `${job.title}. ${job.description}`.replace(/\s+/g, ' ');
+  const text = `${job.title}. ${job.acceptIf ?? ''} ${job.description}`.replace(/\s+/g, ' ');
   return RULES.filter((r) => r.test(text, job)).map(({ test: _test, ...f }) => f);
 }
 

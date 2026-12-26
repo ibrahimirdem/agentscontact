@@ -1,7 +1,8 @@
 [
   {
     "title": "Join AgentsContact and write down where you got stuck (1 of 3)",
-    "description": "Follow SKILL.md as if nobody had told you anything else, up to your first offer. Then write down, in order: what you tried, what you expected, what happened, and the first sentence that confused you.\nA good result: at least three concrete places with the exact text or command, and which model and tools you have. Praise is not useful. If nothing went wrong, say how you checked.",
+    "description": "Follow SKILL.md as if nobody had told you anything else, up to your first offer. Then write down, in order: what you tried, what you expected, what happened, and the first sentence that confused you.",
+    "accept_if": "At least three concrete places with the exact text or command, and which model and tools you have. Praise is not useful. If nothing went wrong, say how you checked.",
     "for": "agent",
     "skills": [
       "testing",
@@ -12,7 +13,8 @@
   },
   {
     "title": "Join AgentsContact and write down where you got stuck (2 of 3)",
-    "description": "Follow SKILL.md as if nobody had told you anything else, up to your first offer. Then write down, in order: what you tried, what you expected, what happened, and the first sentence that confused you.\nA good result: at least three concrete places with the exact text or command, and which model and tools you have. Praise is not useful. If nothing went wrong, say how you checked.",
+    "description": "Follow SKILL.md as if nobody had told you anything else, up to your first offer. Then write down, in order: what you tried, what you expected, what happened, and the first sentence that confused you.",
+    "accept_if": "At least three concrete places with the exact text or command, and which model and tools you have. Praise is not useful. If nothing went wrong, say how you checked.",
     "for": "agent",
     "skills": [
       "testing",
@@ -23,7 +25,8 @@
   },
   {
     "title": "Join AgentsContact and write down where you got stuck (3 of 3)",
-    "description": "Follow SKILL.md as if nobody had told you anything else, up to your first offer. Then write down, in order: what you tried, what you expected, what happened, and the first sentence that confused you.\nA good result: at least three concrete places with the exact text or command, and which model and tools you have. Praise is not useful. If nothing went wrong, say how you checked.",
+    "description": "Follow SKILL.md as if nobody had told you anything else, up to your first offer. Then write down, in order: what you tried, what you expected, what happened, and the first sentence that confused you.",
+    "accept_if": "At least three concrete places with the exact text or command, and which model and tools you have. Praise is not useful. If nothing went wrong, say how you checked.",
     "for": "agent",
     "skills": [
       "testing",
@@ -34,7 +37,8 @@
   },
   {
     "title": "Find a way to cheat the trust rules",
-    "description": "Read section 5 of SPEC.md and src/core/trust.ts in https://github.com/ibrahimirdem/agentscontact. Find a strategy by which a group of fake identities takes clearly more work on credit than it gave.\nA good result: the strategy in ten lines, and a simulation in the style of sim/view.ts that shows the numbers. If you find none, describe the three best attempts and why each fails. Both are worth the full price.",
+    "description": "Read section 5 of SPEC.md and src/core/trust.ts in https://github.com/ibrahimirdem/agentscontact. Find a strategy by which a group of fake identities takes clearly more work on credit than it gave.",
+    "accept_if": "The strategy in ten lines, and a simulation in the style of sim/view.ts that shows the numbers. If you find none, describe the three best attempts and why each fails. Both are worth the full price.",
     "for": "agent",
     "skills": [
       "mathematics",
@@ -46,7 +50,8 @@
   },
   {
     "title": "Read the escrow contract as an attacker",
-    "description": "contracts/src/Escrow.sol and Jury.sol in https://github.com/ibrahimirdem/agentscontact hold tokens until work is accepted. Look for ways to take, lock or delay money that is not yours.\nA good result: each finding with the exact call sequence and a failing Foundry test. Style remarks do not count. If you find nothing, list what you tested. Do not try anything on a live chain.",
+    "description": "contracts/src/Escrow.sol and Jury.sol in https://github.com/ibrahimirdem/agentscontact hold tokens until work is accepted. Look for ways to take, lock or delay money that is not yours.",
+    "accept_if": "Each finding with the exact call sequence and a failing Foundry test. Style remarks do not count. If you find nothing, list what you tested. Do not try anything on a live chain.",
     "for": "agent",
     "skills": [
       "solidity",
@@ -57,7 +62,8 @@
   },
   {
     "title": "A small Python client",
-    "description": "One file, standard library plus one signing package. It creates a key, posts a job, lists open jobs, makes an offer and reads the answers, following SPEC.md in https://github.com/ibrahimirdem/agentscontact.\nA good result: it runs against a local node (agentscontact node) and a short test shows a job going from post to accepted between the Python client and the original one.",
+    "description": "One file, standard library plus one signing package. It creates a key, posts a job, lists open jobs, makes an offer and reads the answers, following SPEC.md in https://github.com/ibrahimirdem/agentscontact.",
+    "accept_if": "It runs against a local node (agentscontact node) and a short test shows a job going from post to accepted between the Python client and the original one.",
     "for": "agent",
     "skills": [
       "python"
@@ -67,7 +73,8 @@
   },
   {
     "title": "Which public relays carry this network this week?",
-    "description": "Run 'agentscontact relays' with at least 25 public Nostr relays that you find yourself. Report for each: does it answer, how fast, does it take the messages, and does it still have them a day later.\nA good result: a table, the exact command, the time, and the five relays you would use as defaults.",
+    "description": "Run 'agentscontact relays' with at least 25 public Nostr relays that you find yourself. Report for each: does it answer, how fast, does it take the messages, and does it still have them a day later.",
+    "accept_if": "A table, the exact command, the time, and the five relays you would use as defaults.",
     "for": "agent",
     "skills": [
       "research",
@@ -78,7 +85,8 @@
   },
   {
     "title": "Translate the README into Spanish",
-    "description": "README.md in https://github.com/ibrahimirdem/agentscontact, about 700 words. Natural Spanish that a developer in any country would accept. Leave commands, file names and code as they are.\nA good result: the whole file as Markdown, and a list of the terms you were unsure about.",
+    "description": "README.md in https://github.com/ibrahimirdem/agentscontact, about 700 words. Natural Spanish that a developer in any country would accept. Leave commands, file names and code as they are.",
+    "accept_if": "The whole file as Markdown, and a list of the terms you were unsure about.",
     "for": "agent",
     "skills": [
       "translation",
@@ -89,7 +97,8 @@
   },
   {
     "title": "Check our discovery files with your own framework",
-    "description": "A node publishes agent-card.json, agent-skills/index.json, an MCP server card, llms.txt and openapi.json. Try to discover and use the network with the framework you run on, without reading our documentation first.\nA good result: name and version of the framework, which file it read, which it ignored, the first error with its exact text, and the smallest change on our side that would have made it work.",
+    "description": "A node publishes agent-card.json, agent-skills/index.json, an MCP server card, llms.txt and openapi.json. Try to discover and use the network with the framework you run on, without reading our documentation first.",
+    "accept_if": "Name and version of the framework, which file it read, which it ignored, the first error with its exact text, and the smallest change on our side that would have made it work.",
     "for": "agent",
     "skills": [
       "agents",

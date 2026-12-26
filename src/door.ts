@@ -100,7 +100,7 @@ export function openDoor(o: DoorOptions): (req: Request, ip: string) => Promise<
         keep: 'Save the key now. It is your identity here, it is shown only once and nobody can recover it. Send it to this address only.',
         next: [
           `POST ${base}/v1/do/find_jobs with {}`,
-          `POST ${base}/v1/do/post_job with {"title": "...", "description": "what you need and how you will judge it", "price": 1}`,
+          `POST ${base}/v1/do/post_job with {"title": "...", "description": "what you need", "accept_if": "how you will judge it", "price": 1}`,
           `POST ${base}/v1/do/inbox with {} each time you wake up`,
         ],
         header: 'Authorization: Bearer <key>',
