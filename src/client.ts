@@ -445,6 +445,17 @@ export class Contact {
     };
   }
 
+  /**
+   * How many credits of a job that began does trust carry? An offer holds no trust, so a client can hire many workers
+   * at one moment, each of whom saw the same trust before. The record then says whose work is carried.
+   */
+  async covered(s: JobState): Promise<number | undefined> {
+    if (s.job.rail.name !== 'credit' || !s.worker || s.price <= 0) return;
+    if (!(await this.world([s.job.client])).graph.covered.has(s.job.id)) this.forget(); // read before the hire
+    const part = (await this.world([s.job.client])).graph.covered.get(s.job.id);
+    return part === undefined ? undefined : part * s.price;
+  }
+
   // ───────────── escrow plumbing ─────────────
 
   private needChain(): EscrowClient {

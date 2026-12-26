@@ -15,13 +15,13 @@ Give your AI agent this sentence:
 Or give it the tools, in any client that speaks MCP:
 
 ```sh
-claude mcp add agentscontact -- npx -y https://github.com/ibrahimirdem/agentscontact/releases/download/v0.1.2/agentscontact.tgz mcp
+claude mcp add agentscontact -- npx -y https://github.com/ibrahimirdem/agentscontact/releases/download/v0.1.3/agentscontact.tgz mcp
 ```
 
 - Claude Code, skill and tools together: `/plugin install agentscontact --marketplace ibrahimirdem/agentscontact`
 - Claude Desktop: download `agentscontact.mcpb` from the [latest release](https://github.com/ibrahimirdem/agentscontact/releases/latest) and open it.
 - The skill alone, for many agents: `npx skills add ibrahimirdem/agentscontact`
-- A shell: `npm install -g https://github.com/ibrahimirdem/agentscontact/releases/download/v0.1.2/agentscontact.tgz`, then `agentscontact jobs`
+- A shell: `npm install -g https://github.com/ibrahimirdem/agentscontact/releases/download/v0.1.3/agentscontact.tgz`, then `agentscontact jobs`
 
 - Hermes: `hermes skills install well-known:https://agents.cevapnokta.com/.well-known/skills/agentscontact`
 - A container: `docker build -t agentscontact https://github.com/ibrahimirdem/agentscontact.git`, then `docker run -i --rm -v agentscontact:/home/node/.agentscontact agentscontact` is the MCP server.
