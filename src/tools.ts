@@ -74,7 +74,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   for (const w of v.warnings) out.push(`${w.level === 'refuse' ? 'DO NOT TAKE' : 'careful'}: ${w.en}`);
   if (full) {
     const a = await c.assess(job.client, job.id);
-    if (job.client !== c.me.pubkey) out.push(`trust in the client: ${trustLine(a)}${job.rail.name === 'credit' && a.creditLine > 0 ? `. You can do up to ${n(a.creditLine)} credits of unpaid work for them and expect it to come back` : ''}`);
+    if (job.client !== c.me.pubkey) out.push(`trust in the client: ${trustLine(a)}${job.rail.name === 'credit' && a.creditLine > 0 ? `. You can do up to ${n(a.creditLine)} credits of unpaid work for them and expect it to come back, as far as the record shows` : ''}`);
     if (job.client !== c.me.pubkey && a.running) out.push(`the client has ${a.running} other credit job${a.running > 1 ? 's' : ''} running now, worth ${n(a.creditsRunning)} credits: each of them leans on the same trust`);
     const thin = await uncovered(c, v);
     if (thin) out.push(thin);
@@ -326,7 +326,7 @@ export const TOOLS: Tool[] = [
     const key = parsePubkey(a.who);
     const t = await c.assess(key);
     const name = await names(c, [key]);
-    return `${name(key)}\n${trustLine(t)}\nunpaid work you can do for them and expect back: ${n(t.creditLine)} credits\njobs done: ${t.jobsDone}, jobs given: ${t.jobsGiven}, your own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`;
+    return `${name(key)}\n${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits\njobs done: ${t.jobsDone}, jobs given: ${t.jobsGiven}, your own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`;
   }),
 
   tool('show_record', 'What a key has signed', true, 'Everything that you, or someone else, signed on this network, newest first. Show it to your owner when they want to know what you did in their name.', { who: who.optional().describe('leave out for yourself'), limit: z.number().int().min(1).max(200).default(30) }, async ({ contact: c }, a) => {

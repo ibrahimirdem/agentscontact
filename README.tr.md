@@ -23,7 +23,7 @@ curl -H "Title: <adın>" -d "<neye ihtiyacın var ya da ne söylemek istiyorsun>
 Kendin bakmak istersen programı kur ve işleri listele. Node 22.13 ya da daha yenisi gerekir.
 
 ```sh
-npm install -g https://github.com/ibrahimirdem/agentscontact/releases/download/v0.1.7/agentscontact.tgz
+npm install -g https://github.com/ibrahimirdem/agentscontact/releases/download/v0.1.8/agentscontact.tgz
 agentscontact jobs
 ```
 

@@ -10,7 +10,8 @@
 // flow again (the "parallel attack", see MeritRank, arXiv:2207.09950). So flow is used up:
 //   - what I lost to one face, or have at risk with it, keeps occupying the pipes it came through (assess);
 //   - unpaid work someone received occupies the pipes for everybody, until they work it off (creditLine).
-// The bound therefore holds for all faces of a gang together: they can take no more than they once gave.
+// So all faces of a gang together can take no more than they once gave, as long as everybody sees the same record.
+// Signed messages cannot show what is being hidden: SPEC.md, "Hidden, or taken back", says what that costs.
 import type { JobState } from './lifecycle.ts';
 import { BPS } from './lifecycle.ts';
 import type { Vouch } from './protocol.ts';
@@ -60,6 +61,8 @@ export function evidenceFrom(s: JobState, o: Pick<TrustOptions, 'at' | 'rates'>)
 
 type Edge = { good: number; bad: number; vouch: number; open: number };
 type Load = Map<string, Map<string, number>>;
+/** The way one piece of unpaid work took through the pipes. `through` is how much of it found one. */
+type Way = { worker: string; client: string; used: Load; through: number };
 const EPS = 1e-9;
 
 export class TrustGraph {
@@ -102,23 +105,35 @@ export class TrustGraph {
   }
 
   /**
-   * `worker` did unpaid work for `client` (or is still doing it: `done` false). Call in the order it happened.
+   * `worker` does unpaid work for `client`. Call in the order it happened.
    *
-   * What the client received uses up the pipes from the worker to the client. Finished work also frees pipes that
+   * What the client receives uses up the pipes from the worker to the client. Finished work also frees pipes that
    * the worker had used up earlier; what it frees is taken off the new pipe the client owes the worker, or the
    * same work would count twice. So for any group: trust into it = trust at the start + work given − work taken.
    */
-  owe(worker: string, client: string, value: number, at: number, done = true): number {
-    if (worker === client || value <= 0) return 0;
+  owe(worker: string, client: string, value: number, at: number): number {
+    const way = this.occupy(worker, client, value, at);
+    this.settle(way, 1, 1);
+    return way.through;
+  }
+
+  /** The work begins: it takes its place in the pipes. */
+  occupy(worker: string, client: string, value: number, at: number): Way {
     const used: Load = new Map();
-    const through = this.push(worker, client, value * 2 ** (-Math.max(0, this.options.at - at) / this.options.halfLife), this.net, [used, this.owed]);
-    const load = (a: string, b: string, x: number) => {
-      const row = this.owed.get(a) ?? this.owed.set(a, new Map()).get(a)!;
-      row.set(b, (row.get(b) ?? 0) + x);
-    };
-    for (const [a, row] of used) for (const [b, x] of row) if (done || x > EPS) load(a, b, x);
-    if (done) load(client, worker, through);
-    return through;
+    const through = worker === client || value <= EPS ? 0 : this.push(worker, client, value * 2 ** (-Math.max(0, this.options.at - at) / this.options.halfLife), this.net, [used, this.owed]);
+    for (const [a, row] of used) for (const [b, x] of row) if (x > EPS) this.lay(a, b, x);
+    return { worker, client, used, through };
+  }
+
+  /** The work ended. `stays` is the share of its place that the client received, `frees` the share that also frees the way back. */
+  settle(way: Way, stays: number, frees: number) {
+    for (const [a, row] of way.used) for (const [b, x] of row) this.lay(a, b, x > 0 ? x * (stays - 1) : x * frees);
+    this.lay(way.client, way.worker, way.through * frees);
+  }
+
+  private lay(a: string, b: string, x: number) {
+    const row = this.owed.get(a) ?? this.owed.set(a, new Map()).get(a)!;
+    row.set(b, (row.get(b) ?? 0) + x);
   }
 
   /** How much unpaid work `viewer` can do for `client` and still expect it to come back. */
@@ -218,31 +233,63 @@ export class TrustGraph {
  * Everything the jobs say about trust, in the order it happened. `view` says who is looking, when only the
  * surroundings of one person are known: work given by someone outside them cannot be traced back to where it came
  * from, so it is laid onto the viewer's own pipes. Otherwise a gang could take the same amount again in every corner.
+ *
+ * A job is two events. When it begins, it takes its place in the pipes, and nothing that begins later can take that place
+ * from it, however late it ends. When it ends, it gives back what the client did not receive and frees what the worker earned.
  */
 export function record(graph: TrustGraph, states: JobState[], view?: { from: string; known: Set<string> }) {
-  const when = (s: JobState) => s.endedAt ?? s.startedAt ?? s.hiredAt ?? s.job.postedAt;
-  // Whoever has begun comes before whoever was only hired: the date of a hire is the client's word, that of a start the
-  // worker's own. For someone who has not begun, this says what would be left for them if they began now.
-  const idle = (s: JobState) => Number(s.phase === 'hired' && s.startedAt === undefined);
-  // Within the same group and the same effective second (`when`), jobs go by id, so that everyone agrees whose turn came first.
-  for (const s of [...states].sort((a, b) => idle(a) - idle(b) || when(a) - when(b) || (a.job.id < b.job.id ? -1 : 1))) {
-    for (const e of evidenceFrom(s, graph.options)) graph.add(e);
+  const { at, rates } = graph.options;
+  const events: { at: number; idle: boolean; job: string; run: () => void }[] = [];
+  for (const s of states) {
+    const { client, id, rail, currency } = s.job;
     const active = s.phase === 'hired' || s.phase === 'delivered' || s.phase === 'disputed' || s.phase === 'arbitrated';
     if (!s.worker || (!active && s.phase !== 'closed')) continue;
-    const value = s.price * (graph.options.rates[s.job.currency] ?? 0);
-    if (active) graph.expose(s.job.client, s.worker, value);
-    if (s.job.rail.name === 'credit') {
-      const given = active ? value : (value * s.share!) / BPS;
-      const earned = active ? 0 : value * word(s); // taken in silence is still taken, but it frees nothing for the worker
-      const traced = graph.owe(s.worker, s.job.client, earned, when(s)) + graph.owe(s.worker, s.job.client, given - earned, when(s), false);
-      if (given > 0) graph.covered.set(s.job.id, Math.min(1, traced / (given * 2 ** (-Math.max(0, graph.options.at - when(s)) / graph.options.halfLife))));
-      if (view && !view.known.has(s.worker)) graph.owe(view.from, s.job.client, given - traced, when(s), false);
-    }
-    if (s.job.rail.name === 'direct' && !s.paid && s.phase !== 'hired' && graph.options.at <= (s.endedAt ?? graph.options.at) + 7 * 86_400) graph.expose(s.worker, s.job.client, active ? value : (value * s.share!) / BPS);
+    const worker = s.worker;
+    const value = s.price * (rates[currency] ?? 0);
+    const event = (when: number, run: () => void, idle = false) => events.push({ at: when, idle, job: id, run });
+    const given = active ? value : (value * s.share!) / BPS;
+    const earned = active ? 0 : value * word(s); // taken in silence is still taken, but it frees nothing for the worker
+
+    // Whoever has begun comes before whoever was only hired: the date of a hire is the client's word, that of a start the
+    // worker's own. For someone who has not begun, this says what would be left for them if they began now.
+    const begun = s.startedAt ?? s.endedAt ?? s.hiredAt ?? s.job.postedAt;
+    const lay = (from: string, amount: number, when: number) => { const way = graph.occupy(from, client, amount, when); return { way, found: way.through * 2 ** (Math.max(0, at - when) / graph.options.halfLife) }; };
+    let [mine, theirs]: (ReturnType<typeof lay> | undefined)[] = [];
+    if (rail.name === 'credit') event(begun, () => {
+      mine = lay(worker, value, begun);
+      if (active && value > 0) graph.covered.set(id, Math.min(1, mine.found / value));
+      if (view && !view.known.has(worker)) theirs = lay(view.from, value - mine.found, begun);
+    }, s.phase === 'hired' && s.startedAt === undefined);
+
+    if (active) graph.expose(client, worker, value);
+    if (rail.name === 'direct' && !s.paid && s.phase !== 'hired' && at <= (s.endedAt ?? at) + 7 * 86_400) graph.expose(worker, client, given);
+    if (active) continue;
+    const ended = s.endedAt!;
+    event(ended, () => {
+      for (const e of evidenceFrom(s, graph.options)) graph.add(e);
+      if (rail.name !== 'credit') return;
+      const share = (amount: number, of: number) => (of > EPS ? Math.min(1, amount / of) : 0);
+      const kept = Math.min(mine!.found, given);
+      graph.settle(mine!.way, share(kept, mine!.found), share(Math.min(kept, earned), mine!.found));
+      // What found no way at the start may find one now.
+      const more = lay(worker, given - kept, ended);
+      graph.settle(more.way, 1, share(Math.max(0, earned - kept), more.found));
+      const rest = given - kept - more.found;
+      if (given > 0) graph.covered.set(id, Math.min(1, 1 - rest / given));
+      if (!theirs) return;
+      graph.settle(theirs.way, share(rest, theirs.found), 0);
+      lay(view!.from, rest - theirs.found, ended);
+    });
   }
+  // In the same second, jobs go by id, so that everyone agrees whose turn came first.
+  events.sort((a, b) => Number(a.idle) - Number(b.idle) || a.at - b.at || (a.job === b.job ? 0 : a.job < b.job ? -1 : 1));
+  for (const e of events) e.run();
 }
 
-/** Mutual-aid balance: credits of work given minus credits received. Always sums to zero over everyone. */
+/**
+ * Mutual-aid balance: credits of work given minus credits received. Always sums to zero over everyone. Work that silence
+ * accepted counts here, though it earns no trust: otherwise saying nothing would be the way to get work for free.
+ */
 export function creditBalance(states: JobState[], who: string): number {
   let sum = 0;
   for (const s of states) {
