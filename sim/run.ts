@@ -46,6 +46,7 @@ if (isMainThread) out.gang = [0, 10, 100, 1_000].map((fakes) => {
 });
 
 // 3b ─ The same gang is cleverer: one member does 10 credits of honest work, then every face asks for as much as it is trusted with.
+// The first number is what the helpers would offer in all if nobody deducted what the last face drew. It is not work anyone did.
 if (isMainThread) out.faces = [1, 10, 100, 1_000].map((faces) => {
   const make = () => {
     const g = new TrustGraph({ at: 0 });
@@ -58,12 +59,12 @@ if (isMainThread) out.faces = [1, 10, 100, 1_000].map((faces) => {
   let [byName, byFlow] = [0, 0];
   for (let i = 0; i < faces; i++) {
     const helper = `h${i % 60}`;
-    byName += naive.creditLine(helper, `f${i}`); // each name has its own account
+    byName += naive.creditLine(helper, `f${i}`); // each name has its own account, and nothing is drawn from it
     const x = real.creditLine(helper, `f${i}`);
     real.owe(helper, `f${i}`, x, 0);
     byFlow += x;
   }
-  return { faces, honest_work_done_by_gang: 10, taken_if_counted_per_name: r(byName, 0), taken_if_flow_is_used_up: r(byFlow, 1) };
+  return { faces, honest_work_done_by_gang: 10, credit_lines_of_all_names_added_up: r(byName, 0), drawn_when_every_draw_is_deducted: r(byFlow, 1) };
 });
 
 // 4 ─ Does the mutual-aid economy feed itself, or do free riders eat it? Everyone needs work done (worth 1)

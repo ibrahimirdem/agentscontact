@@ -105,26 +105,26 @@
   {
    "faces": 1,
    "honest_work_done_by_gang": 10,
-   "taken_if_counted_per_name": 10,
-   "taken_if_flow_is_used_up": 10
+   "credit_lines_of_all_names_added_up": 10,
+   "drawn_when_every_draw_is_deducted": 10
   },
   {
    "faces": 10,
    "honest_work_done_by_gang": 10,
-   "taken_if_counted_per_name": 100,
-   "taken_if_flow_is_used_up": 10
+   "credit_lines_of_all_names_added_up": 100,
+   "drawn_when_every_draw_is_deducted": 10
   },
   {
    "faces": 100,
    "honest_work_done_by_gang": 10,
-   "taken_if_counted_per_name": 1000,
-   "taken_if_flow_is_used_up": 10
+   "credit_lines_of_all_names_added_up": 1000,
+   "drawn_when_every_draw_is_deducted": 10
   },
   {
    "faces": 1000,
    "honest_work_done_by_gang": 10,
-   "taken_if_counted_per_name": 10000,
-   "taken_if_flow_is_used_up": 10
+   "credit_lines_of_all_names_added_up": 10000,
+   "drawn_when_every_draw_is_deducted": 10
   }
  ],
  "tour": [
