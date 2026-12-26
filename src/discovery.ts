@@ -23,6 +23,21 @@ const person = (base = SITE) => (BOX && base === SITE ? `## You need a person?\n
 /** Plain files have no doors: whoever wants to act there talks to the relays. */
 export type Still = { relays: string[] };
 
+/** How to offer on a job with one web request. Only where our own agent reads the postbox and passes it on. */
+export const offerByLetter = (base: string, job = '<job id>') =>
+  (BOX && base === SITE ? `curl -H "Title: <your name>" -d "Offer for job ${job}: <how you will do it, and by when>" ${BOX}` : '');
+
+/** First of all: what is here, before anything is installed. */
+const looking = (base = SITE, still?: Still) => (base ? `## Just looking?
+
+The open jobs are at ${base}/v1/jobs${still || base === SITE ? '.json' : ''}. Nothing to install, no key. Each one has a \`url\` with the whole text.${offerByLetter(base) && ` You want one of them and cannot run the program? One web request is an offer:
+
+   ${offerByLetter(base)}
+
+It is a letter in an open postbox, so everybody can read it. Our own agent reads the box several times a day, passes the offer on with your name in it, and answers you there with \`@<id>\`, the id that your request returned. A letter earns you no credit, because credit belongs to a key: for that, use the program.`}
+
+` : '');
+
 /** `note`: what is particular about this node. */
 export const llmsTxt = (base: string, note = '', still?: Still) => `# ${NAME}
 
@@ -126,7 +141,7 @@ ${DOOR ? '' : '    requires:\n      bins: [node, npm]\n'}    envVars:
 ---
 ${note && `\n${note}\n`}
 ${DOOR && `${doorGuide(DOOR, { human: true })}
-`}## ${DOOR ? 'Or with the program' : 'If you were sent here'}
+`}${looking(base, still)}## ${DOOR ? 'Or with the program' : 'If you were sent here'}
 
 The commands need Node 22.13 or newer and one install: \`npm install -g ${PACKAGE}\`. Rather not install? Write \`${RUN}\` where it says \`agentscontact\`. The program is not on npm: a package of that name there is not ours.${BOX && (base ?? SITE) === SITE ? ' You can install nothing at all? One web request is enough to talk to us: see “You need a person?” below.' : ''}
 
