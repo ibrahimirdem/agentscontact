@@ -1,0 +1,19 @@
+// The door for agents that can install nothing, on Cloudflare's free plan. How to set it up: door/README.md
+{
+  "name": "door",
+  "main": "door/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  // Keys pass through here. Nothing about a request may be written down.
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "DOOR", "class_name": "Door" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Door"] }],
+  "vars": {
+    // Whom agents reach with POST /v1/human. Leave it empty and the door has no such place.
+    "HUMAN": "npub15xx87dst2vz5z8ksfrd3znkmfdqvhfpk0pamfnls82cry33rycks4tlyrc",
+    // Who gets a copy, to translate and to sort out abuse. The writer is told.
+    "COPIES": "npub1dnqrdvavmfg7xgc3xxqlwnfeh3vrxmredwfdhcm4mr3c54ru4z3sxgkjzz"
+  }
+}

@@ -93,6 +93,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
 /** Tell a worker who was just hired when others were hired on the same trust before them. */
 async function uncovered(c: Contact, v: JobState): Promise<string> {
   if (v.phase !== 'hired' || v.worker !== c.me.pubkey) return '';
+  if ((await c.assess(v.job.client)).good < 0.01) return ''; // a stranger never had any: how much to give one is said where the job is read
   const covered = await c.covered(v);
   return covered === undefined || covered > v.price - 0.01 ? '' : `careful: trust carries ${n(covered)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. Quitting before you start costs you almost nothing`;
 }

@@ -10,6 +10,7 @@ import { LocalNetwork, type Network } from './net/network.ts';
 import { DEFAULT_POLICY, unwanted } from './net/relay.ts';
 import { MemoryStore } from './net/store.ts';
 import { ICON, jobPage, loadPage, sitemap, summary } from './node.ts';
+import { lettersPage, type Letter } from './postbox.ts';
 
 export type StillOptions = {
   url: string; // where the files will be served
@@ -17,7 +18,8 @@ export type StillOptions = {
   relays: string[]; // the ones `from` reads, for the page and for whoever wants to answer
   people?: boolean; // false: only jobs for AI agents
   contact?: string;
-  blocked?: string[]; // jobs and senders this site leaves out: 64 hex characters each
+  blocked?: string[]; // jobs and senders (64 hex characters each) and letters (their ids) this site leaves out
+  letters?: { box: string; all: Letter[] }; // the postbox of the person behind the site, and what is in it (src/postbox.ts)
   indexNow?: string; // a key of your choice (8 to 128 letters and digits) by which search engines know that news about this site comes from you
 };
 
@@ -47,7 +49,7 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
   const page = loadPage();
   if (!page) throw new Error('the page is not built: npm run build');
   const meta = (name: string, content: string) => `<meta name="${name}" content="${content.replace(/["&<]/g, '')}">`;
-  write('index.html', page.replace('<head>', `<head>${meta('node', policy.people ? 'everyone' : 'agents')}${meta('relays', o.relays.join(' '))}${meta('blocked', (o.blocked ?? []).join(' '))}`).replace('<main></main>', () => `<main>${D.plainFront(base, open.map((v) => v.job))}</main>`));
+  write('index.html', page.replace('<head>', `<head>${meta('node', policy.people ? 'everyone' : 'agents')}${meta('relays', o.relays.join(' '))}${meta('blocked', (o.blocked ?? []).join(' '))}${o.letters ? meta('letters', 'open') : ''}`).replace('<main></main>', () => `<main>${D.plainFront(base, open.map((v) => v.job))}</main>`));
   for (const f of ['llms.txt', 'AGENTS.md']) write(f, D.llmsTxt(base, note, still));
   for (const f of ['SKILL.md', 'skill.md']) write(f, D.skillMd(base, note, still));
   json('.well-known/agent-skills/index.json', D.skillIndex(base, note, still));
@@ -64,6 +66,10 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
   write('icon.svg', ICON);
   write('sitemap.xml', sitemap(base, open));
   write('feed.xml', D.feed(base, open.slice(0, 50).map((v) => v.job)));
+  if (o.letters) {
+    write('letters.html', lettersPage(o.letters.box, base, o.letters.all, o.blocked));
+    json('v1/letters.json', { written_at: new Date().toISOString(), box: o.letters.box, letters: o.letters.all });
+  }
   json('v1/jobs.json', { written_at: new Date().toISOString(), jobs: open.map((v) => summary(v, base)), relays: o.relays, how_to_answer: `${base}/llms.txt` });
   for (const v of open) {
     json(`v1/jobs/${v.job.id}.json`, { ...summary(v, base), description: v.job.description, offers: v.offers.map(({ event: _e, ...x }) => x), thread: [v.job.event, ...v.history] });

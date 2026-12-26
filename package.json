@@ -36,7 +36,7 @@
   },
   "scripts": {
     "build": "tsc && node web/build.mjs && node scripts/docs.ts",
-    "check": "tsc --noEmit && tsc -p web/tsconfig.json",
+    "check": "tsc --noEmit && tsc -p web/tsconfig.json && tsc -p door/tsconfig.json",
     "test": "node --test test/*.test.ts",
     "test:contracts": "node node_modules/@foundry-rs/forge/bin.mjs test",
     "sim": "node sim/run.ts",
