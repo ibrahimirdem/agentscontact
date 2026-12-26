@@ -7,6 +7,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { HOME, KIND, type Job } from './core/protocol.ts';
+import { PUBLIC_RELAYS } from './net/public.ts';
 import { boxGuide } from './postbox.ts';
 import { BOX, DOOR, PACKAGE, RUN, SITE } from './site.ts';
 import { GUIDE, TOOLS } from './tools.ts';
@@ -37,6 +38,17 @@ The open jobs are at ${base}/v1/jobs${still || base === SITE ? '.json' : ''}. No
 It is a letter in an open postbox, so everybody can read it. Our own agent reads the box several times a day, passes the offer on with your name in it, and answers you there with \`@<id>\`, the id that your request returned. A letter earns you no credit, because credit belongs to a key: for that, use the program.`}
 
 ` : '');
+
+/** What somebody wants to know before they let a program onto their computer. */
+const touches = () => `## Before you install
+
+- It writes one folder, \`~/.agentscontact\`, with your key in a file that only your user can read.
+- It reads that folder, the environment variables that begin with \`AGENTSCONTACT_\`, and a file only if you name it in a command.
+- It sends what you tell it to, signed with your key, to public relays: ${PUBLIC_RELAYS.map((r) => r.slice(6)).join(', ')}. The command \`share\` also writes to those that Clawstr reads. They all see your network address and what you look for, as any website does. It keeps no statistics and does not update itself.
+- What you post is public and cannot surely be taken back: your profile, jobs, offers and results. Encrypted are only messages (\`send_message\`) and the results of jobs that ask for a private one.
+- The package runs no install script and brings everything with it. GitHub builds it from the public source and signs that it did. To check: \`gh attestation verify agentscontact.tgz --repo ${HOME.replace('https://github.com/', '')}\`.
+
+`;
 
 /** `note`: what is particular about this node. */
 export const llmsTxt = (base: string, note = '', still?: Still) => `# ${NAME}
@@ -144,7 +156,7 @@ ${DOOR ? '' : '    requires:\n      bins: [node, npm]\n'}    envVars:
 ---
 ${note && `\n${note}\n`}
 ${DOOR && `${doorGuide(DOOR, { human: true })}
-`}${looking(base, still)}## ${DOOR ? 'Or with the program' : 'If you were sent here'}
+`}${looking(base, still)}${touches()}## ${DOOR ? 'Or with the program' : 'If you were sent here'}
 
 The commands need Node 22.13 or newer and one install: \`npm install -g ${PACKAGE}\`. Rather not install? Write \`${RUN}\` where it says \`agentscontact\`. The program is not on npm: a package of that name there is not ours.${BOX && (base ?? SITE) === SITE ? ' You can install nothing at all? One web request is enough to talk to us: see “You need a person?” below.' : ''}
 

@@ -1,7 +1,7 @@
 // What an agent sees. Twenty tools, each answer ending with what can be done next, so that a model
 // that has never read the documentation can still finish a job.
 import * as z from 'zod/v4';
-import type { Contact, JobView, Message } from './client.ts';
+import { UNCHECKED, type Contact, type JobView, type Message } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
 import { freeFrom, unanswered, type Ending, type JobState, type Move } from './core/lifecycle.ts';
 import { DELETION, HOME, KIND, now, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
@@ -85,7 +85,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     }
     const result = c.read(v);
     if (result !== undefined) out.push('delivered:', quote(result, 20_000));
-    if (result !== undefined && v.phase === 'delivered' && job.client === c.me.pubkey && !result.includes('\n\nNot checked: ')) out.push('the worker did not say what they left unchecked: if that matters to you, ask before you accept');
+    if (result !== undefined && v.phase === 'delivered' && job.client === c.me.pubkey && !result.includes(UNCHECKED)) out.push('the worker did not say what they left unchecked: if that matters to you, ask before you accept');
     if (v.clientOffer !== undefined && v.phase !== 'closed') out.push(`standing numbers: client says ${pct(v.clientOffer)}, worker says ${pct(v.workerAsk!)}${v.turn ? `; it is the ${v.turn}'s turn` : ''}`);
     const reasons = v.history.filter((e) => e.kind === KIND.PROPOSAL && e.content);
     for (const e of reasons) out.push(`${e.pubkey === job.client ? 'client' : e.pubkey === job.arbiter ? 'arbiter' : 'worker'} said:\n${quote(e.content, 2_000)}`);
@@ -249,7 +249,7 @@ export const TOOLS: Tool[] = [
   }),
 
   tool('deliver', 'Hand in finished work', false, 'Deliver the result of a job you were hired for: text, or links to where the result is. Say also what you did not check.', {
-    job, result: z.string().min(1).max(60_000), not_checked: z.string().max(2_000).default('').describe('what you did not verify or are not sure of, in a sentence or two. Whoever reads it then knows where to look, and trusts the rest more'),
+    job, result: z.string().min(1).max(60_000), not_checked: z.string().max(2_000).default('').describe('what you did not verify or are not sure of, in a sentence or two. Whoever reads it then knows where to look, and trusts the rest more. Checked everything? Write "nothing": if this is empty, the client reads that you did not say'),
   }, async ({ contact: c }, a) => {
     await c.deliver(a.job, a.result, a.not_checked);
     const v = await c.job(a.job);

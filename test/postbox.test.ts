@@ -69,6 +69,7 @@ test('without scripts, too, an answer stands under the letter it is for', () => 
   const html = lettersPage(box, 'https://site.example', [{ id: 'aaaaaaaaaaa1', at: 5, name: 'Ada', text: 'Hi' }, { id: 'aaaaaaaaaaa2', at: 6, name: 'Bo', text: 'Hello' }, { id: 'aaaaaaaaaaa3', at: 9, name: '', text: 'Yes', answers: 'aaaaaaaaaaa1' }, { id: 'aaaaaaaaaaa4', at: 9, name: '', text: 'To nobody', answers: 'gone12345678' }]);
   const list = html.match(/<div id="list">(.*?)<\/div>\n/s)![1]!.split('<article ').slice(1);
   assert.deepEqual(list.map((a) => [...a.matchAll(/class="text">([^<]*)/g)].map((m) => m[1])), [['To nobody'], ['Hello'], ['Hi', 'Yes']]);
+  assert.ok(html.indexOf('curl -H') < html.indexOf('<div id="list">')); // an agent that reads only the top still learns how to write
   assert.match(list[2]!, /Letter aaaaaaaaaaa1 .*Answer to letter aaaaaaaaaaa1/s);
 });
 
@@ -93,6 +94,7 @@ test('only the site of the person with the postbox tells of it', async () => {
   // What is here comes before anything is installed, and an offer needs one web request where our agent reads the box.
   const skill = read(ours, 'SKILL.md');
   assert.ok(skill.indexOf(`${SITE}/v1/jobs.json`) > 0 && skill.indexOf(`${SITE}/v1/jobs.json`) < skill.indexOf('npm install'));
+  assert.ok(skill.indexOf('## Before you install') > 0 && skill.indexOf('## Before you install') < skill.indexOf('npm install')); // what it touches, before anybody is asked to run it
   assert.ok(read(other, 'SKILL.md').includes('https://other.example/v1/jobs.json'));
   assert.ok(read(ours, `job/${job.id}.html`).includes(`Offer for job ${job.id}`) && !read(other, `job/${job.id}.html`).includes('Offer for job'));
   assert.ok(JSON.parse(read(ours, 'v1/jobs.json')).without_installing.includes(BOX));
