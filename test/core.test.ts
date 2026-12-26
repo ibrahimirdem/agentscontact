@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { finalizeEvent } from 'nostr-tools/pure';
 import { privateKeyToAccount } from 'viem/accounts';
 import { addressOf, identityFrom, newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
-import { movesFor, reduce } from '../src/core/lifecycle.ts';
+import { movesFor, reduce, type JobState } from '../src/core/lifecycle.ts';
 import { jobTemplate, KIND, parseJob, profileTemplate, threadTemplate, type Event, type Job, type JobDraft } from '../src/core/protocol.ts';
 import { pulse } from '../src/core/pulse.ts';
 import { screen } from '../src/core/safety.ts';
@@ -298,6 +298,93 @@ test('all faces of a gang together can take no more than the gang once gave', ()
     assert.ok(took <= gave + 1e-6, `took ${took}, gave ${gave}`);
   }
   assert.ok(took > gave * 0.9);
+});
+
+/** A credit job between two names, as `record` sees it. Without an end it is still running. */
+let deals = 0;
+const deal = (client: string, worker: string, price: number, begins: number, ends?: number, of = 100) => ({
+  job: { id: `job${String(++deals).padStart(6, '0')}`, client, price, currency: 'credit', within: DAY, postedAt: T0, rail: { name: 'credit' } },
+  price, worker, startedAt: T0 + begins, hiredAt: T0 + begins, ...(ends === undefined ? { phase: 'hired' } : { phase: 'closed', ending: 'accepted', share: of * 100, endedAt: T0 + ends }),
+}) as unknown as JobState;
+const seen = (states: JobState[], vouches: [from: string, to: string, amount: number][]) => {
+  const g = new TrustGraph({ at: T0 + 1_000, halfLife: Infinity });
+  for (const [from, to, amount] of vouches) g.vouch({ from, to, amount, at: T0, note: '' });
+  record(g, states);
+  return g;
+};
+
+test('a job keeps the place it had when it began, however late it ends', () => {
+  const friends: [string, string, number][] = [['early', 'friend', 10], ['late', 'friend', 10], ['friend', 'boss', 10]];
+  const [early, late] = [deal('boss', 'early', 10, 10), deal('boss', 'late', 10, 20, 30)];
+  const now = seen([late, early], friends);
+  assert.deepEqual([early, late].map((s) => now.covered.get(s.job.id)), [1, 0]);
+  const done = { ...early, phase: 'closed', ending: 'accepted', share: 10_000, endedAt: T0 + 90 } as JobState;
+  const then = seen([late, done], friends);
+  assert.deepEqual([early, late].map((s) => then.covered.get(s.job.id)), [1, 0]);
+  assert.equal(then.creditLine('other', 'early'), 0);
+  assert.equal(then.creditLine('friend', 'early'), 10, 'the friend stood for the boss, so the friend owes the one who did the work');
+  // Whoever began first and never delivered gives the place back, and work that found no way at the start may find it at the end.
+  const missed = { ...early, phase: 'closed', ending: 'missed', share: 0, endedAt: T0 + 25 } as JobState;
+  assert.equal(seen([late, missed], friends).covered.get(late.job.id), 1);
+});
+
+test('in a record that everybody sees, a gang takes no more than it gave, and what was carried stays carried', () => {
+  let most = 0;
+  for (let round = 0; round < 12; round++) {
+    let seed = round * 7919 + 3;
+    const rnd = () => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647;
+    const vouches: [string, string, number][] = [['h3', 'face0', 10]]; // what the gang was trusted with at the start
+    for (let i = 0; i < 6; i++) for (let k = 1; k < 3; k++) vouches.push([`h${i}`, `h${(i + k) % 6}`, 20]);
+    for (let i = 0; i < 8; i++) for (const to of [`face${(i + 1) % 8}`, `face${(i + 3) % 8}`, `h${i % 6}`]) vouches.push([`face${i}`, to, 1_000]);
+    const states: JobState[] = [];
+    const running = new Set<number>();
+    const promised = new Map<string, number>(); // job → what was carried when it began
+    const someone = () => (rnd() < 0.5 ? `h${Math.floor(rnd() * 6)}` : `face${Math.floor(rnd() * 8)}`);
+    for (let t = 1; t < 90; t++) {
+      const [client, worker, price] = [someone(), someone(), 1 + Math.floor(rnd() * 6)];
+      const end = [...running][Math.floor(rnd() * running.size)];
+      if (rnd() < 0.45 && end !== undefined) {
+        running.delete(end);
+        states[end] = { ...states[end]!, phase: 'closed', ending: 'agreed', share: Math.floor(rnd() * 3) * 5_000, endedAt: T0 + t } as JobState;
+      } else if (client !== worker) {
+        running.add(states.push(deal(client, worker, price, t)) - 1);
+      }
+      const { covered } = seen(states, vouches);
+      const last = states.at(-1);
+      if (last && !promised.has(last.job.id)) promised.set(last.job.id, last.price * covered.get(last.job.id)!);
+      let [room, taken] = [10, 0];
+      for (const s of states) {
+        const [byGang, forGang] = [s.worker!, s.job.client].map((x) => x.startsWith('face'));
+        const given = s.phase === 'closed' ? (s.price * s.share!) / 10_000 : s.price;
+        const carried = given > 0 ? given * covered.get(s.job.id)! : 0;
+        assert.ok(carried > Math.min(given, promised.get(s.job.id)!) - 1e-6, `round ${round}, second ${t}: ${s.job.id} was promised ${promised.get(s.job.id)} and now has ${carried}`);
+        if (byGang !== forGang) room += byGang ? (s.phase === 'closed' ? given : 0) : -carried;
+        if (forGang && !byGang) taken += carried;
+      }
+      assert.ok(room > -1e-6, `round ${round}, second ${t}: the gang took ${-room} too much`);
+      most = Math.max(most, taken);
+    }
+  }
+  assert.ok(most > 20, `the gang tried, and got ${most}`);
+});
+
+test('the limit of that bound: what is hidden, or taken back', () => {
+  // SPEC.md, "Hidden, or taken back". If one of these fails because the rules got better, change the text there too.
+  const friends: [string, string, number][] = [['w', 'friend', 10], ['friend', 'boss', 10], ['ally', 'friend', 10]];
+  const honest = deal('boss', 'w', 10, 20);
+  assert.equal(seen([honest], friends).covered.get(honest.job.id), 1, 'this is what the worker saw');
+  const hidden = deal('boss', 'ally', 10, 10, 15); // shown afterwards, with an old date
+  assert.equal(seen([honest, hidden], friends).covered.get(honest.job.id), 0);
+  const mirrored = deal('boss', 'ally', 10, 20);
+  const other = deal('boss', 'w', 10, 10, 15);
+  assert.equal(seen([mirrored, other], friends).covered.get(other.job.id), 1, 'the same record with the names changed: here the older one is honest');
+
+  const front: [string, string, number][] = [['w', 'friend', 10], ['friend', 'boss', 10]];
+  const forFace = deal('face', 'w', 10, 20);
+  assert.equal(seen([forFace], [...front, ['boss', 'face', 10]]).covered.get(forFace.job.id), 1);
+  const after = seen([forFace], front); // the boss takes the word for the face back
+  assert.equal(after.covered.get(forFace.job.id), 0);
+  assert.equal(after.creditLine('w', 'boss'), 10, 'and is trusted as if nothing had been taken');
 });
 
 test('evidence: failure costs more than success, time heals, an agent inherits its owner', () => {
