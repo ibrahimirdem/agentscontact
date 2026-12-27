@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { booksOf } from '../src/core/books.ts';
+import { chainOf } from '../src/core/pledge.ts';
 import { reduce } from '../src/core/lifecycle.ts';
 import { jobTemplate, KIND, parseJob, parsePledge, ref, threadTemplate, type Event, type EventTemplate, type Job, type Pledge } from '../src/core/protocol.ts';
 import { record, TrustGraph } from '../src/core/trust.ts';
@@ -145,6 +146,57 @@ test('a pledge is free again only by what its worker signed', () => {
     ['the client hides the hire', (t, j) => { t.start('anna', j); t.events.splice(t.events.findIndex((e) => e.kind === KIND.HIRE), 1); t.wait(72 * HOUR); }, 0],
   ];
   for (const [what, happens, left] of cases) { const { t, job, next } = setup(); happens(t, job); assert.equal(next(), left, what); }
+});
+
+test('a hire takes no place from anybody until its worker begins', () => {
+  // The boss hires two on the same trust. That is no work yet, so it must not keep ben from standing behind one of them.
+  const two = () => { const t = town([['anna', 'ben', 10], ['dia', 'ben', 10], ['dia', 'boss', 5], ['ben', 'boss', 10]]); return { t, a: t.hired('boss', 'anna', 10), d: t.hired('boss', 'dia', 10) }; };
+  let { t, a, d } = two();
+  assert.deepEqual([t.stand('ben', d), t.stand('ben', a)], [10, 0], 'whom ben signs for first has the place, not whom the boss hired first');
+  assert.equal(t.reserved(d), 10);
+  ({ t, a, d } = two());
+  t.start('anna', a);
+  assert.equal(t.stand('ben', d), 0, 'anna has begun, and what others can see that she relies on is not given away');
+  assert.equal(t.stand('ben', a), 10, 'but ben can still sign for it');
+  // The same for what a worker trusts the client with themselves.
+  t = town([['anna', 'boss', 10]]);
+  [a, d] = [t.hired('boss', 'anna', 10), t.hired('boss', 'anna', 10)];
+  t.start('anna', d);
+  assert.deepEqual([t.reserved(d), t.reserved(a)], [10, 0]);
+});
+
+test('nobody signs for next to nothing', () => {
+  const t = town([['anna', 'ben', 10], ['dia', 'ben', 10], ['ben', 'boss', 10.000_000_4], ['dia', 'boss', 0.004]]);
+  assert.equal(t.stand('ben', t.hired('boss', 'anna', 10)), 10);
+  const job = t.hired('boss', 'dia', 10);
+  assert.equal(t.stand('ben', job), 0);
+  assert.equal(t.stand('ben', job, { credits: 0.001 }), 0);
+  assert.equal(parsePledge(t.start('dia', job)), undefined, 'a worker does not lean on it either');
+});
+
+test('whoever tells two people different stories about their pledges leaves a gap or a proof', () => {
+  const t = town([['anna', 'ben', 10], ['dia', 'ben', 10], ['ben', 'boss', 30]]);
+  const signed = () => { assert.equal(t.stand('ben', t.hired('boss', 'anna', 10)), 10); return t.events.at(-1)!; };
+  const chain = () => chainOf(key.ben!, t.seen().pledges);
+  const [a, b, c] = [signed(), signed(), signed()];
+  assert.deepEqual([a, b, c].map((e) => parsePledge(e)!.after), ['', a.id, b.id]);
+  assert.deepEqual(chain(), { last: c.id, missing: [], silent: [] });
+  assert.equal(chainOf(key.anna!, t.seen().pledges).last, '', 'a start is no pledge');
+
+  // Ben does not say that he signed for anna, or he says nothing about it to dia.
+  t.events.splice(t.events.indexOf(b), 1);
+  assert.deepEqual(chain().missing, [b.id], 'the next one names it');
+  t.events.splice(t.events.indexOf(c), 1);
+  assert.deepEqual(chain(), { last: a.id, missing: [], silent: [] }, 'nobody can see from these that anything is missing');
+  const d = signed();
+  assert.equal(parsePledge(d)!.after, a.id);
+  t.events.push(b);
+  assert.deepEqual(chain().twice, [b.id, d.id], 'but the two of them prove it');
+
+  // Two at once, and one from a program that does not know the rule.
+  const old = { ...d, id: 'f'.repeat(64), tags: d.tags.filter((x) => x[0] !== 'after') };
+  t.events.push(old);
+  assert.deepEqual(chain().silent, [old.id]);
 });
 
 test('each way to use the same trust twice is closed', () => {
@@ -303,6 +355,8 @@ test('whatever a gang hides, dates back, takes back or shows only to some, on si
       most = Math.max(most, took);
       tightest = Math.min(tightest, gave - took);
     }
+    const pledges = all.map((x) => parsePledge(x.e)).filter((p) => p !== undefined);
+    for (const h of honest) { const { twice, missing, silent } = chainOf(key[h]!, pledges); assert.deepEqual([twice, missing, silent], [undefined, [], []], 'nobody can make an honest guarantor look like a liar'); }
   }
   assert.ok(most > 15 && tightest <= 1, `the gang tried: it took ${most}, and came within ${tightest} of the bound`);
 });

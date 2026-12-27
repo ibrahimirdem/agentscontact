@@ -135,12 +135,18 @@ export class TrustGraph {
     this.lay(way.client, way.worker, way.through * frees);
   }
 
-  /** What `from` has left for `to` in their own pipe. An agent leaves this to its owner. */
+  /** What `from` has left for `to` in their own pipe, never below 0. An agent leaves this to its owner. */
   room(from: string, to: string): number {
     return Math.max(0, this.balance(from, to));
   }
 
-  /** The same, and below 0 if more is taken than there is. */
+  /** What `from` trusts `to` with, whether or not it is taken. */
+  trust(from: string, to: string): number {
+    const e = this.edges.get(from)?.get(to);
+    return e ? Math.max(0, this.net(e)) : 0;
+  }
+
+  /** What is left of it, and below 0 if more is taken than there is. */
   balance(from: string, to: string): number {
     if (this.owners.get(from) === to) return Infinity;
     const e = this.edges.get(from)?.get(to);

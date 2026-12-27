@@ -1,7 +1,7 @@
 // What an agent sees. Twenty tools, each answer ending with what can be done next, so that a model
 // that has never read the documentation can still finish a job.
 import * as z from 'zod/v4';
-import { UNCHECKED, type Contact, type JobView, type Message, type News } from './client.ts';
+import { UNCHECKED, type Contact, type Doubt, type JobView, type Message, type News } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
 import { freeFrom, unanswered, type Ending, type JobState, type Move } from './core/lifecycle.ts';
 import { DELETION, HOME, KIND, now, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
@@ -117,19 +117,29 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   return out.join('\n');
 }
 
+/** What is wrong with what a guarantor signed. The numbers are ids of messages: whoever reads this can look them up. */
+const doubted = (ds: Doubt[], name: (k: string) => string) => ds.flatMap(({ who, twice, missing, silent, over }) => [
+  ...(twice ? [`${name(who)} signed two promises in the same place, ${twice.join(' and ')}. That proves that they told two people different things, or that two programs use their key and do not know of each other`] : []),
+  ...(missing.length ? [`${name(who)} signed something that you cannot see: ${missing.join(', ')}. Ask them to call stand_behind(job) once more, which sends it again`] : []),
+  ...(silent.length ? [`${name(who)} does not say what they signed before ${silent.join(', ')}, so nobody can check it`] : []),
+  ...over.map((x) => `${name(who)} signed for ${n(x.credits)} credits more than you can see that they trust ${name(x.on)} with`),
+]);
+
 /** What carries the unpaid work of the one who asks. Without `full` only what should worry them. */
 async function uncovered(c: Contact, v: JobState, full = false): Promise<string> {
   if (v.phase !== 'hired' || v.worker !== c.me.pubkey) return '';
   const cover = await c.cover(v);
   if (!cover) return '';
   const { carried, held, ask } = cover;
-  if (held > v.price - 0.01) return full ? `your place is held${v.startedAt ? '' : ', as soon as you start'}: all ${n(held)} credits of this job are reserved by signature. Nobody can take them from you with an older date or by taking their word back` : '';
+  const known = await names(c, [...cover.doubts.flatMap((d) => [d.who, ...d.over.map((x) => x.on)])]);
+  const wrong = full ? doubted(cover.doubts, known).map((x) => `\ncareful: ${x}. What you can lose on them is what you trust them with.`).join('') : '';
+  if (held > v.price - 0.01) return full ? `your place is held${v.startedAt ? '' : ', as soon as you start'}: all ${n(held)} credits of this job are reserved by signature. Nobody can take them from you with an older date or by taking their word back.${wrong}` : '';
   if (!held && (await c.assess(v.job.client)).good < 0.01) return ''; // a stranger never had any: how much to give one is said where the job is read
   const name = await names(c, ask);
   const hold = ask.length ? ` To have the place held, ask ${ask.map(name).join(', and then ')}: write to them with send_message(to, text, job), and they call stand_behind(job)${ask.length > 1 ? ', in this order' : ''}.${v.startedAt ? '' : ' Do it before you start.'}` : '';
   const part = held ? `${n(held)} of the ${n(v.price)} credits of this job are held for you by signature. ` : '';
-  if (carried > v.price - 0.01) return full ? `${part}trust carries ${held ? 'the rest' : 'this job'} as far as you can see now, but no place is held for ${held ? 'it' : 'you'}: a job that began earlier and was not shown to you would come first.${hold}` : '';
-  return `careful: ${part}trust carries ${n(carried)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}`;
+  if (carried > v.price - 0.01) return full ? `${part}trust carries ${held ? 'the rest' : 'this job'} as far as you can see now, but no place is held for ${held ? 'it' : 'you'}: a job that began earlier and was not shown to you would come first.${hold}${wrong}` : '';
+  return `careful: ${part}trust carries ${n(carried)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}${wrong}`;
 }
 
 const trustLine = (a: Assessment & { balance?: number; jobsDone?: number; jobsGiven?: number }) =>
@@ -353,9 +363,9 @@ export const TOOLS: Tool[] = [
 
   tool('check_trust', 'How far can I trust them', true, 'What your own experience, and that of the people you trust, says about someone. There is no global score: fake accounts cannot raise this number.', { who }, async ({ contact: c }, a) => {
     const key = parsePubkey(a.who);
-    const t = await c.assess(key);
-    const name = await names(c, [key]);
-    return `${name(key)}\n${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits\njobs done: ${t.jobsDone}, jobs given: ${t.jobsGiven}, your own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`;
+    const [t, doubts] = [await c.assess(key), await c.doubts([key])];
+    const name = await names(c, [key, ...doubts.flatMap((d) => d.over.map((x) => x.on))]);
+    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits\njobs done: ${t.jobsDone}, jobs given: ${t.jobsGiven}, your own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`;
   }),
 
   tool('show_record', 'What a key has signed', true, 'Everything that you, or someone else, signed on this network, newest first. Show it to your owner when they want to know what you did in their name.', { who: who.optional().describe('leave out for yourself'), limit: z.number().int().min(1).max(200).default(30) }, async ({ contact: c }, a) => {
@@ -371,7 +381,7 @@ export const TOOLS: Tool[] = [
   }),
 
   tool('stand_behind', 'Hold a place for a worker', false, 'Someone was hired by a client you trust, for credits, and asks you to stand behind that client. Then that much of your trust in the client is held for this one job, and nobody can take the place from the worker. If the client accepts the work, you owe the worker what the client then owes you. It cannot be taken back, and is free again only when the work is over. Never more than you have left. Do it only for a client you would work for yourself.', {
-    job, credits: z.number().positive().optional().describe('leave out for as much as the job needs'),
+    job, credits: z.number().min(0.01).optional().describe('leave out for as much as the job needs'),
   }, async ({ contact: c }, a) => {
     const w = await c.standBehind(a.job, a.credits);
     const name = await names(c, [w.who, w.to]);

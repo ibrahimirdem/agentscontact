@@ -7,7 +7,7 @@ import { ACT, contentHash, termsOf, type ActName, type EscrowClient } from './ch
 import { booksOf } from './core/books.ts';
 import { addressOf, identityFrom, type Identity } from './core/identity.ts';
 import { BPS, freeFrom, movesFor, reduce, unanswered, withChain, type JobState, type Move } from './core/lifecycle.ts';
-import { standing } from './core/pledge.ts';
+import { chainOf, isIdle, LEAST, standing, type Chain } from './core/pledge.ts';
 import * as P from './core/protocol.ts';
 import { KIND, TOPIC, type Event, type EventTemplate, type Job, type JobDraft, type Profile } from './core/protocol.ts';
 import { screen, refused, type Finding } from './core/safety.ts';
@@ -24,6 +24,9 @@ type World = {
   at: number; graph: TrustGraph; states: JobState[]; known: Set<string>; pledges: P.Pledge[];
   build: (states: JobState[], pledges: P.Pledge[], signed?: boolean) => TrustGraph; // what trust would look like from these alone
 };
+
+/** What is wrong with what a guarantor signed (see `Chain`). `over`: for whom they promised more than can be seen that they trust them with. */
+export type Doubt = Pick<Chain, 'twice' | 'missing' | 'silent'> & { who: string; over: { on: string; credits: number }[] };
 
 export type ContactOptions = {
   secret: Uint8Array;
@@ -55,7 +58,7 @@ export class Contact {
   private readonly trustOptions: Partial<Omit<TrustOptions, 'at'>>;
   private readonly perJob: number;
   private readonly stopped: () => string | undefined;
-  private readonly keep?: ContactOptions['keep'];
+  private readonly keep: NonNullable<ContactOptions['keep']>;
   private cached?: World;
 
   constructor(o: ContactOptions) {
@@ -70,7 +73,8 @@ export class Contact {
     this.sight = o.sight ?? 500;
     this.perJob = o.perJob ?? Infinity;
     this.stopped = o.stopped ?? (() => undefined);
-    this.keep = o.keep;
+    const signed: Event[] = [];
+    this.keep = o.keep ?? { read: () => signed, add: (e) => signed.push(e) };
   }
 
   close() {
@@ -95,7 +99,7 @@ export class Contact {
 
   private async send(t: EventTemplate): Promise<Event> {
     const e = this.sign(t);
-    if (P.parsePledge(e)) this.keep?.add(e.kind === KIND.PLEDGE ? e : { ...e, content: '' }); // before it is sent: if it arrives anywhere, I am bound by it
+    if (P.parsePledge(e)) this.keep.add(e.kind === KIND.PLEDGE ? e : { ...e, content: '' }); // before it is sent: if it arrives anywhere, I am bound by it
     await this.network.publish(e);
     this.cached = undefined;
     return e;
@@ -318,19 +322,24 @@ export class Contact {
    * taken by this job. Never more than I have left. Nobody can undo it, and it is free again only when the work is over.
    */
   async standBehind(jobId: string, credits = Infinity): Promise<{ who: string; credits: number; to: string }> {
-    const s = await this.job(jobId);
     const me = this.me.pubkey;
+    // What I signed before may not have arrived, and whoever leans on me must be able to see all of it.
+    const own = this.keep.read().filter((e) => e.pubkey === me && e.kind === KIND.PLEDGE);
+    const there = new Set((own.length ? await this.network.query([{ ids: own.map((e) => e.id) }]) : []).map((e) => e.id));
+    for (const e of own) if (!there.has(e.id) || P.ref(e, 'root') === jobId) await this.network.publish(e).catch(() => {});
+    const s = await this.job(jobId);
     if (!unpaid(s)) throw new Error('this job is not paid with credits, so nobody has to stand behind the client');
     if (me === s.job.client) throw new Error('you are the client: someone else has to stand behind you');
     if (s.phase !== 'hired') throw new Error(s.phase === 'open' ? 'nobody is hired yet. You stand behind the client for one worker, so wait until there is one' : `it is too late for that: the job is ${s.phase}`);
     if (me === s.worker) throw new Error('you are the worker: what you trust the client with yourself is held when you start. Ask someone who knows the client to stand behind them');
-    for (const e of this.keep?.read() ?? []) if (e.pubkey === me && e.kind === KIND.PLEDGE && P.ref(e, 'root') === jobId) await this.network.publish(e).catch(() => {}); // I said it before, and it may not have arrived
     const books = await this.booksFor(s);
     const word = books.word({ credits });
     if (!word) {
       const mine = standing((await this.world()).pledges).filter((p) => p.kind === KIND.PLEDGE && p.by === me && p.job === jobId && p.worker === s.worker).reduce((n, p) => n + (p.on[0]?.credits ?? 0), 0);
-      throw new Error(mine > 0 ? `you already stand behind the client here for ${Math.round(mine * 100) / 100} credits, and there is no room or no need for more`
-        : books.room(s.job.client) > 0 ? 'either the worker knows nobody who trusts you, or the whole job is held already'
+      const { trust, signed } = books.spent(s.job.client);
+      throw new Error(mine >= LEAST ? `you already stand behind the client here for ${cents(mine)} credits, and there is no room or no need for more`
+        : books.room(s.job.client) >= LEAST ? 'either the worker knows nobody who trusts you, or the whole job is held already'
+        : trust >= LEAST ? `you trust this client with ${cents(trust)} credits, and all of it is taken: ${signed >= LEAST ? `you signed for ${cents(signed)} of it` : 'you signed for none of it'}${signed < trust - LEAST ? ', and work that others have begun relies on the rest' : ''}. It is free again when that work is settled`
         : 'you have nothing left that you trust this client with. Accept work of theirs or vouch for them first, but only if you mean it. If you know someone who does trust them, they have to sign before you');
     }
     await this.send(P.threadTemplate(KIND.PLEDGE, s.job, { to: [s.worker!, word.on.who, ...(word.to === s.worker ? [] : [word.to])], tags: word.tags, at: this.when(s) }));
@@ -510,7 +519,7 @@ export class Contact {
     const vouches = new Map<string, P.Vouch>();
     const pledges = new Map<string, P.Pledge>();
     const heard = (e: Event) => { const p = P.parsePledge(e); if (p) pledges.set(p.id, p); };
-    for (const e of this.keep?.read() ?? []) if (e.pubkey === this.me.pubkey) heard(e);
+    for (const e of this.keep.read()) if (e.pubkey === this.me.pubkey) heard(e);
     let edge = [...known];
     let reach = Infinity;
     for (let step = 0; edge.length; step++) {
@@ -584,9 +593,9 @@ export class Contact {
    * How many credits of a job does trust carry, and how many of them are held by signature? An offer holds no trust, so a
    * client can hire many workers at one moment, each of whom saw the same trust before. The record then says whose work is
    * carried, as far as it can be seen. `ask` are those who could hold the rest by standing behind the client, the one who
-   * has to sign first at the front.
+   * has to sign first at the front. `doubts` is what is wrong with what those who signed say.
    */
-  async cover(s: JobState): Promise<{ carried: number; held: number; ask: string[] } | undefined> {
+  async cover(s: JobState): Promise<{ carried: number; held: number; ask: string[]; doubts: Doubt[] } | undefined> {
     if (!unpaid(s) || !s.worker) return;
     if (!(await this.world([s.job.client])).graph.covered.has(s.job.id)) this.forget(); // read before the hire
     const { graph, states, pledges, build } = await this.world([s.job.client]);
@@ -594,8 +603,28 @@ export class Contact {
     if (part === undefined) return;
     const held = graph.reserved.get(s.job.id) ?? 0;
     const signed = pledges.filter((p) => p.kind === KIND.PLEDGE && p.job === s.job.id && p.worker === s.worker);
-    const ask = held < s.price - 0.01 ? build(states.filter((x) => x.job.id !== s.job.id), pledges.filter((p) => !signed.includes(p))).between(s.worker, s.job.client, s.price).filter((who) => !signed.some((p) => p.by === who)) : [];
-    return { carried: part * s.price, held, ask };
+    const ask = held < s.price - 0.01 ? build(states.filter((x) => x.job.id !== s.job.id && !isIdle(x)), pledges.filter((p) => !signed.includes(p))).between(s.worker, s.job.client, s.price).filter((who) => !signed.some((p) => p.by === who)) : [];
+    return { carried: part * s.price, held, ask, doubts: await this.doubts(signed.map((p) => p.by)) };
+  }
+
+  /**
+   * What is wrong with the pledges of these people, for those where something is. Whoever promises the same trust twice
+   * leaves one of these behind: more than they have, one that nobody can see, or two in the same place.
+   */
+  async doubts(who: string[]): Promise<Doubt[]> {
+    const by = [...new Set(who)];
+    if (!by.length) return [];
+    const { states, pledges, build } = await this.world(by);
+    const all = new Map(pledges.map((p) => [p.id, p]));
+    for (const e of await this.network.query([{ kinds: [KIND.PLEDGE], authors: by }])) { const p = P.parsePledge(e); if (p) all.set(p.id, p); }
+    const now = standing([...all.values()]);
+    const graph = build(states, [...all.values()], true);
+    return by.map((k) => {
+      const { twice, missing, silent } = chainOf(k, [...all.values()]);
+      const on = now.filter((p) => p.kind === KIND.PLEDGE && p.by === k).flatMap((p) => p.on).filter((x) => x.credits >= LEAST);
+      const over = [...new Set(on.map((x) => x.who))].map((on) => ({ on, credits: -graph.balance(k, on) })).filter((x) => x.credits >= LEAST);
+      return { who: k, twice, missing, silent, over };
+    }).filter((d) => d.twice || d.missing.length || d.silent.length || d.over.length);
   }
 
   // ───────────── escrow plumbing ─────────────
@@ -648,6 +677,8 @@ export class Contact {
     return s;
   }
 }
+
+const cents = (x: number) => Math.round(x * 100) / 100;
 
 /** Credits are the only rail where someone works without being paid, and where trust is all that carries it. */
 const unpaid = (s: JobState) => s.job.rail.name === 'credit' && s.price > 0;
