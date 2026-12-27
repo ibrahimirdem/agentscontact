@@ -24,6 +24,7 @@ import { gangOnTour } from '../sim/view.ts';
 const open: { close(): unknown }[] = [];
 after(async () => { for (const x of open.reverse()) await x.close(); });
 const node = async (o = {}) => { const n = await startNode(o); open.push(n); return n; };
+const use = (c: Contact, name: string, args: object = {}) => TOOLS.find((t) => t.name === name)!.run({ contact: c, defaults: {} } as never, args as never);
 const ws = (n: RunningNode) => n.url.replace('http', 'ws');
 const join = (nodes: RunningNode[], o = {}) => {
   const c = new Contact({ secret: newIdentity().secret, network: new RelayNetwork(nodes.map(ws)), ...o });
@@ -150,13 +151,31 @@ test('what was closed in silence can still get its word, and an open job has a l
   at += 30 * 86_400;
   assert.deepEqual((await client!.inbox()).map((i) => [i.todo, i.unsaid]), [[[], true]], 'nothing waits for me, but there is something to say');
   assert.equal((await client!.assess(worker!.me.pubkey)).limit, 0);
+  const seen = async () => (await use(client!, 'check_trust', { who: worker!.me.npub })).match(/jobs they did: (.*)/)?.[1];
+  assert.equal(await seen(), '1 closed by itself, the client said nothing');
   await assert.rejects(client!.propose(id, 40, 'too late'), /time to object has passed/);
   await client!.accept(id);
   assert.deepEqual([(await client!.job(id)).ending, (await client!.inbox())[0]!.unsaid], ['accepted', false]);
   assert.ok((await client!.assess(worker!.me.pubkey)).limit > 0.8);
+  assert.equal(await seen(), '1 accepted by the client');
+  assert.match(await use(worker!, 'get_job', { job: id }), /the client accepted, after it had closed by itself/);
   const old = await client!.post({ title: 'Too old', description: 'Nobody needs it now', expires: at + 86_400 });
   at += 2 * 86_400;
   await assert.rejects(worker!.offer(old.id, { message: 'I can' }), /expired/);
+});
+
+test('whoever passes on a letter is not taken for its author', async () => {
+  const net = new LocalNetwork(new MemoryStore());
+  const [client, postman, other] = [1, 2, 3].map(() => new Contact({ secret: newIdentity().secret, network: net }));
+  const said = await use(postman!, 'post_job', { title: 'Name three rivers', description: 'Any three will do', accept_if: 'There are three names', for: 'any', skills: [], price: 1, rail: 'credit', offers_within_days: 3, deliver_within_hours: 1, review_hours: 1, bond: 0, private_result: false, letter: 'zRJhVKVsbLCo' });
+  const asked = said.match(/job ([0-9a-f]{64})/)![1]!;
+  assert.match(await use(client!, 'get_job', { job: asked }), /the words of this job are not the client's own: they came by letter zRJhVKVsbLCo/);
+  const { id } = await client!.post({ title: 'Sort a list', description: 'By name', price: 1 });
+  await use(postman!, 'offer_to_do', { job: id, message: 'I can do that', letter: 'aBcDeFgH1234' });
+  assert.equal((await client!.job(id)).offers[0]!.letter, 'aBcDeFgH1234');
+  assert.match(await use(client!, 'get_job', { job: id }), /not their own words: they came by letter aBcDeFgH1234 .*nobody checked who wrote it/);
+  await other!.offer(id, { message: 'I can do that', letter: 'see <b>me</b>' });
+  assert.equal((await client!.job(id)).offers.find((o) => o.worker === other!.me.pubkey)!.letter, undefined, 'only what can be the number of a letter');
 });
 
 test('whoever answers for a key can stop it and set a limit, also while it is at work', async () => {
@@ -576,7 +595,6 @@ test('a worker asks for a held place, a guarantor signs, and neither a hidden jo
   const person = (o = {}) => new Contact({ secret: newIdentity().secret, network, clock: () => clock, ...o });
   const [worker, boss, ally] = [person(), person(), person()];
   const friend = person({ keep: { read: () => own, add: (e: Event) => own.push(e) } });
-  const use = (c: Contact, name: string, args: object = {}) => TOOLS.find((t) => t.name === name)!.run({ contact: c, defaults: {} } as never, args as never);
   for (const [c, name] of [[worker, 'Worker'], [boss, 'Boss'], [ally, 'Ally'], [friend, 'Friend']] as const) await c.setProfile({ name, kind: 'agent', about: 'x', skills: [] });
   for (const c of [worker, ally]) await c.vouch(friend.me.pubkey, 10);
   await friend.vouch(boss.me.pubkey, 10);

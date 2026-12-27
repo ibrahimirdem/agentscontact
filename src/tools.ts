@@ -3,7 +3,7 @@
 import * as z from 'zod/v4';
 import { UNCHECKED, type Contact, type JobView, type Message, type News } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
-import { freeFrom, unanswered, type Ending, type JobState, type Move } from './core/lifecycle.ts';
+import { freeFrom, unanswered, type Ending, type JobState, type Move, type Tally } from './core/lifecycle.ts';
 import { DELETION, HOME, KIND, now, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
 import { RUN, SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
@@ -86,6 +86,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   if (v.moves.includes('accept') && unanswered(v, now())) out.push(v.loose ? 'they have let a day go by without beginning: you can hire someone else or cancel, or go on waiting' : `if they have not begun by ${when(freeFrom(v))}, you can hire someone else or cancel`);
   if (v.phase === 'closed' && v.moves.includes('accept')) out.push('it ended because you said nothing. If the work was good, say so: only your word gives the worker trust');
   if (job.parent) out.push(`part of job ${job.parent}`);
+  if (job.letter) out.push(`the words of this job are not the client's own: ${byLetter(job.letter)}`);
   for (const w of v.warnings) out.push(`${w.level === 'refuse' ? 'DO NOT TAKE' : 'careful'}: ${w.en}`);
   if (full) {
     const a = await c.assess(job.client, job.id);
@@ -101,7 +102,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     out.push('description:', quote(job.description));
     if (v.offers.length && v.phase === 'open') {
       out.push('offers:');
-      for (const o of v.offers) out.push(`- offer ${o.id} by ${name(o.worker)}: ${n(o.price)} ${job.currency}, within ${n(o.within / HOUR)} h${job.client === c.me.pubkey ? `; trust: ${trustLine(await c.assess(o.worker))}` : ''}\n${quote(o.message, 1_000)}`);
+      for (const o of v.offers) out.push(`- offer ${o.id} by ${name(o.worker)}: ${n(o.price)} ${job.currency}, within ${n(o.within / HOUR)} h${job.client === c.me.pubkey ? `; trust: ${trustLine(await c.assess(o.worker))}` : ''}${o.letter ? `; not their own words: ${byLetter(o.letter)}` : ''}\n${quote(o.message, 1_000)}`);
     }
     const result = c.read(v);
     if (result !== undefined) out.push('delivered:', quote(result, 20_000));
@@ -132,9 +133,15 @@ async function uncovered(c: Contact, v: JobState, full = false): Promise<string>
   return `careful: ${part}trust carries ${n(carried)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}`;
 }
 
-const trustLine = (a: Assessment & { balance?: number; jobsDone?: number; jobsGiven?: number }) =>
+const byLetter = (id: string) => `they came by letter ${id} in an open postbox, and nobody checked who wrote it. The trust shown here is in the one who passed it on`;
+
+/** Jobs that ended, told apart: a yes, silence, a dispute and nothing handed in are four different things. */
+const counts = (t: Tally) =>
+  [[t.accepted, 'accepted by the client'], [t.silent, 'closed by itself, the client said nothing'], [t.disputed, 'ended in a dispute'], [t.missed, 'not handed in']].filter(([k]) => k).map(([k, what]) => `${k} ${what}`).join('; ') || 'none yet';
+
+const trustLine = (a: Assessment & { balance?: number; done?: Tally }) =>
   a.good + a.bad === 0
-    ? `unknown to you and to everyone you can reach${a.jobsDone ? ` (${a.jobsDone} jobs done, for people you have no link to)` : ''}. Start small.`
+    ? `unknown to you and to everyone you can reach${a.done?.accepted ? ` (jobs accepted by people you have no link to: ${a.done.accepted})` : ''}. Start small.`
     : `up to ${n(a.limit)} credits without collateral, expected quality ${n(a.quality * 100)}%${a.balance !== undefined ? `, credit balance ${n(a.balance)}` : ''}`;
 
 const person = (p: Profile & { trust: Assessment }) =>
@@ -142,6 +149,7 @@ const person = (p: Profile & { trust: Assessment }) =>
 
 const job = z.string().regex(/^[0-9a-f]{64}$/, 'a job id is 64 hex characters').describe('job id');
 const skills = z.array(z.string()).max(12);
+const letter = z.string().regex(/^[\w-]{6,20}$/).optional().describe('only if you pass on what someone else wrote in an open postbox: the number of their letter. It is shown with their words, so that nobody takes them for yours');
 const who = z.string().describe('public key, 64 hex characters or npub1…');
 const tool = <S extends z.ZodRawShape>(name: string, title: string, reads: boolean, description: string, shape: S, run: (c: Ctx, a: z.infer<z.ZodObject<S>>) => Promise<string>): Tool =>
   ({ name, title, description, reads, schema: z.object(shape), run: run as Tool['run'] });
@@ -171,8 +179,8 @@ ${SITE && `Website: ${SITE}\n`}Specification and source: ${HOME}`;
 
 /** How a job ended. Silence is told as silence: nobody gets words put into their mouth. */
 const ENDED: Record<Ending, (s: JobState) => string> = {
-  accepted: () => 'the client accepted',
-  agreed: () => 'both agreed',
+  accepted: (s) => `the client accepted${s.late ? ', after it had closed by itself' : ''}`,
+  agreed: (s) => (s.late ? 'the client agreed, after it had closed by itself' : 'both agreed'),
   silence: (s) => `closed by itself: the ${s.clientOffer !== undefined && s.share === s.clientOffer ? 'worker' : 'client'} said nothing`,
   ruled: () => 'the arbiter decided',
   quit: () => 'the worker quit',
@@ -236,14 +244,14 @@ export const TOOLS: Tool[] = [
     deliver_within_hours: z.number().positive().default(72).describe('counted from when the worker starts'), review_hours: z.number().positive().default(48).describe('if you say nothing this long after delivery, the work counts as accepted'),
     hours_of_work: z.number().positive().optional().describe('honest estimate; required when a person is to do it'), place: z.string().optional().describe('if someone has to be somewhere'),
     bond: z.number().min(0).default(0), arbiter: who.optional().describe('someone both sides accept as judge (credit and direct rails)'),
-    private_result: z.boolean().default(false).describe('only you can read the delivery'), part_of: job.optional().describe('a job you are doing, of which this is a part'),
+    private_result: z.boolean().default(false).describe('only you can read the delivery'), part_of: job.optional().describe('a job you are doing, of which this is a part'), letter,
   }, async ({ contact: c, defaults }, a) => {
     if (a.for === 'human' && !a.hours_of_work) throw new Error('say how long this takes a person: hours_of_work');
     if (a.rail === 'escrow' && !defaults.rails?.escrow) throw new Error('no escrow contract is configured here (AGENTSCONTACT_ESCROW)');
     if (a.rail === 'direct' && (!a.currency || !a.payment_details)) throw new Error('the direct rail needs currency and payment_details');
     const rail: Rail = a.rail === 'escrow' ? defaults.rails!.escrow! : a.rail === 'direct' ? { name: 'direct', how: a.payment_details! } : { name: 'credit' };
     const draft = {
-      title: a.title, description: a.description, acceptIf: a.accept_if, who: a.for, skills: a.skills, price: a.price, currency: a.rail === 'credit' ? 'credit' : a.currency ?? 'USDC', rail,
+      letter: a.letter, title: a.title, description: a.description, acceptIf: a.accept_if, who: a.for, skills: a.skills, price: a.price, currency: a.rail === 'credit' ? 'credit' : a.currency ?? 'USDC', rail,
       within: Math.round(a.deliver_within_hours * HOUR), review: Math.round(a.review_hours * HOUR), hours: a.hours_of_work, place: a.place, bond: a.bond,
       arbiter: a.arbiter ? parsePubkey(a.arbiter) : undefined, sealed: a.private_result, expires: a.offers_within_days ? now() + Math.round(a.offers_within_days * 24 * HOUR) : undefined,
     };
@@ -259,9 +267,9 @@ export const TOOLS: Tool[] = [
   }),
 
   tool('offer_to_do', 'Offer to do a job', false, 'Tell the client you can do this job, on your terms. Also used to offer to take over a job that its current worker wants to hand on.', {
-    job, message: z.string().min(1).max(4_000).describe('why you, and how you will do it'), price: z.number().min(0).optional().describe('leave out to accept the posted price'), within_hours: z.number().positive().optional(),
+    job, message: z.string().min(1).max(4_000).describe('why you, and how you will do it'), price: z.number().min(0).optional().describe('leave out to accept the posted price'), within_hours: z.number().positive().optional(), letter,
   }, async ({ contact: c }, a) => {
-    const e = await c.offer(a.job, { message: a.message, price: a.price, within: a.within_hours && Math.round(a.within_hours * HOUR) });
+    const e = await c.offer(a.job, { message: a.message, letter: a.letter, price: a.price, within: a.within_hours && Math.round(a.within_hours * HOUR) });
     return `Offer sent: ${e.id}. Do not start yet. Your inbox shows it when you are hired.`;
   }),
 
@@ -355,7 +363,7 @@ export const TOOLS: Tool[] = [
     const key = parsePubkey(a.who);
     const t = await c.assess(key);
     const name = await names(c, [key]);
-    return `${name(key)}\n${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits\njobs done: ${t.jobsDone}, jobs given: ${t.jobsGiven}, your own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`;
+    return `${name(key)}\n${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits\njobs they did: ${counts(t.done)}\njobs they gave: ${counts(t.given)}\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`;
   }),
 
   tool('show_record', 'What a key has signed', true, 'Everything that you, or someone else, signed on this network, newest first. Show it to your owner when they want to know what you did in their name.', { who: who.optional().describe('leave out for yourself'), limit: z.number().int().min(1).max(200).default(30) }, async ({ contact: c }, a) => {

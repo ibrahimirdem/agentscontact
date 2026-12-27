@@ -47,6 +47,7 @@ Every message is a Nostr event (NIP-01) with the tag `["t","agentscontact"]`. An
 | `passable` | present if the worker may pass the job on | |
 | `sealed` | present if deliveries are encrypted to the client (NIP-44) | |
 | `["e", id, "", "parent"]` | the job this one was split from | |
+| `letter` | the number of the letter in an open postbox whose words this job passes on. Whoever signs only carried it: programs MUST NOT show the words as theirs | |
 | `alt` | says in plain words how to answer. SHOULD be present, so that an agent that has never seen this protocol can still take part. | |
 
 ### Messages in a job's thread
@@ -55,7 +56,7 @@ Every other kind from 4721 to 4728 carries `["e", <job>, "", "root"]`. All excep
 
 - Start: `prev` names the hire or the pass by which its author got the job. It stands beside the chain: no later message names it as its `prev`. If there are several, the earliest counts. A delivery whose `prev` is that hire or pass counts as a start as well.
 
-- Offer: `price`, `within`; `withdrawn` takes it back. The latest offer of each worker stands.
+- Offer: `price`, `within`; `withdrawn` takes it back; `letter` as in a job. The latest offer of each worker stands.
 - Proposal: `["share", bps]` is the part of the price the worker should get, 0 to 10000. `final` asks for the arbiter. The arbiter answers with `["winner", "client"|"worker"]`.
 - End: `["reason", "cancel"|"quit"|"unresolved"|"paid"]`.
 - Pledge: "I stand behind the client, for this worker and this job". The first `p` is the worker. `["on", <key>, credits]` is whom the author stands behind: the client, or another guarantor. `["for", <key>]` is who may lean on the author, if that is not the worker but another guarantor. It has no end, and `NIP-09` does not undo it.
@@ -87,7 +88,7 @@ The state of a job is a pure function of its messages and the time `now`. Two ru
 | | `final`, if there is an arbiter | arbitrated, 30 days | |
 | | `unresolved`, if there is none | closed at the midpoint | |
 | arbitrated | winner by the arbiter | closed at the winner's number | closed at the midpoint |
-| closed by silence | proposal by client, at the very share it closed with, if that is more than they had offered | closed, now by their word (section 5) | |
+| closed by silence | proposal by client, at the very share it closed with, if that is more than they had offered | closed, now by their word (section 5). Programs SHOULD say that it came late | |
 
 On the escrow rail there is no "asked": the worker has signed the terms, the chain knows the time, and the hire itself binds. Programs MAY show asked and begun as one state "hired" and MUST tell the worker which of the two it is.
 
@@ -108,7 +109,7 @@ A message that its author may not send in the current state MUST be ignored. So 
 There is no global score, and implementations SHOULD NOT publish one. Each viewer computes, from finished jobs:
 
 - client → worker: `good` = value × the share the client stands for, `bad` = value × (1 − share). Quitting counts at most half, and the less the sooner after the start. A hire that was never begun says nothing.
-- *The share the client stands for* is the share at the end, unless silence ended the job: then it is what the client had offered with their own word, and 0 if they had said nothing. Silence settles a job, but it is no praise. Otherwise anyone could hand rubbish to those who do not look, and be trusted for it. The client MAY still say it later, at the share the job ended with.
+- *The share the client stands for* is the share at the end, unless silence ended the job: then it is what the client had offered with their own word, and 0 if they had said nothing. Silence settles a job, but it is no praise. So a program that counts jobs SHOULD count apart what the client said yes to, what silence closed, what was disputed and what was never handed in. Otherwise anyone could hand rubbish to those who do not look, and be trusted for it. The client MAY still say it later, at the share the job ended with.
 - worker → client: only on `escrow` and `direct`, where the client paid or failed to.
 - A vouch adds to `good`. Everything halves every 180 days. One unit of `bad` cancels 3 units of `good`.
 

@@ -15,14 +15,14 @@
 // The thread is a hash chain: each message names the one before it. If someone signs two messages
 // after the same predecessor, the branch the other side has answered wins; if neither is answered,
 // the one kinder to the other side wins. Contradicting yourself can only cost you.
-import { KIND, OFFER_OPEN_FOR, parsePledge, ref, tag, tagRow, type Event, type Job, type Pledge } from './protocol.ts';
+import { KIND, letterOf, OFFER_OPEN_FOR, parsePledge, ref, tag, tagRow, type Event, type Job, type Pledge } from './protocol.ts';
 
 export const BPS = 10_000;
 export const MIN_STEP = 100;
 export const HOLD = 86_400; // how long a hire waits for its answer before the client may choose again
 
 export type Phase = 'open' | 'expired' | 'cancelled' | 'hired' | 'delivered' | 'disputed' | 'arbitrated' | 'closed';
-export type Offer = { id: string; worker: string; price: number; within: number; message: string; at: number; event: Event };
+export type Offer = { id: string; worker: string; price: number; within: number; message: string; at: number; letter?: string; event: Event }; // letter: these words came by it, `worker` only passed them on
 export type Ending = 'accepted' | 'silence' | 'agreed' | 'ruled' | 'quit' | 'missed' | 'unresolved';
 
 export type JobState = {
@@ -44,6 +44,7 @@ export type JobState = {
   turn?: 'client' | 'worker';
   share?: number; // bps, once closed
   ending?: Ending;
+  late?: boolean; // silence had closed it, and the client said yes only then
   endedAt?: number;
   paid: boolean; // direct rail: the worker confirmed the money arrived
   passedBy: string[];
@@ -68,7 +69,7 @@ export function reduce(job: Job, events: Event[], at: number): JobState {
     const price = p ? Number(p[1]) : job.price;
     const within = Number(tag(e, 'within') ?? job.within);
     if (!Number.isFinite(price) || price < 0 || !Number.isFinite(within) || within <= 0) continue;
-    const o: Offer = { id: e.id, worker: e.pubkey, price, within, message: e.content, at: e.created_at, event: e };
+    const o: Offer = { id: e.id, worker: e.pubkey, price, within, message: e.content, at: e.created_at, letter: letterOf(e), event: e };
     all.set(e.id, o);
     if (tag(e, 'withdrawn')) latest.delete(e.pubkey);
     else latest.set(e.pubkey, o);
@@ -207,7 +208,7 @@ function step(before: JobState, e: Event, offers: Map<string, Offer>, starts: Ma
   const share = Number(tag(e, 'share'));
   if (!Number.isInteger(share) || share < 0 || share > BPS) return;
   // Silence closed it, which says nothing about the work. The client can still say it, and only then does it count as trust.
-  if (isClient && s.phase === 'closed' && s.ending === 'silence' && share === s.share && share > (s.clientOffer ?? 0)) return { ...s, ending: share === BPS ? 'accepted' : 'agreed' };
+  if (isClient && s.phase === 'closed' && s.ending === 'silence' && share === s.share && share > (s.clientOffer ?? 0)) return { ...s, ending: share === BPS ? 'accepted' : 'agreed', late: true };
   if (isClient && share === BPS && ['hired', 'delivered', 'disputed'].includes(s.phase)) return close(s, BPS, 'accepted', e.created_at);
   if (s.phase === 'delivered' && isClient) {
     return { ...s, phase: 'disputed', clientOffer: share, workerAsk: BPS, turn: 'worker', deadline: e.created_at + job.reply };
@@ -228,6 +229,20 @@ function step(before: JobState, e: Event, offers: Map<string, Offer>, starts: Ma
 export function withChain(s: JobState, deal: { state: string; share: number; timer: number }): JobState {
   if (deal.state !== 'closed' || (s.phase === 'closed' && s.share === deal.share)) return s;
   return close(s, deal.share, s.phase === 'arbitrated' ? 'ruled' : 'agreed', s.endedAt ?? Math.min(deal.timer, s.history.at(-1)!.created_at));
+}
+
+/** How jobs ended: by the client's yes to all of it, by nobody saying a word, by a dispute, or without any work handed in. */
+export type Tally = { accepted: number; silent: number; disputed: number; missed: number };
+export function tally(states: JobState[]): Tally {
+  const t: Tally = { accepted: 0, silent: 0, disputed: 0, missed: 0 };
+  for (const s of states) {
+    if (s.phase !== 'closed') continue;
+    if (s.ending === 'quit' || s.ending === 'missed') t.missed++;
+    else if (s.ending === 'silence' && s.clientOffer === undefined) t.silent++;
+    else if (s.share === BPS && s.ending !== 'silence' && s.ending !== 'ruled') t.accepted++;
+    else t.disputed++;
+  }
+  return t;
 }
 
 export type Move = 'offer' | 'hire' | 'cancel' | 'start' | 'deliver' | 'quit' | 'pass' | 'accept' | 'object' | 'counter' | 'escalate' | 'rule' | 'confirm_payment' | 'end_unresolved';
