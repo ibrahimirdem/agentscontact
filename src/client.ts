@@ -4,8 +4,10 @@ import { finalizeEvent } from 'nostr-tools/pure';
 import * as nip17 from 'nostr-tools/nip17';
 import * as nip44 from 'nostr-tools/nip44';
 import { ACT, contentHash, termsOf, type ActName, type EscrowClient } from './chain/escrow.ts';
+import { booksOf } from './core/books.ts';
 import { addressOf, identityFrom, type Identity } from './core/identity.ts';
 import { BPS, freeFrom, movesFor, reduce, unanswered, withChain, type JobState, type Move } from './core/lifecycle.ts';
+import { standing } from './core/pledge.ts';
 import * as P from './core/protocol.ts';
 import { KIND, TOPIC, type Event, type EventTemplate, type Job, type JobDraft, type Profile } from './core/protocol.ts';
 import { screen, refused, type Finding } from './core/safety.ts';
@@ -17,6 +19,11 @@ export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority
 export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean }; // unsaid: it ended because I, the client, said nothing
 export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
 export type News = { what: 'job'; job: JobView } | { what: 'thread'; job: JobView; event: Event } | { what: 'message'; from: string; about?: string };
+
+type World = {
+  at: number; graph: TrustGraph; states: JobState[]; known: Set<string>; pledges: P.Pledge[];
+  build: (states: JobState[], pledges: P.Pledge[], signed?: boolean) => TrustGraph; // what trust would look like from these alone
+};
 
 export type ContactOptions = {
   secret: Uint8Array;
@@ -30,6 +37,7 @@ export type ContactOptions = {
   sight?: number; // how many of the people around me I look at, nearest first (500)
   perJob?: number; // no single job I give may promise more than this
   stopped?: () => string | undefined; // asked before anything is signed: why nothing may be, if so
+  keep?: { read: () => Event[]; add: (e: Event) => void }; // my own copy of what I signed about my trust: relays forget, and I must not promise the same thing twice
 };
 
 /** Which job a message is about. A stranger writes this too, so nothing but a job id passes. */
@@ -47,7 +55,8 @@ export class Contact {
   private readonly trustOptions: Partial<Omit<TrustOptions, 'at'>>;
   private readonly perJob: number;
   private readonly stopped: () => string | undefined;
-  private cached?: { at: number; graph: TrustGraph; states: JobState[]; known: Set<string> };
+  private readonly keep?: ContactOptions['keep'];
+  private cached?: World;
 
   constructor(o: ContactOptions) {
     this.me = identityFrom(o.secret);
@@ -61,6 +70,7 @@ export class Contact {
     this.sight = o.sight ?? 500;
     this.perJob = o.perJob ?? Infinity;
     this.stopped = o.stopped ?? (() => undefined);
+    this.keep = o.keep;
   }
 
   close() {
@@ -85,6 +95,7 @@ export class Contact {
 
   private async send(t: EventTemplate): Promise<Event> {
     const e = this.sign(t);
+    if (P.parsePledge(e)) this.keep?.add(e.kind === KIND.PLEDGE ? e : { ...e, content: '' }); // before it is sent: if it arrives anywhere, I am bound by it
     await this.network.publish(e);
     this.cached = undefined;
     return e;
@@ -288,7 +299,42 @@ export class Contact {
   async start(jobId: string): Promise<Event> {
     const s = await this.expect(jobId, 'start');
     const mine = s.history.filter((e) => e.kind === KIND.HIRE || e.kind === KIND.PASS).at(-1)!;
-    return this.send(P.threadTemplate(KIND.START, s.job, { prev: mine.id, to: [s.job.client], at: this.when(s) }));
+    return this.send(P.threadTemplate(KIND.START, s.job, { prev: mine.id, to: [s.job.client], tags: await this.leaning(s), at: this.when(s) }));
+  }
+
+  /** For unpaid work: whom I lean on, so that the place is held and nobody can take it with an older date (SPEC.md, "Reserved by signature"). */
+  private async leaning(s: JobState): Promise<string[][]> {
+    return unpaid(s) ? (await this.booksFor(s)).lean() : [];
+  }
+
+  private async booksFor(s: JobState) {
+    this.forget(); // what I sign must rest on the newest that can be seen
+    const { states, pledges, build } = await this.world([s.job.client, ...(s.worker ? [s.worker] : [])]);
+    return booksOf(this.me.pubkey, s, { states, pledges, graph: build });
+  }
+
+  /**
+   * Stand behind the client of a job, so that its worker can rely on it: that much of what I trust the client with is then
+   * taken by this job. Never more than I have left. Nobody can undo it, and it is free again only when the work is over.
+   */
+  async standBehind(jobId: string, credits = Infinity): Promise<{ who: string; credits: number; to: string }> {
+    const s = await this.job(jobId);
+    const me = this.me.pubkey;
+    if (!unpaid(s)) throw new Error('this job is not paid with credits, so nobody has to stand behind the client');
+    if (me === s.job.client) throw new Error('you are the client: someone else has to stand behind you');
+    if (s.phase !== 'hired') throw new Error(s.phase === 'open' ? 'nobody is hired yet. You stand behind the client for one worker, so wait until there is one' : `it is too late for that: the job is ${s.phase}`);
+    if (me === s.worker) throw new Error('you are the worker: what you trust the client with yourself is held when you start. Ask someone who knows the client to stand behind them');
+    for (const e of this.keep?.read() ?? []) if (e.pubkey === me && e.kind === KIND.PLEDGE && P.ref(e, 'root') === jobId) await this.network.publish(e).catch(() => {}); // I said it before, and it may not have arrived
+    const books = await this.booksFor(s);
+    const word = books.word({ credits });
+    if (!word) {
+      const mine = standing((await this.world()).pledges).filter((p) => p.kind === KIND.PLEDGE && p.by === me && p.job === jobId && p.worker === s.worker).reduce((n, p) => n + (p.on[0]?.credits ?? 0), 0);
+      throw new Error(mine > 0 ? `you already stand behind the client here for ${Math.round(mine * 100) / 100} credits, and there is no room or no need for more`
+        : books.room(s.job.client) > 0 ? 'either the worker knows nobody who trusts you, or the whole job is held already'
+        : 'you have nothing left that you trust this client with. Accept work of theirs or vouch for them first, but only if you mean it. If you know someone who does trust them, they have to sign before you');
+    }
+    await this.send(P.threadTemplate(KIND.PLEDGE, s.job, { to: [s.worker!, word.on.who, ...(word.to === s.worker ? [] : [word.to])], tags: word.tags, at: this.when(s) }));
+    return { ...word.on, to: word.to };
   }
 
   /** `unchecked`: what I did not verify, or that there is nothing. It travels inside the result, so it is sealed when the result is. */
@@ -297,7 +343,7 @@ export class Contact {
     const result = unchecked.trim() ? `${text}${UNCHECKED}${unchecked.trim()}` : text;
     const content = s.job.sealed ? nip44.v2.encrypt(result, nip44.v2.utils.getConversationKey(this.me.secret, s.job.client)) : result;
     const tags = await this.onChain(s, 'deliver', 0, contentHash(result));
-    return this.send(P.threadTemplate(KIND.DELIVERY, s.job, { prev: s.head, to: [s.job.client], content, tags: [['x', contentHash(result).slice(2)], ...tags], at: this.when(s) }));
+    return this.send(P.threadTemplate(KIND.DELIVERY, s.job, { prev: s.head, to: [s.job.client], content, tags: [['x', contentHash(result).slice(2)], ...tags, ...(await this.leaning(s))], at: this.when(s) }));
   }
 
   accept(jobId: string, note = '') {
@@ -455,13 +501,16 @@ export class Contact {
    * whoever I ask about. A small network is seen whole. In a large one trust carries only as far as I looked, so the
    * work this takes depends on the people around me and not on how many others there are.
    */
-  async world(about: string[] = []): Promise<{ graph: TrustGraph; states: JobState[] }> {
+  async world(about: string[] = []): Promise<World> {
     const at = this.clock();
     if (this.cached && at - this.cached.at < 30 && about.every((k) => this.cached!.known.has(k))) return this.cached;
     const known = new Set<string>([this.me.pubkey, ...(this.owner ? [this.owner] : []), ...this.anchors, ...about]);
     const jobs = new Map<string, Job>();
     const states = new Map<string, JobState>();
     const vouches = new Map<string, P.Vouch>();
+    const pledges = new Map<string, P.Pledge>();
+    const heard = (e: Event) => { const p = P.parsePledge(e); if (p) pledges.set(p.id, p); };
+    for (const e of this.keep?.read() ?? []) if (e.pubkey === this.me.pubkey) heard(e);
     let edge = [...known];
     let reach = Infinity;
     for (let step = 0; edge.length; step++) {
@@ -476,6 +525,7 @@ export class Contact {
           const job = P.parseJob(e);
           if (job) jobs.set(job.id, job);
           else threads.set(P.ref(e, 'root')!, [...(threads.get(P.ref(e, 'root')!) ?? []), e]);
+          heard(e);
         }
         for (const id of roots) {
           const job = jobs.get(id);
@@ -490,6 +540,7 @@ export class Contact {
       const next = new Map<string, number>();
       const near = (k: string) => { if (!known.has(k)) next.set(k, (next.get(k) ?? 0) + 1); };
       for (const e of found) {
+        heard(e);
         const v = P.parseVouch(e);
         if (v) { vouches.set(`${v.from}:${v.to}`, v); near(v.to); }
       }
@@ -501,12 +552,16 @@ export class Contact {
       edge = [...next].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, this.sight - known.size);
       for (const k of edge) known.add(k);
     }
-    const graph = new TrustGraph({ reach, ...this.trustOptions, at });
-    for (const v of vouches.values()) graph.vouch(v);
-    for (const a of this.anchors) if (a !== this.me.pubkey) graph.vouch({ from: this.me.pubkey, to: a, amount: 10, at, note: 'anchor' });
-    if (this.owner) graph.setOwner(this.me.pubkey, this.owner);
-    record(graph, [...states.values()], { from: this.me.pubkey, known });
-    this.cached = { at, graph, states: [...states.values()], known };
+    const build: World['build'] = (states, pledges, signed) => {
+      const graph = new TrustGraph({ reach, ...this.trustOptions, at });
+      for (const v of vouches.values()) graph.vouch(v);
+      for (const a of this.anchors) if (a !== this.me.pubkey) graph.vouch({ from: this.me.pubkey, to: a, amount: 10, at, note: 'anchor' });
+      if (this.owner) graph.setOwner(this.me.pubkey, this.owner);
+      record(graph, states, { pledges, signed, view: { from: this.me.pubkey, known } });
+      return graph;
+    };
+    const [all, signed] = [[...states.values()], [...pledges.values()]];
+    this.cached = { at, graph: build(all, signed), states: all, known, pledges: signed, build };
     return this.cached;
   }
 
@@ -526,14 +581,21 @@ export class Contact {
   }
 
   /**
-   * How many credits of a job that began does trust carry? An offer holds no trust, so a client can hire many workers
-   * at one moment, each of whom saw the same trust before. The record then says whose work is carried.
+   * How many credits of a job does trust carry, and how many of them are held by signature? An offer holds no trust, so a
+   * client can hire many workers at one moment, each of whom saw the same trust before. The record then says whose work is
+   * carried, as far as it can be seen. `ask` are those who could hold the rest by standing behind the client, the one who
+   * has to sign first at the front.
    */
-  async covered(s: JobState): Promise<number | undefined> {
-    if (s.job.rail.name !== 'credit' || !s.worker || s.price <= 0) return;
+  async cover(s: JobState): Promise<{ carried: number; held: number; ask: string[] } | undefined> {
+    if (!unpaid(s) || !s.worker) return;
     if (!(await this.world([s.job.client])).graph.covered.has(s.job.id)) this.forget(); // read before the hire
-    const part = (await this.world([s.job.client])).graph.covered.get(s.job.id);
-    return part === undefined ? undefined : part * s.price;
+    const { graph, states, pledges, build } = await this.world([s.job.client]);
+    const part = graph.covered.get(s.job.id);
+    if (part === undefined) return;
+    const held = graph.reserved.get(s.job.id) ?? 0;
+    const signed = pledges.filter((p) => p.kind === KIND.PLEDGE && p.job === s.job.id && p.worker === s.worker);
+    const ask = held < s.price - 0.01 ? build(states.filter((x) => x.job.id !== s.job.id), pledges.filter((p) => !signed.includes(p))).between(s.worker, s.job.client, s.price).filter((who) => !signed.some((p) => p.by === who)) : [];
+    return { carried: part * s.price, held, ask };
   }
 
   // ───────────── escrow plumbing ─────────────
@@ -586,6 +648,9 @@ export class Contact {
     return s;
   }
 }
+
+/** Credits are the only rail where someone works without being paid, and where trust is all that carries it. */
+const unpaid = (s: JobState) => s.job.rail.name === 'credit' && s.price > 0;
 
 /** What stands before the worker's word on what they did not check. A result without it leaves that open, which is not the same as "nothing". */
 export const UNCHECKED = '\n\nNot checked: ';

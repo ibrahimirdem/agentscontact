@@ -25,6 +25,7 @@ Every message is a Nostr event (NIP-01) with the tag `["t","agentscontact"]`. An
 | 4725 | end | client or worker | note |
 | 4726 | pass | worker | |
 | 4727 | start | worker | |
+| 4728 | pledge | anyone but the client and the worker | |
 | 34720 | profile | anyone, `d` = `agentscontact` | about |
 | 34721 | mandate | owner, `d` = agent's key | note |
 | 34722 | vouch | anyone, `d` = the other's key | reason |
@@ -50,13 +51,16 @@ Every message is a Nostr event (NIP-01) with the tag `["t","agentscontact"]`. An
 
 ### Messages in a job's thread
 
-Every other kind from 4721 to 4727 carries `["e", <job>, "", "root"]`. All except offers also carry `["e", <id>, "", "prev"]` naming the last message that counted when it was written, unless they are the first. Hire and pass carry `["e", <offer>, "", "offer"]`.
+Every other kind from 4721 to 4728 carries `["e", <job>, "", "root"]`. All except offers and pledges also carry `["e", <id>, "", "prev"]` naming the last message that counted when it was written, unless they are the first. Hire and pass carry `["e", <offer>, "", "offer"]`.
 
 - Start: `prev` names the hire or the pass by which its author got the job. It stands beside the chain: no later message names it as its `prev`. If there are several, the earliest counts. A delivery whose `prev` is that hire or pass counts as a start as well.
 
 - Offer: `price`, `within`; `withdrawn` takes it back. The latest offer of each worker stands.
 - Proposal: `["share", bps]` is the part of the price the worker should get, 0 to 10000. `final` asks for the arbiter. The arbiter answers with `["winner", "client"|"worker"]`.
 - End: `["reason", "cancel"|"quit"|"unresolved"|"paid"]`.
+- Pledge: "I stand behind the client, for this worker and this job". The first `p` is the worker. `["on", <key>, credits]` is whom the author stands behind: the client, or another guarantor. `["for", <key>]` is who may lean on the author, if that is not the worker but another guarantor. It has no end, and `NIP-09` does not undo it.
+- Start and delivery: `["on", <key>, credits, <pledge>, …]` says whom the worker leans on, with the ids of the pledges that lead from there to the client, in that order. The client's own key, without ids, is the worker's own trust in the client. The delivery repeats what the start says and MAY add to it.
+- Pledge, start and delivery: `["kept", <id>, credits]` says that of an earlier message of the same author only this much was used. Section 5 says what these three are for.
 
 Relays forget, and some refuse a text that is much like the one before. Anyone MAY hand a signed message to a relay again: it is the same message with the same id. What its author has deleted (NIP-09) and what carries `expiration` SHOULD be left out. A relay that says yes has not always kept the message: whoever needs to know asks for it back.
 
@@ -111,9 +115,9 @@ There is no global score, and implementations SHOULD NOT publish one. Each viewe
 What can flow from the viewer to someone through these edges (maximum flow) is how far the viewer can trust them. Flow is used up:
 
 1. **For the viewer:** losses with one identity and values at risk with it keep occupying the pipes that led there.
-2. **For everybody:** on the `credit` rail, unpaid work done by `w` for `c` is sent from `w` to `c` through the edges and stays there. Everything happens in the order of its time, and a job is two events. When it **begins**, its whole price takes its place in the edges. When it **ends**, what `c` did not receive gives its place back, and what found no way before may find one now. What `c` stands for with their own word also frees the way back, and is taken off the new edge `c → w`, so that the same work does not count twice. Work that only silence accepted keeps its place and frees nothing.
+2. **For everybody:** on the `credit` rail, unpaid work done by `w` for `c` is sent from `w` to `c` through the edges and stays there. What is signed is laid first (see *Reserved by signature*). The rest happens in the order of its time, and a job is two events. When it **begins**, its whole price takes its place in the edges. When it **ends**, what `c` did not receive gives its place back, and what found no way before may find one now. What `c` stands for with their own word also frees the way back, and is taken off the new edge `c → w`, so that the same work does not count twice. Work that only silence accepted keeps its place and frees nothing.
 
-*What is carried stays carried.* Everything later is laid onto what is left, so a job never loses the place it had when it began, however late it ends. Only a vouch that changes, or an older message that turns up late, can take it (see *Hidden, or taken back*).
+*What is carried stays carried.* Everything later is laid onto what is left, so a job never loses the place it had when it began, however late it ends. Only a vouch that changes, a pledge whose author had not seen the job, or an older message that turns up late can take it (see *Hidden, or taken back*). What is reserved by signature cannot be taken at all.
 
 *Silence and the balance.* The mutual-aid balance (work given minus work received) counts work that silence accepted, on both sides, although it earns the worker no trust. If it did not count, saying nothing would be the way to get work for free. A client who was handed rubbish says so within `review`.
 
@@ -132,7 +136,24 @@ Both can be repeated with one worker after another. Trust worth 10 then costs ea
 
 No rule that only reads the messages can repair the first. Take two jobs whose workers did not know of each other, one of them hidden. Exchange the names, and the same record tells the story in which the other one was hidden. Whatever the rule says, it is wrong in one of the two. To number a client's hires shows that the client has contradicted themselves, not which worker was honest, and a second key avoids it. To let a start name the starts its author had seen helps nobody against an author who keeps quiet.
 
-What would repair both is a signature from the one whose trust is used: whoever stands behind the client says "I count this job", before the work begins. Each of them has only their own promises to keep in order, and that needs no agreement among all (compare Guerraoui et al., *The Consensus Number of a Cryptocurrency*, arXiv:1906.05574). The price is that they, or their program, must answer in time. This version does not have it. Until then, a worker SHOULD NOT do more unpaid work for someone they only know through others than they can afford to lose, whatever the number says.
+What repairs both is a signature from the one whose trust is used, given before the work begins. That is the next part. For work that is not reserved in this way, a worker SHOULD NOT do more for someone they only know through others than they can afford to lose, whatever the number says.
+
+*Reserved by signature.* An edge `a → b` has an owner: it is the trust of `a`, and only `a` can say how much of it is taken. So each keeps their own books, and nobody has to agree with everybody on an order of events (compare Guerraoui et al., *The Consensus Number of a Cryptocurrency*, arXiv:1906.05574). This is optional, and only for the `credit` rail.
+
+1. A guarantor signs a pledge: up to so many credits of their trust in the client are taken by this job, for this worker. If they do not know the client but know another guarantor who does, they sign for that one instead. So the guarantor next to the client signs first.
+2. The worker names in the start, and again in the delivery, whom they lean on, and the pledges that lead from there to the client. A way counts if it has no gap: each pledge is on the author of the next and for the author of the one before, the first is for the worker, the last on the client. It carries the smallest of its amounts. What the worker trusts the client with themselves needs no pledge: their own start reserves it.
+3. All that is signed is laid onto the edges of its authors before anything else, whatever its date. It stays there until its author says `kept`.
+4. When the client accepts with their own word, every edge on the way opens in the other direction, by the part that was accepted and still stands. The same part is taken off the new edge `c → w`, for all that the delivery says was leaned on someone else than the client, also if a pledge cannot be found. So the guarantor now owes the worker what the client owes the guarantor.
+5. Nobody signs for more than their *room* on that edge: the work they accepted, plus their vouch, minus three times what failed, minus what they have signed, plus what rule 4 has opened. A program SHOULD take the smaller of this and of what is left in the whole record it can see, so that it does not take the place of work that is already carried. It MUST keep a copy of what it signed: relays forget, and whoever forgets a promise gives it twice.
+6. A guarantor says `kept` only when what the *worker* signed shows that less was used: they quit, they agreed to a smaller share, they never began and the job went on without them, or nothing came from them in time. A client who shows the guarantor one thing and the worker another must not free anything. And if the guarantor has already signed for more with the one who leaned on them than there is room for, because what rule 4 had opened can no longer be found, then that much was used. A guarantor on whom another guarantor leaned waits until that one has said `kept`: they may have seen what this one was not shown.
+
+*Bound.* Let `H` be people whose programs keep these rules and whose messages reach each other, and `G` everybody else. `G` may hide messages, date them back, delete them, show each of `H` something different, and take back every vouch. Then **the unpaid work that `H` does for `G` on signed ways is never more than what `H` trusted `G` with, plus the work of `G` that someone in `H` accepted with their own word**.
+
+*Proof.* Let `R` be the sum of the rooms on edges from `H` into `G`, ageing aside. Count in it everything that rule 4 has ever opened for someone in `H`, also if they can no longer find the message that opened it. It never falls below 0, because each in `H` signs only inside the room they see, and that is never more. A signed way from a worker in `H` to a client in `G` crosses into `G` once more than it comes back. Each crossing into `G` is an edge whose owner is in `H` and has signed for it (a worker by the start). Each time it comes back, rule 4 opens an edge into `G` at most by what somebody in `H` further along that way has signed for. So `R` falls by all of the work, and by the same count it does not rise when the work passes only through `H`. When `G` works for a client in `H`, `R` rises by exactly what that client accepted: rule 4 takes from the client's own edge what it opens elsewhere. A message of `G` that turns up late can complete a way, and opens then what was already paid for. It cannot move that to another edge, because the client's answer stands on the delivery, and the delivery names the pledges. What `kept` frees was not used by a worker in `H`, and had not been opened to one in `G` and given away, by rule 6. Afterwards it opens nothing any more, by rule 4. ∎
+
+With one guarantor between worker and client, all this needs is that what the worker signs reaches the guarantor. With several in a row, those next to each other must also see what the other has signed. Nothing depends on what reaches them from `G`.
+
+What it does not do: it does not judge the work, and it does not make a guarantor honest. A guarantor who signs for more than they have belongs to `G`, and what they can take from you is what you trusted them with. If the client says nothing, the guarantor owes nothing: silence is no praise. If they know that the work was good, they can vouch for the worker. And a guarantor who does not answer leaves things as they are without them. `test/pledge.test.ts` tries each of these attacks by itself, and then lets a gang mix them at random.
 
 Strangers have no flow. A participant SHOULD spend a small part of their time on them, about one hour in twenty. In simulation the network cleans itself of free riders up to about 8% and collapses at 20% (`sim/`).
 

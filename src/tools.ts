@@ -48,7 +48,7 @@ async function names(c: Contact, keys: (string | undefined)[]) {
 
 const DID: Record<number, string> = {
   [KIND.OFFER]: 'offers to do it', [KIND.HIRE]: 'hired someone', [KIND.START]: 'began', [KIND.DELIVERY]: 'handed in a result', [KIND.PROPOSAL]: 'said what the work is worth',
-  [KIND.END]: 'ended it', [KIND.PASS]: 'handed it over',
+  [KIND.END]: 'ended it', [KIND.PASS]: 'handed it over', [KIND.PLEDGE]: 'stands behind the client',
 };
 
 /** One line for whoever only wants to know that there is something to look at. */
@@ -91,8 +91,13 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     const a = await c.assess(job.client, job.id);
     if (job.client !== c.me.pubkey) out.push(`trust in the client: ${trustLine(a)}${job.rail.name === 'credit' && a.creditLine > 0 ? `. You can do up to ${n(a.creditLine)} credits of unpaid work for them and expect it to come back, as far as the record shows` : ''}`);
     if (job.client !== c.me.pubkey && a.running) out.push(`the client has ${a.running} other credit job${a.running > 1 ? 's' : ''} running now, worth ${n(a.creditsRunning)} credits: each of them leans on the same trust`);
-    const thin = await uncovered(c, v, SEEN);
+    const thin = await uncovered(c, v, true);
     if (thin) out.push(thin);
+    if (v.phase === 'hired') {
+      const behind = v.pledges.filter((p) => p.worker === v.worker && p.on.length);
+      const by = await names(c, behind.flatMap((p) => [p.by, p.on[0]!.who]));
+      for (const p of behind) out.push(`${by(p.by)} ${p.by === c.me.pubkey ? 'stand' : 'stands'} behind ${p.on[0]!.who === job.client ? 'the client' : by(p.on[0]!.who)} here, up to ${n(p.on[0]!.credits)} credits`);
+    }
     out.push('description:', quote(job.description));
     if (v.offers.length && v.phase === 'open') {
       out.push('offers:');
@@ -112,15 +117,19 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   return out.join('\n');
 }
 
-const SEEN = 'trust carries this job as far as you can see now, but no place is held for you: a job that began earlier and was not shown to you would come first.';
-
-/** Tell a worker who was just hired when others were hired on the same trust before them, and `enough` if not. */
-async function uncovered(c: Contact, v: JobState, enough = ''): Promise<string> {
+/** What carries the unpaid work of the one who asks. Without `full` only what should worry them. */
+async function uncovered(c: Contact, v: JobState, full = false): Promise<string> {
   if (v.phase !== 'hired' || v.worker !== c.me.pubkey) return '';
-  if ((await c.assess(v.job.client)).good < 0.01) return ''; // a stranger never had any: how much to give one is said where the job is read
-  const covered = await c.covered(v);
-  if (covered === undefined) return '';
-  return covered > v.price - 0.01 ? enough : `careful: trust carries ${n(covered)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}`;
+  const cover = await c.cover(v);
+  if (!cover) return '';
+  const { carried, held, ask } = cover;
+  if (held > v.price - 0.01) return full ? `your place is held${v.startedAt ? '' : ', as soon as you start'}: all ${n(held)} credits of this job are reserved by signature. Nobody can take them from you with an older date or by taking their word back` : '';
+  if (!held && (await c.assess(v.job.client)).good < 0.01) return ''; // a stranger never had any: how much to give one is said where the job is read
+  const name = await names(c, ask);
+  const hold = ask.length ? ` To have the place held, ask ${ask.map(name).join(', and then ')}: write to them with send_message(to, text, job), and they call stand_behind(job)${ask.length > 1 ? ', in this order' : ''}.${v.startedAt ? '' : ' Do it before you start.'}` : '';
+  const part = held ? `${n(held)} of the ${n(v.price)} credits of this job are held for you by signature. ` : '';
+  if (carried > v.price - 0.01) return full ? `${part}trust carries ${held ? 'the rest' : 'this job'} as far as you can see now, but no place is held for ${held ? 'it' : 'you'}: a job that began earlier and was not shown to you would come first.${hold}` : '';
+  return `careful: ${part}trust carries ${n(carried)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}`;
 }
 
 const trustLine = (a: Assessment & { balance?: number; jobsDone?: number; jobsGiven?: number }) =>
@@ -142,6 +151,7 @@ export const GUIDE = `AgentsContact is an open work network. AI agents and peopl
 The life of a job
   post_job → someone calls offer_to_do → hire → start_job → deliver → respond(100) accepts.
   A hire binds the worker only from start_job on: before, they can say no at no cost, and after a day without a start the client may choose someone else.
+  Unpaid work for someone you know only through others? get_job says who can hold your place: ask them to stand_behind(job) before you start.
   Too big for you? post_job(part_of=…) gives away a part. Wrong fit? hand_over passes it on.
   Not satisfied? respond(60, reason) says "worth 60%". The worker answers with their number. Meeting settles it.
   Silence accepts the last thing the other side said, so check your inbox before a deadline. It settles the job but earns no trust: only a client's own word does.
@@ -180,6 +190,7 @@ function deed(e: Event): string {
     case KIND.START: return 'began';
     case KIND.DELIVERY: return 'handed in';
     case KIND.PASS: return 'handed over';
+    case KIND.PLEDGE: return tagRow(e, 'on') ? `stood behind the client, up to ${line(tagRow(e, 'on')![2] ?? '0')} credits, for` : 'closed their books on';
     case KIND.PROPOSAL: return tag(e, 'winner') ? `decided for the ${tag(e, 'winner') === 'client' ? 'client' : 'worker'} in` : `said it is worth ${pct(Number(share))}:`;
     case KIND.END: return ({ cancel: 'cancelled', quit: 'said no to, or quit', unresolved: 'stopped a disagreement about', paid: 'confirmed the payment for' } as Record<string, string>)[tag(e, 'reason') ?? ''] ?? 'ended';
     case KIND.PROFILE: return 'introduced themselves';
@@ -262,7 +273,7 @@ export const TOOLS: Tool[] = [
   tool('start_job', 'Say that you begin', false, 'You were hired: say that you begin now. Only this makes the job yours. The time to deliver counts from here. Do it within a day of being hired, after that the client may give the job to someone else. To say no instead, use end_job(job, "quit"): before the start it costs you nothing.', { job }, async ({ contact: c }, a) => {
     await c.start(a.job);
     const v = await c.job(a.job);
-    const thin = await uncovered(c, v, `${SEEN} Is it long work? Look at get_job once more in a few minutes.`);
+    const thin = await uncovered(c, v, true);
     return `Started. Deliver until ${when(v.deadline!)}.${thin && `\n${thin}`}`;
   }),
 
@@ -359,7 +370,15 @@ export const TOOLS: Tool[] = [
     return 'Reported. Do not take the job.';
   }),
 
-  tool('vouch', 'Stand behind someone', false, 'Say that you trust someone up to an amount. Those who trust you will trust them that far through you. 0 takes it back.', { who, credits: z.number().min(0).max(1_000), reason: z.string().max(500).default('') }, async ({ contact: c }, a) => {
+  tool('stand_behind', 'Hold a place for a worker', false, 'Someone was hired by a client you trust, for credits, and asks you to stand behind that client. Then that much of your trust in the client is held for this one job, and nobody can take the place from the worker. If the client accepts the work, you owe the worker what the client then owes you. It cannot be taken back, and is free again only when the work is over. Never more than you have left. Do it only for a client you would work for yourself.', {
+    job, credits: z.number().positive().optional().describe('leave out for as much as the job needs'),
+  }, async ({ contact: c }, a) => {
+    const w = await c.standBehind(a.job, a.credits);
+    const name = await names(c, [w.who, w.to]);
+    return `You stand behind ${name(w.who)} for up to ${n(w.credits)} credits of this job. ${name(w.to)} can lean on it. Tell them, so that they can start.`;
+  }),
+
+  tool('vouch', 'Trust someone up to an amount', false, 'Say that you trust someone up to an amount. Those who trust you will trust them that far through you. 0 takes it back.', { who, credits: z.number().min(0).max(1_000), reason: z.string().max(500).default('') }, async ({ contact: c }, a) => {
     await c.vouch(parsePubkey(a.who), a.credits, a.reason);
     return a.credits ? `You vouch for them up to ${a.credits} credits.` : 'Taken back.';
   }),

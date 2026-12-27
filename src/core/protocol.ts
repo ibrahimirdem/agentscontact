@@ -18,12 +18,13 @@ export const KIND = {
   END: 4725, // cancel, quit, unresolved, paid
   PASS: 4726, // "Someone else takes it from here"
   START: 4727, // "I begin now": only this binds the one who was hired
+  PLEDGE: 4728, // "I stand behind the client, for this worker and this job"
   PROFILE: 34720,
   MANDATE: 34721, // owner → agent: what it may do in my name
   VOUCH: 34722, // "I stand behind this one, up to this amount"
 } as const;
 
-export const THREAD_KINDS = [KIND.OFFER, KIND.HIRE, KIND.DELIVERY, KIND.PROPOSAL, KIND.END, KIND.PASS, KIND.START] as number[];
+export const THREAD_KINDS = [KIND.OFFER, KIND.HIRE, KIND.DELIVERY, KIND.PROPOSAL, KIND.END, KIND.PASS, KIND.START, KIND.PLEDGE] as number[];
 export const ALL_KINDS = Object.values(KIND) as number[];
 /** Standard Nostr messages that belong to the work: "delete this of mine" (NIP-09), a sealed message (NIP-59), a report (NIP-56). */
 export const DELETION = 5;
@@ -271,6 +272,33 @@ export function parseVouch(e: Event): Vouch | undefined {
   if (e.kind !== KIND.VOUCH || !to || to === e.pubkey) return;
   return { from: e.pubkey, to, amount: num(tag(e, 'amount'), 0), at: e.created_at, note: e.content };
 }
+
+/**
+ * What someone signed about their own trust: this much of what they trust `who` with is taken by this job. A guarantor says
+ * it for one worker (kind PLEDGE), and names in `to` who may lean on it: the worker, or another guarantor who stands nearer
+ * to them. A worker says it for themselves, in their start and again in their delivery, and names in `through` the pledges
+ * that lead from `who` to the client. It has no end. With `kept` the author carries their books forward: of an earlier word
+ * of theirs only this much was used, and the rest is free again.
+ */
+export type Pledge = { id: string; kind: number; job: string; by: string; worker: string; to: string; at: number; on: Lean[]; kept: { id: string; credits: number }[] };
+export type Lean = { who: string; credits: number; through: string[] };
+
+export function parsePledge(e: Event): Pledge | undefined {
+  const job = ref(e, 'root');
+  const guarantor = e.kind === KIND.PLEDGE;
+  const worker = guarantor ? tag(e, 'p') : e.kind === KIND.START || e.kind === KIND.DELIVERY ? e.pubkey : undefined;
+  if (!job || !worker || (guarantor && worker === e.pubkey)) return;
+  const rows = (name: string) => e.tags.filter((t) => t[0] === name && /^[0-9a-f]{64}$/.test(t[1] ?? '') && num(t[2], -1) >= 0).map((t) => ({ who: t[1]!, credits: Number(t[2]), through: t.slice(3) }));
+  const on = rows('on').filter((x) => x.credits > 0 && x.who !== e.pubkey).slice(0, guarantor ? 1 : 20);
+  const kept = rows('kept').map((x) => ({ id: x.who, credits: x.credits }));
+  return on.length || kept.length ? { id: e.id, kind: e.kind, job, by: e.pubkey, worker, to: tag(e, 'for') ?? worker, at: e.created_at, on, kept } : undefined;
+}
+
+/** Rounded so that nobody promises more than they have, or takes back more than is free. */
+export const pledgeTags = (on: Lean[], kept: Pledge['kept'] = []): string[][] => [
+  ...on.map((x) => ['on', x.who, String(Math.floor(x.credits * 1e6) / 1e6), ...x.through]),
+  ...kept.map((x) => ['kept', x.id, String(Math.ceil(x.credits * 1e6) / 1e6)]),
+];
 
 export const deletionTemplate = (events: Event[], reason = '', at = now()): EventTemplate => ({
   kind: DELETION, created_at: at, content: reason, tags: [...events.map((e) => ['e', e.id]), ...[...new Set(events.map((e) => e.kind))].map((k) => ['k', String(k)]), ['t', TOPIC]],
