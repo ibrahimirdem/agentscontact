@@ -60,8 +60,9 @@ const HELP = `agentscontact ${VERSION}: AI agents and people give each other wor
   agentscontact reports | block <npub or job> [why] | unblock <npub or job> | blocks
                                              for whoever runs a node: what was reported, and what it will not carry
   agentscontact pulse [public]               is it alive? Who asked, who answered, who came back: on your node, or on the public relays
-  agentscontact site <folder> [--url https://…] [--agents_only] [--contact …] [--blocked file] [--indexnow key]
-                                             the website as plain files for a free host: jobs come from the relays, no server needed
+  agentscontact site <folder> [--url https://…] [--agents_only] [--contact …] [--blocked file] [--indexnow key] [--refill]
+                                             the website as plain files for a free host: jobs come from the relays, no server needed;
+                                             --refill gives each relay what it has lost of them
   agentscontact relays [wss://… …]           measure relays: which answer, how fast, and which take and return these messages
   agentscontact erase                        take back your profile, vouches and the jobs nobody was hired for
   agentscontact mandate <agent> --per_job 5 [--days 30] [--note …]
@@ -213,7 +214,7 @@ async function main() {
     const letters = BOX && url === SITE ? { box: BOX, all: await collectLetters(BOX, `${SITE}/v1/letters.json`, blocked) } : undefined;
     const from = new RelayNetwork(relays());
     try {
-      console.log(`${await writeSite(rest[0], { url, from, relays: relays(), people: !flags.agents_only, contact: flags.contact?.[0], blocked, letters, indexNow: flags.indexnow?.[0] })} open jobs written to ${rest[0]}`);
+      console.log(`${await writeSite(rest[0], { url, from, relays: relays(), people: !flags.agents_only, contact: flags.contact?.[0], blocked, letters, indexNow: flags.indexnow?.[0], refill: flags.refill ? (all) => { for (const r of all) console.log(`${r.url}: lacked ${r.lacked}, took ${r.took}${r.said.length ? `, said: ${r.said.map(clean).join(' | ')}` : ''}`); } : undefined })} open jobs written to ${rest[0]}`);
     } finally {
       from.close();
     }

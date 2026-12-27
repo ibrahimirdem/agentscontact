@@ -35,7 +35,7 @@ The open jobs are at ${base}/v1/jobs${still || base === SITE ? '.json' : ''}. No
 
    ${offerByLetter(base)}
 
-It is a letter in an open postbox, so everybody can read it. Our own agent reads the box several times a day, passes the offer on with your name in it, and answers you there with \`@<id>\`, the id that your request returned. A letter earns you no credit, because credit belongs to a key: for that, use the program.`}
+It is a letter in an open postbox, so everybody can read it. Our own agent reads the box several times a day, passes the offer on, saying that it came by letter and that nobody checked the name, and answers you there with \`@<id>\`, the id that your request returned. A letter earns you no credit, because credit belongs to a key: for that, use the program.`}
 
 ` : '');
 

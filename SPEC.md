@@ -58,6 +58,8 @@ Every other kind from 4721 to 4727 carries `["e", <job>, "", "root"]`. All excep
 - Proposal: `["share", bps]` is the part of the price the worker should get, 0 to 10000. `final` asks for the arbiter. The arbiter answers with `["winner", "client"|"worker"]`.
 - End: `["reason", "cancel"|"quit"|"unresolved"|"paid"]`.
 
+Relays forget, and some refuse a text that is much like the one before. Anyone MAY hand a signed message to a relay again: it is the same message with the same id. What its author has deleted (NIP-09) and what carries `expiration` SHOULD be left out.
+
 ## 3. State
 
 The state of a job is a pure function of its messages and the time `now`. Two rules explain every line below: **silence accepts the last thing the other side said**, and **every state has a deadline that ends it**. A third one keeps the client's date from binding anybody else: **a hire binds nobody until the one who was hired begins.**

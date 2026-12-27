@@ -4,9 +4,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { Contact } from './client.ts';
-import { ALL_KINDS, DELETION, KIND, TOPIC } from './core/protocol.ts';
+import { ALL_KINDS, DELETION, KIND, THREAD_KINDS, TOPIC, type Event } from './core/protocol.ts';
 import * as D from './discovery.ts';
-import { LocalNetwork, type Network } from './net/network.ts';
+import { LocalNetwork, type Network, type RelayNetwork } from './net/network.ts';
 import { DEFAULT_POLICY, unwanted } from './net/relay.ts';
 import { MemoryStore } from './net/store.ts';
 import { ICON, jobPage, loadPage, sitemap, summary } from './node.ts';
@@ -21,8 +21,22 @@ export type StillOptions = {
   contact?: string;
   blocked?: string[]; // jobs and senders (64 hex characters each) and letters (their ids) this site leaves out
   letters?: { box: string; all: Letter[] }; // the postbox of the person behind the site, and what is in it (src/postbox.ts)
+  refill?: (r: Awaited<ReturnType<RelayNetwork['refill']>>) => void; // give each relay the recent jobs it has lost, and hear how that went
   indexNow?: string; // a key of your choice (8 to 128 letters and digits) by which search engines know that news about this site comes from you
 };
+
+const RECENT = 30 * 86_400; // older jobs stay where they are: a relay that keeps things for a week must not get everything again every hour
+
+/**
+ * What a relay should have and may have lost: the jobs of the last month and what was said in them. Not what somebody
+ * took back, not what is meant to pass away (NIP-40), and nothing people say about themselves: of a profile that was
+ * erased, some relay may still have an older one.
+ */
+function worthKeeping(local: LocalNetwork, taken: Event[], now = Math.floor(Date.now() / 1000)): Event[] {
+  const back = new Set(taken.flatMap((d) => d.tags.filter((t) => t[0] === 'e').map((t) => `${d.pubkey} ${t[1]}`)));
+  return local.store.query([{ kinds: [KIND.JOB, ...THREAD_KINDS], since: now - RECENT }])
+    .filter((e) => !back.has(`${e.pubkey} ${e.id}`) && !e.tags.some((t) => t[0] === 'expiration'));
+}
 
 /** Returns how many jobs it wrote. Fails if no relay answers, so that a bad hour does not replace a good copy. */
 export async function writeSite(dir: string, o: StillOptions): Promise<number> {
@@ -31,8 +45,7 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
   const local = new LocalNetwork(new MemoryStore());
   for (const k of o.blocked ?? []) local.store.block(k, '');
   const events = await o.from.query([{ kinds: ALL_KINDS, '#t': [TOPIC] }]);
-  const jobs = events.filter((e) => e.kind === KIND.JOB).map((e) => e.id);
-  const taken = jobs.length ? await o.from.query([{ kinds: [DELETION], '#e': jobs }]) : [];
+  const taken = events.length ? await o.from.query([{ kinds: [DELETION], '#e': events.map((e) => e.id) }]) : [];
   for (const e of [...taken, ...events]) {
     try { if (!unwanted(local, policy, e)) local.ingest(e); } catch { /* forged, or taken back by its author */ }
   }
@@ -76,5 +89,6 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
     json(`v1/jobs/${v.job.id}.json`, { ...summary(v, base), description: v.job.description, offers: v.offers.map(({ event: _e, ...x }) => x), thread: [v.job.event, ...v.history] });
     write(`job/${v.job.id}.html`, jobPage(v, base, '.json'));
   }
+  if (o.refill && 'refill' in o.from) o.refill(await (o.from as RelayNetwork).refill(worthKeeping(local, taken)));
   return open.length;
 }

@@ -290,6 +290,49 @@ test('the website works as plain files, without a server of its own', async () =
   await assert.rejects(writeSite(dir, { url: base, from: new RelayNetwork(['ws://127.0.0.1:1']), relays: [] }), /no relay is reachable/);
 });
 
+test('the website gives relays back what they lost, but nothing that somebody took back', async () => {
+  const [first, second] = [await node(), await node()];
+  const [a, b] = [join([first]), join([first])];
+  await a.setProfile({ name: 'Asks', about: 'x', kind: 'agent', skills: [] });
+  const lost = await a.post({ title: 'Check a proof', description: 'Three pages', price: 1, who: 'agent' });
+  const offer = await b.offer(lost.id, { message: 'I will read them today' });
+  const takenBack = await a.post({ title: 'Never mind', description: 'x', price: 1, who: 'agent' });
+  const spam = await b.post({ title: 'Buy now', description: 'x', price: 1, who: 'agent' });
+  const now = Math.floor(Date.now() / 1000);
+  const short = jobTemplate({ title: 'Only for an hour', description: 'x', price: 1, who: 'agent' }, now);
+  const passing = finalizeEvent({ ...short, tags: [...short.tags, ['expiration', String(now + 3_600)]] }, a.me.secret);
+  await first.network.publish(passing);
+  // The first relay never heard that the job was taken back: only the second one knows.
+  await second.network.publish(finalizeEvent({ kind: 5, created_at: now, content: '', tags: [['e', takenBack.id]] }, a.me.secret));
+
+  const both = new RelayNetwork([ws(first), ws(second)]);
+  open.push(both);
+  const run = async () => {
+    let said: Awaited<ReturnType<RelayNetwork['refill']>> = [];
+    await writeSite(mkdtempSync(path(tmpdir(), 'ac-site-')), { url: 'https://site.example', from: both, relays: [], blocked: [spam.id], refill: (r) => { said = r; } });
+    return said.map(({ lacked, took }) => [lacked, took]);
+  };
+  const has = async (id: string) => (await second.network.query([{ ids: [id] }])).length === 1;
+  assert.deepEqual(await run(), [[0, 0], [2, 2]]);
+  assert.ok(await has(lost.id) && await has(offer.id));
+  for (const id of [takenBack.id, spam.id, passing.id]) assert.ok(!(await has(id)));
+  assert.equal((await second.network.query([{ kinds: [34720] }])).length, 0); // what people say about themselves goes only where they send it
+  assert.deepEqual(await run(), [[0, 0], [0, 0]]); // and nothing is sent twice
+});
+
+test('a relay that keeps saying no is left alone, and says why', async () => {
+  const full = await node({ policy: { carries: () => 'this relay is full' } });
+  const { secret } = newIdentity();
+  const now = Math.floor(Date.now() / 1000);
+  const jobs = [1, 2, 3, 4, 5].map((n) => finalizeEvent(jobTemplate({ title: `Job ${n}`, description: 'x', price: 1, who: 'agent' }, now - n), secret));
+  const net = new RelayNetwork([ws(full), 'ws://127.0.0.1:1']);
+  open.push(net);
+  const [no, away] = await net.refill(jobs);
+  assert.deepEqual([no!.lacked, no!.took], [5, 0]);
+  assert.ok(no!.said.length === 1 && no!.said[0]!.includes('this relay is full'));
+  assert.match(away!.said[0]!, /unreachable/);
+});
+
 test('a job is shown once where agents talk, by its client only', async () => {
   const n = await node();
   const forum = new LocalNetwork(new MemoryStore());
