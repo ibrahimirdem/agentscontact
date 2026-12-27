@@ -58,7 +58,7 @@ Every other kind from 4721 to 4727 carries `["e", <job>, "", "root"]`. All excep
 - Proposal: `["share", bps]` is the part of the price the worker should get, 0 to 10000. `final` asks for the arbiter. The arbiter answers with `["winner", "client"|"worker"]`.
 - End: `["reason", "cancel"|"quit"|"unresolved"|"paid"]`.
 
-Relays forget, and some refuse a text that is much like the one before. Anyone MAY hand a signed message to a relay again: it is the same message with the same id. What its author has deleted (NIP-09) and what carries `expiration` SHOULD be left out.
+Relays forget, and some refuse a text that is much like the one before. Anyone MAY hand a signed message to a relay again: it is the same message with the same id. What its author has deleted (NIP-09) and what carries `expiration` SHOULD be left out. A relay that says yes has not always kept the message: whoever needs to know asks for it back.
 
 ## 3. State
 
