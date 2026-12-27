@@ -615,9 +615,9 @@ export class Contact {
    * How many credits of a job does trust carry, and how many of them are held by signature? An offer holds no trust, so a
    * client can hire many workers at one moment, each of whom saw the same trust before. The record then says whose work is
    * carried, as far as it can be seen. `ask` are those who could hold the rest by standing behind the client, the one who
-   * has to sign first at the front. `doubts` is what is wrong with what those who signed say.
+   * has to sign first at the front. `by` are those who signed and whom the worker can trust, `doubts` is what is wrong with what they say.
    */
-  async cover(s: JobState): Promise<{ carried: number; held: number; ask: string[]; doubts: Doubt[] } | undefined> {
+  async cover(s: JobState): Promise<{ carried: number; held: number; by: string[]; ask: string[]; doubts: Doubt[] } | undefined> {
     if (!unpaid(s) || !s.worker) return;
     if (!(await this.world([s.job.client])).graph.covered.has(s.job.id)) this.forget(); // read before the hire
     const { graph: known, states, pledges: all, build, by } = await this.around(s);
@@ -630,7 +630,7 @@ export class Contact {
     const held = graph.reserved.get(s.job.id) ?? 0;
     const signed = pledges.filter((p) => p.kind === KIND.PLEDGE && p.job === s.job.id && p.worker === s.worker);
     const ask = held < s.price - 0.01 ? build(states.filter((x) => x.job.id !== s.job.id && !isIdle(x)), pledges.filter((p) => !signed.includes(p))).between(s.worker, s.job.client, s.price).filter((who) => !signed.some((p) => p.by === who)) : [];
-    return { carried: part * s.price, held, ask, doubts: await this.doubts(by) };
+    return { carried: part * s.price, held, by, ask, doubts: await this.doubts(by) };
   }
 
   /**

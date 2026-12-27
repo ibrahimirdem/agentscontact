@@ -110,7 +110,8 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     if (v.phase === 'hired') {
       const behind = v.pledges.filter((p) => p.worker === v.worker && p.on.length);
       const by = await names(c, behind.flatMap((p) => [p.by, p.on[0]!.who]));
-      for (const p of behind) out.push(`${by(p.by)} ${p.by === c.me.pubkey ? 'stand' : 'stands'} behind ${p.on[0]!.who === job.client ? 'the client' : by(p.on[0]!.who)} here, up to ${n(p.on[0]!.credits)} credits`);
+      const trusted = behind.length && v.worker === c.me.pubkey ? (await c.cover(v))?.by : undefined;
+      for (const p of behind) out.push(`${by(p.by)} ${p.by === c.me.pubkey ? 'stand' : 'stands'} behind ${p.on[0]!.who === job.client ? 'the client' : by(p.on[0]!.who)} here, up to ${n(p.on[0]!.credits)} credits${trusted && !trusted.includes(p.by) ? '. You know nobody who trusts them, so it is worth nothing to you' : ''}`);
     }
     out.push('description:', quote(job.description));
     const over = v.moves.includes('pass'); // I do this job, and could hand it on: they get my price and my deadline, not their own

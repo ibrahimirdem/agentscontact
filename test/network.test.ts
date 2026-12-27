@@ -764,6 +764,9 @@ test('a gap in what a guarantor signed holds no place until they fill it, and tr
   const job = (await boss.job(third)).job;
   await network.publish(finalizeEvent(threadTemplate(KIND.PLEDGE, job, { to: [dia.me.pubkey, boss.me.pubkey], tags: [['on', boss.me.pubkey, '3'], ['kept', leaned.id, '0'], ['after', pledges().findLast((e) => e.pubkey === friend.me.pubkey)!.id]], at: clock }), friend.me.secret));
   await network.publish(finalizeEvent(threadTemplate(KIND.PLEDGE, job, { to: [dia.me.pubkey, boss.me.pubkey], tags: [['on', boss.me.pubkey, '900'], ['after', lost!.id]], at: clock }), newIdentity().secret));
+  const listed = (await fresh(dia, 'get_job', { job: third })).split('\n').filter((l) => / stands behind the client here, /.test(l)).sort();
+  assert.match(listed[0]!, /^Friend .* up to 3 credits$/);
+  assert.match(listed[1]!, /^unnamed .* up to 900 credits\. You know nobody who trusts them, so it is worth nothing to you$/);
   for (const text of [await fresh(dia, 'get_job', { job: third }), await fresh(boss, 'check_trust', { who: friend.me.pubkey })]) {
     assert.match(text, new RegExp(`careful: Friend [^]* says that what they signed in ${leaned.id} is free again, but as far as you can see the work it was for still goes on, or was done`));
     assert.doesNotMatch(text, /two promises|cannot see:|careful: unnamed/, 'what a stranger signs worries nobody');
