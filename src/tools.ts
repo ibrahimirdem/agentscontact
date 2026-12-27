@@ -132,10 +132,10 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
 }
 
 /** What is wrong with what a guarantor signed. The numbers are ids of messages: whoever reads this can look them up. */
-const doubted = (ds: Doubt[], name: (k: string) => string) => ds.flatMap(({ who, twice, missing, silent, over }) => [
+const doubted = (ds: Doubt[], name: (k: string) => string) => ds.flatMap(({ who, twice, missing, early, over }) => [
   ...(twice ? [`${name(who)} signed two promises in the same place, ${twice.join(' and ')}. That proves that they told two people different things, or that two programs use their key and do not know of each other`] : []),
-  ...(missing.length ? [`${name(who)} signed something that you cannot see: ${missing.join(', ')}. Ask them to call stand_behind(job) once more, which sends it again`] : []),
-  ...(silent.length ? [`${name(who)} does not say what they signed before ${silent.join(', ')}, so nobody can check it`] : []),
+  ...(missing.length ? [`${name(who)} signed something that you cannot see: ${missing.join(', ')}. Until you can, nothing that they signed after it holds a place for you, unless you began on it already. Ask them to call stand_behind(job) once more, which sends it again`] : []),
+  ...(early.length ? [`${name(who)} says that what they signed in ${early.join(', ')} is free again, but as far as you can see the work it was for still goes on, or was done. Either something was not shown to you, or they promise the same trust twice`] : []),
   ...over.map((x) => `${name(who)} signed for ${n(x.credits)} credits more than you can see that they trust ${name(x.on)} with`),
 ]);
 

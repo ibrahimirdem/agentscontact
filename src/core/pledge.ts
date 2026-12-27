@@ -36,7 +36,6 @@ export type Chain = {
   last: string; // the one that the next has to name
   twice?: [string, string]; // two that name the same one before them: a proof that needs nothing else
   missing: string[]; // named by a later one, and not to be seen here
-  silent: string[]; // do not say what came before them
 };
 
 /**
@@ -47,16 +46,51 @@ export function chainOf(by: string, pledges: Pledge[]): Chain {
   const own = pledges.filter((p) => p.kind === KIND.PLEDGE && p.by === by).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
   const ids = new Set(own.map((p) => p.id));
   const next = new Map<string, string>();
-  const out: Chain = { last: '', missing: [], silent: [] };
+  const out: Chain = { last: '', missing: [] };
   for (const p of own) {
-    if (p.after === undefined) { out.silent.push(p.id); continue; }
-    const other = next.get(p.after);
+    const before = p.after!;
+    const other = next.get(before);
     if (other) out.twice ??= [other, p.id];
-    else next.set(p.after, p.id);
-    if (p.after && !ids.has(p.after) && !out.missing.includes(p.after)) out.missing.push(p.after);
+    else next.set(before, p.id);
+    if (before && !ids.has(before) && !out.missing.includes(before)) out.missing.push(before);
   }
   out.last = own.findLast((p) => !next.has(p.id))?.id ?? '';
   return out;
+}
+
+/**
+ * Whose signature can mean something for a job: those whom its worker trusts, or `me`, and those whom these trust, as far as
+ * the pledges lead. Anybody can sign for anybody, and nobody should have to look into what strangers sign.
+ */
+export function backers(pledges: Pledge[], s: JobState, me: string, trusts: (from: string, to: string) => boolean): string[] {
+  const here = pledges.filter((p) => p.kind === KIND.PLEDGE && p.job === s.job.id && p.worker === s.worker);
+  const out = [...new Set([s.worker!, me])];
+  const roots = out.length;
+  for (let i = 0; i < out.length; i++) for (const p of here) if (p.to === out[i] && !out.includes(p.by) && trusts(p.to, p.by)) out.push(p.by);
+  return out.slice(roots);
+}
+
+/** Can everything be seen that the author of a pledge signed before it? */
+function isWhole(p: Pledge, all: Map<string, Pledge>): boolean {
+  let q: Pledge | undefined = p;
+  while (q?.after) {
+    const before = all.get(q.after);
+    q = before?.kind === KIND.PLEDGE && before.by === p.by ? before : undefined;
+  }
+  return !!q;
+}
+
+/**
+ * The pledges for a job on which nobody should lean yet: its author signed something before that cannot be seen, and may
+ * have promised the same trust there. Whoever counts only what is whole leaves a liar no way without a trace: of two
+ * complete stories, either one holds the other and the sum is there to see, or both have a pledge in the same place.
+ * What the worker leans on already stays, and so does what `me` signed.
+ */
+export function unseen(pledges: Pledge[], s: JobState, me: string): Pledge[] {
+  const all = new Map(pledges.map((p) => [p.id, p]));
+  const here = pledges.filter((p) => p.job === s.job.id);
+  const leaned = new Set(here.filter((p) => p.by === s.worker).flatMap((p) => p.on).flatMap((x) => x.through));
+  return here.filter((p) => p.kind === KIND.PLEDGE && p.by !== me && !leaned.has(p.id) && !isWhole(p, all));
 }
 
 /** The ways from a worker (or `from`, a guarantor of theirs) to the client of a job that are signed at every step, and what each can still carry. */
@@ -170,6 +204,19 @@ export function usedOf(p: Pledge, state: JobState | undefined, value: number, pl
     else if (l.through.includes(p.id)) used += Math.min(got, l.sure || got);
   }
   return used;
+}
+
+/**
+ * The pledges of someone who says that they are free again, although what can be seen of the job says otherwise. A lie looks
+ * like this, and so does a message that came late. If the job cannot be seen at all, nothing can be said about it.
+ */
+export function freedEarly(by: string, pledges: Pledge[], state: (job: string) => JobState | undefined): string[] {
+  const free = new Map(standing(pledges).map((p) => [p.id, total(p.on)]));
+  return pledges.filter((p) => {
+    const s = p.kind === KIND.PLEDGE && p.by === by ? state(p.job) : undefined;
+    const said = free.get(p.id)!;
+    return s && said < total(p.on) - LEAST && said < (usedOf(p, s, s.price, pledges) ?? Infinity) - LEAST;
+  }).map((p) => p.id);
 }
 
 /**

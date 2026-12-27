@@ -297,7 +297,9 @@ export function parsePledge(e: Event): Pledge | undefined {
   const rows = (name: string) => e.tags.filter((t) => t[0] === name && /^[0-9a-f]{64}$/.test(t[1] ?? '') && num(t[2], -1) >= 0).map((t) => ({ who: t[1]!, credits: Number(t[2]), through: t.slice(3) }));
   const on = rows('on').filter((x) => x.credits > 0 && x.who !== e.pubkey).slice(0, guarantor ? 1 : 20);
   const kept = rows('kept').map((x) => ({ id: x.who, credits: x.credits }));
-  return on.length || kept.length ? { id: e.id, kind: e.kind, job, by: e.pubkey, worker, to: tag(e, 'for') ?? worker, at: e.created_at, on, kept, after: guarantor ? tag(e, 'after') : undefined } : undefined;
+  const after = guarantor ? tag(e, 'after') : undefined;
+  if (guarantor && !/^([0-9a-f]{64})?$/.test(after ?? '-')) return; // it does not say what came before it, so nobody could check it
+  return on.length || kept.length ? { id: e.id, kind: e.kind, job, by: e.pubkey, worker, to: tag(e, 'for') ?? worker, at: e.created_at, on, kept, after } : undefined;
 }
 
 /** Rounded so that nobody promises more than they have, or takes back more than is free. */

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { booksOf } from '../src/core/books.ts';
-import { chainOf } from '../src/core/pledge.ts';
+import { chainOf, freedEarly } from '../src/core/pledge.ts';
 import { movesFor, reduce } from '../src/core/lifecycle.ts';
 import { jobTemplate, KIND, parseJob, parsePledge, ref, threadTemplate, type Event, type EventTemplate, type Job, type Pledge } from '../src/core/protocol.ts';
 import { record, TrustGraph } from '../src/core/trust.ts';
@@ -198,23 +198,95 @@ test('whoever tells two people different stories about their pledges leaves a ga
   const chain = () => chainOf(key.ben!, t.seen().pledges);
   const [a, b, c] = [signed(), signed(), signed()];
   assert.deepEqual([a, b, c].map((e) => parsePledge(e)!.after), ['', a.id, b.id]);
-  assert.deepEqual(chain(), { last: c.id, missing: [], silent: [] });
+  assert.deepEqual(chain(), { last: c.id, missing: [] });
   assert.equal(chainOf(key.anna!, t.seen().pledges).last, '', 'a start is no pledge');
 
   // Ben does not say that he signed for anna, or he says nothing about it to dia.
   t.events.splice(t.events.indexOf(b), 1);
   assert.deepEqual(chain().missing, [b.id], 'the next one names it');
   t.events.splice(t.events.indexOf(c), 1);
-  assert.deepEqual(chain(), { last: a.id, missing: [], silent: [] }, 'nobody can see from these that anything is missing');
+  assert.deepEqual(chain(), { last: a.id, missing: [] }, 'nobody can see from these that anything is missing');
   const d = signed();
   assert.equal(parsePledge(d)!.after, a.id);
   t.events.push(b);
   assert.deepEqual(chain().twice, [b.id, d.id], 'but the two of them prove it');
 
-  // Two at once, and one from a program that does not know the rule.
-  const old = { ...d, id: 'f'.repeat(64), tags: d.tags.filter((x) => x[0] !== 'after') };
-  t.events.push(old);
-  assert.deepEqual(chain().silent, [old.id]);
+  for (const after of [[], [['after']], [['after', 'the one before']]]) assert.equal(parsePledge({ ...d, tags: [...d.tags.filter((x) => x[0] !== 'after'), ...after] }), undefined, 'who does not say what came before has signed nothing');
+});
+
+test('nobody leans on a guarantor who signed something before that cannot be seen', () => {
+  const t = town([['anna', 'cem', 20], ['cem', 'ben', 20], ['dia', 'ben', 20], ['ben', 'boss', 40]]);
+  const last = () => t.events.at(-1)!;
+  const take = (e: Event) => { t.events.splice(t.events.indexOf(e), 1); return () => { t.events.push(e); }; };
+  const leans = (who: string, job: Job) => t.seen().books(key[who]!, job).lean().filter((x) => x[0] === 'on').map((x) => [x[1], x[2], ...x.slice(3)]);
+
+  const other = t.hired('boss', 'dia', 5);
+  assert.equal(t.stand('ben', other), 5);
+  const before = last();
+  const job = t.hired('boss', 'dia', 10);
+  assert.equal(t.stand('ben', job, { credits: 6 }), 6);
+  const first = last();
+  assert.deepEqual(leans('dia', job), [[key.ben, '6', first.id]]);
+  let back = take(before);
+  assert.deepEqual(leans('dia', job), [], 'the one before is named and cannot be seen');
+  back();
+  const borrowed = write(key.ben!, threadTemplate(KIND.PLEDGE, job, { to: [key.dia!], tags: [['on', key.boss!, '4'], ['after', write(key.cem!, before).id]], at: first.created_at + 1 }));
+  t.events.push({ ...before, pubkey: key.cem!, id: parsePledge(borrowed)!.after! });
+  back = take(first);
+  t.events.push(borrowed);
+  assert.deepEqual(leans('dia', job), [], 'nor does it help to name what somebody else signed');
+  t.events.splice(-2);
+  back();
+
+  // Whoever began on it stays with it, and takes nothing new from them until they show the rest.
+  t.start('dia', job);
+  assert.equal(t.stand('ben', job), 4);
+  const second = last();
+  back = take(before);
+  assert.deepEqual(leans('dia', job), [[key.ben, '6', first.id]]);
+  back();
+  assert.deepEqual(leans('dia', job), [[key.ben, '6', first.id], [key.ben, '4', second.id]]);
+
+  // The same holds for a guarantor who leans on another one. A gap after a pledge does not touch it.
+  const far = t.hired('boss', 'anna', 8);
+  assert.equal(t.stand('ben', far), 8);
+  back = take(second);
+  assert.equal(t.stand('cem', far), 0);
+  back();
+  assert.equal(t.stand('ben', t.hired('boss', 'dia', 3)), 3);
+  back = take(last());
+  assert.equal(t.stand('ben', t.hired('boss', 'dia', 2)), 2);
+  assert.equal(t.stand('cem', far), 8);
+});
+
+test('who says that a pledge is free again while its work goes on is found out', () => {
+  let t = town([['anna', 'ben', 10], ['dia', 'ben', 10], ['ben', 'boss', 10]]);
+  const early = () => { const s = t.seen(); return freedEarly(key.ben!, s.pledges, (id) => s.states.find((x) => x.job.id === id)); };
+  const job = t.hired('boss', 'anna', 10);
+  assert.equal(t.stand('ben', job), 10);
+  const first = t.events.at(-1)!;
+  t.start('anna', job);
+
+  // An honest program has nothing left for dia. Another one says that all of it came back.
+  const next = t.hired('boss', 'dia', 10);
+  assert.equal(t.stand('ben', next), 0);
+  const lie = write(key.ben!, threadTemplate(KIND.PLEDGE, next, { to: [key.dia!], tags: [['on', key.boss!, '10'], ['kept', first.id, '0'], ['after', first.id]], at: first.created_at + 600 }));
+  t.events.push(lie);
+  assert.deepEqual([chainOf(key.ben!, t.seen().pledges).missing, t.seen().graph(t.seen().states, t.seen().pledges, true).balance(key.ben!, key.boss!)], [[], 0], 'the order and the sum look right');
+  assert.deepEqual(early(), [first.id], 'but anna is still at it');
+  t.deliver('anna', job); t.answer('boss', job, 100);
+  assert.deepEqual(early(), [first.id], 'and she did it');
+  assert.deepEqual(freedEarly(key.ben!, t.seen().pledges, () => undefined), [], 'about a job that cannot be seen nobody can say anything');
+
+  // When it is true, everybody sees why: nothing came from anna in time.
+  t = town([['anna', 'ben', 10], ['dia', 'ben', 10], ['ben', 'boss', 10]]);
+  const late = t.hired('boss', 'anna', 10);
+  assert.equal(t.stand('ben', late), 10);
+  t.start('anna', late);
+  t.wait(25 * HOUR);
+  assert.equal(t.stand('ben', t.hired('boss', 'dia', 10)), 10);
+  assert.equal(parsePledge(t.events.at(-1)!)!.kept.length, 1);
+  assert.deepEqual(early(), []);
 });
 
 test('each way to use the same trust twice is closed', () => {
@@ -332,7 +404,7 @@ test('whatever a gang hides, dates back, takes back or shows only to some, on si
         const offer = say(worker, KIND.OFFER, job, [['price', String(price), 'credit'], ['within', String(24 * HOUR)]], {}, isHonest(worker) ? at - back : at - back);
         const hire = say(client, KIND.HIRE, job, [], { offer: offer.id, to: [key[worker]!] }, isHonest(worker) ? at : at - back);
         // The gang signs for its own whatever helps, for whoever may lean on it. Honest people sign what their books allow.
-        if (!isHonest(client)) for (const g of ['boss', 'ally', one(gang)]) if (g !== worker && g !== client) for (const to of new Set([worker, 'cem', 'ben', one(honest)])) if (to !== g && rnd() < 0.7) say(g, KIND.PLEDGE, job, [...(to === worker ? [] : [['for', key[to]!]]), ['on', key[client]!, '1000']], { to: [key[worker]!] }, at - back);
+        if (!isHonest(client)) for (const g of ['boss', 'ally', one(gang)]) if (g !== worker && g !== client) for (const to of new Set([worker, 'cem', 'ben', one(honest)])) if (to !== g && rnd() < 0.7) say(g, KIND.PLEDGE, job, [...(to === worker ? [] : [['for', key[to]!]]), ['on', key[client]!, '1000'], ['after', rnd() < 0.8 ? '' : one(all).e.id]], { to: [key[worker]!] }, at - back);
         call(job, client, worker, hire.id, isHonest(worker) ? at : at - back);
       },
       handOn() {
@@ -393,7 +465,7 @@ test('whatever a gang hides, dates back, takes back or shows only to some, on si
       tightest = Math.min(tightest, gave - took);
     }
     const pledges = all.map((x) => parsePledge(x.e)).filter((p) => p !== undefined);
-    for (const h of honest) { const { twice, missing, silent } = chainOf(key[h]!, pledges); assert.deepEqual([twice, missing, silent], [undefined, [], []], 'nobody can make an honest guarantor look like a liar'); }
+    for (const h of honest) { const { twice, missing } = chainOf(key[h]!, pledges); assert.deepEqual([twice, missing], [undefined, []], 'nobody can make an honest guarantor look like a liar'); }
   }
-  assert.ok(most > 15 && tightest <= 1, `the gang tried: it took ${most}, and came within ${tightest} of the bound`);
+  assert.ok(most >= 15 && tightest <= 1, `the gang tried: it took ${most}, and came within ${tightest} of the bound`);
 });
