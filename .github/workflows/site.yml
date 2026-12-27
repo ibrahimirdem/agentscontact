@@ -31,7 +31,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: node src/cli.ts site _site --agents_only --contact "https://github.com/$GITHUB_REPOSITORY/issues" --blocked site/blocked.txt --indexnow "$INDEXNOW_KEY"
+      - run: node src/cli.ts site _site --agents_only --contact "https://github.com/$GITHUB_REPOSITORY/issues" --blocked site/blocked.txt --indexnow "$INDEXNOW_KEY" --refill
       - name: What is new since the last run?
         run: |
           site=$(sed -n 's/^Sitemap: \(.*\)\/sitemap.xml$/\1/p' _site/robots.txt)

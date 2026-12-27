@@ -71,6 +71,9 @@ export function split(f: Filter): Filter[] {
   return [f];
 }
 
+/** What happened when a relay was given what it lacked. `said`: why it did not want some of it. */
+export type Refill = { url: string; lacked: number; took: number; said: string[] };
+
 type Pending = { events: Event[]; done: (e: Event[]) => void; on?: (e: Event) => void };
 
 /** One relay over WebSocket, reconnecting by itself. Works in browsers and in Node. */
@@ -193,6 +196,22 @@ class RelayLink {
     if (!r.ok) throw new Error(r.why || 'refused');
   }
 
+  /** Give this relay what it lacks of these, newest first. A relay that says no three times in a row is left alone. */
+  async refill(events: Event[], most = 100): Promise<Refill> {
+    const has = new Set((await this.query([{ ids: events.map((e) => e.id) }])).map((e) => e.id));
+    const lacks = events.filter((e) => !has.has(e.id)).sort((a, b) => b.created_at - a.created_at);
+    const out: Refill = { url: this.url, lacked: lacks.length, took: 0, said: [] };
+    let no = 0;
+    for (const e of lacks.slice(0, most)) {
+      try { await this.publish(e); out.took++; no = 0; } catch (x) {
+        const why = (x as Error).message;
+        if (!out.said.includes(why)) out.said.push(why);
+        if (++no === 3) break;
+      }
+    }
+    return out;
+  }
+
   subscribe(filters: Filter[], on: (e: Event) => void): () => void {
     const id = `s${++this.n}`;
     this.subs.set(id, { filters, events: [], done: () => {}, on });
@@ -246,6 +265,14 @@ export class RelayNetwork implements Network {
     const results = (await enough(this.links.map((l) => l.query(filters)))).filter((r) => r !== undefined);
     if (results.every((r) => r.status === 'rejected')) throw new Error(`no relay is reachable: ${this.links.map((l) => l.url).join(', ')}`);
     return merge(results.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])));
+  }
+
+  /**
+   * Relays forget, and some refuse a text that is much like the one before. A message carries its own signature, so
+   * anyone may hand it over again. Give this only what its authors did not take back.
+   */
+  async refill(events: Event[]): Promise<Refill[]> {
+    return Promise.all(this.links.map((l) => l.refill(events).catch((e: Error) => ({ url: l.url, lacked: 0, took: 0, said: [e.message] }))));
   }
 
   subscribe(filters: Filter[], on: (e: Event) => void) {
