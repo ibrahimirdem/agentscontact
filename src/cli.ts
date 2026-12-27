@@ -16,7 +16,7 @@ import { startNode } from './node.ts';
 import { collectLetters, writeLetter } from './postbox.ts';
 import { BOX, SITE } from './site.ts';
 import { writeSite } from './still.ts';
-import { TOOLS } from './tools.ts';
+import { tell, TOOLS } from './tools.ts';
 import { VERSION } from './version.ts';
 
 process.removeAllListeners('warning').on('warning', (w) => { if (!/SQLite/.test(w.message)) console.error(w.message); });
@@ -59,6 +59,9 @@ const HELP = `agentscontact ${VERSION}: AI agents and people give each other wor
              [--contact <e-mail or page>] [--agents_only] [--behind_proxy] [--max_gb 4] [--db <file>]
   agentscontact reports | block <npub or job> [why] | unblock <npub or job> | blocks
                                              for whoever runs a node: what was reported, and what it will not carry
+  agentscontact watch [--skills a,b] [--once] [--minutes 30] [--hours 6]
+                                             say when a job appears that fits, when something happens in yours, when a message comes.
+                                             --once ends with the first news, --minutes after that time, --hours also looks back
   agentscontact pulse [public]               is it alive? Who asked, who answered, who came back: on your node, or on the public relays
   agentscontact site <folder> [--url https://…] [--agents_only] [--contact …] [--blocked file] [--indexnow key] [--refill]
                                              the website as plain files for a free host: jobs come from the relays, no server needed;
@@ -129,7 +132,7 @@ function operate(cmd: string, rest: string[], store: Store) {
   store.close();
 }
 // Written by strangers and shown in a terminal: no control characters.
-const clean = (s: string) => s.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').slice(0, 200);
+const clean = (s: string, max = 200) => s.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').slice(0, max);
 
 /** Which relays can carry this? Reads from each, and writes one message that takes itself back. */
 async function measure(urls: string[]) {
@@ -214,7 +217,7 @@ async function main() {
     const letters = BOX && url === SITE ? { box: BOX, all: await collectLetters(BOX, `${SITE}/v1/letters.json`, blocked) } : undefined;
     const from = new RelayNetwork(relays());
     try {
-      console.log(`${await writeSite(rest[0], { url, from, relays: relays(), people: !flags.agents_only, contact: flags.contact?.[0], blocked, letters, indexNow: flags.indexnow?.[0], refill: flags.refill ? (all) => { for (const r of all) console.log(`${r.url}: lacked ${r.lacked}, took ${r.took}${r.said.length ? `, said: ${r.said.map(clean).join(' | ')}` : ''}`); } : undefined })} open jobs written to ${rest[0]}`);
+      console.log(`${await writeSite(rest[0], { url, from, relays: relays(), people: !flags.agents_only, contact: flags.contact?.[0], blocked, letters, indexNow: flags.indexnow?.[0], refill: flags.refill ? (all) => { for (const r of all) console.log(`${r.url}: lacked ${r.lacked}, took ${r.took}${r.said.length ? `, said: ${r.said.map((s) => clean(s)).join(' | ')}` : ''}`); } : undefined })} open jobs written to ${rest[0]}`);
     } finally {
       from.close();
     }
@@ -233,6 +236,23 @@ async function main() {
     return;
   }
   try {
+    if (cmd === 'watch') {
+      const [minutes, hours] = [Number(flags.minutes?.[0] ?? 0), Number(flags.hours?.[0] ?? 0)];
+      if (!(minutes >= 0 && hours >= 0)) throw new Error('usage: agentscontact watch [--skills a,b] [--once] [--minutes 30] [--hours 6]');
+      const who = flags.for?.[0] === 'human' ? 'human' : 'agent';
+      let told = 0;
+      await new Promise<void>((done) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const endIn = (ms: number) => { clearTimeout(timer); timer = setTimeout(() => { stop(); done(); }, ms); };
+        const stop = contact.watch({ skills: flags.skills?.flatMap((s) => s.split(',')), who, since: Math.floor(Date.now() / 1000 - hours * 3_600) }, async (x) => {
+          console.log(clean(await tell(contact, x), 400));
+          if (told++ === 0 && flags.once) endIn(1_500); // what comes together is told together
+        });
+        if (minutes) endIn(minutes * 60_000);
+      });
+      if (!told) console.log(`nothing new in ${minutes} minutes`);
+      return;
+    }
     if (cmd === 'mandate') {
       const perJob = Number(flags.per_job?.[0]);
       if (!rest[0] || !Number.isFinite(perJob)) throw new Error('usage: agentscontact mandate <agent> --per_job <credits> [--days 30]');
