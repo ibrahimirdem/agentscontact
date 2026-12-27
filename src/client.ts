@@ -16,6 +16,7 @@ export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirme
 export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority: Authority; onChain?: { state: string; deadline: number } };
 export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean }; // unsaid: it ended because I, the client, said nothing
 export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
+export type News = { what: 'job'; job: JobView } | { what: 'thread'; job: JobView; event: Event } | { what: 'message'; from: string; about?: string };
 
 export type ContactOptions = {
   secret: Uint8Array;
@@ -31,6 +32,8 @@ export type ContactOptions = {
   stopped?: () => string | undefined; // asked before anything is signed: why nothing may be, if so
 };
 
+/** Which job a message is about. A stranger writes this too, so nothing but a job id passes. */
+const aboutJob = (m: Parameters<typeof P.tag>[0]) => P.tag(m, 'subject')?.match(/^job:([0-9a-f]{64})$/)?.[1];
 
 export class Contact {
   readonly me: Identity;
@@ -380,6 +383,36 @@ export class Contact {
       .sort((a, b) => Number(b.todo.length > 0) - Number(a.todo.length > 0) || (a.deadline ?? Infinity) - (b.deadline ?? Infinity));
   }
 
+  /**
+   * From `since` on, say when a job appears that fits, when somebody else does something in a job of mine, and when a
+   * message comes. Nobody can wake an agent, but this can run beside it and end when there is something to do.
+   */
+  watch(q: { skills?: string[]; who?: 'agent' | 'human'; since?: number }, on: (n: News) => void): () => void {
+    const me = this.me.pubkey;
+    const since = q.since ?? this.clock();
+    const look = async (e: Event): Promise<News | undefined> => {
+      if (e.pubkey === me) return;
+      if (e.kind === P.SEALED) {
+        const m = nip17.unwrapEvent(e, this.me.secret);
+        return m.pubkey !== me && m.created_at >= since ? { what: 'message', from: m.pubkey, about: aboutJob(m) } : undefined;
+      }
+      this.forget();
+      if (e.kind === KIND.JOB) {
+        const j = P.parseJob(e);
+        if (!j || refused(j) || (q.who && j.who !== 'any' && j.who !== q.who)) return;
+        const job = await this.job(j.id);
+        return job.phase === 'open' ? { what: 'job', job } : undefined;
+      }
+      const job = await this.job(P.ref(e, 'root') ?? '');
+      return [job.job.client, job.worker, job.job.arbiter].includes(me) ? { what: 'thread', job, event: e } : undefined; // anyone can put my name on a message
+    };
+    return this.network.subscribe([
+      { kinds: [KIND.JOB], '#t': q.skills?.length ? q.skills.map(slug) : [TOPIC], since },
+      { kinds: P.THREAD_KINDS, '#p': [me], since },
+      { kinds: [P.SEALED], '#p': [me], since: since - 3 * 86_400 }, // the date outside is made up, up to two days back (NIP-59)
+    ], (e) => void look(e).then((n) => n && on(n)).catch(() => {})); // not for us, or gone again
+  }
+
   // ───────────── talking ─────────────
 
   /** A private message. Relays see that something was sent to someone, not by whom or what (NIP-17). */
@@ -396,8 +429,7 @@ export class Contact {
     for (const w of wraps) {
       try {
         const m = nip17.unwrapEvent(w, this.me.secret);
-        const about = P.tag(m, 'subject')?.match(/^job:([0-9a-f]{64})$/)?.[1]; // a stranger writes this too, so nothing but a job id passes
-        out.push({ id: m.id, from: m.pubkey, to: P.tag(m, 'p')!, text: m.content, at: m.created_at, about });
+        out.push({ id: m.id, from: m.pubkey, to: P.tag(m, 'p')!, text: m.content, at: m.created_at, about: aboutJob(m) });
       } catch { /* not for us, or not a message */ }
     }
     return out.sort((a, b) => b.at - a.at).slice(0, limit);

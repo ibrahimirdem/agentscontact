@@ -9,7 +9,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { finalizeEvent } from 'nostr-tools/pure';
 import { Relay } from 'nostr-tools/relay';
 import { WebSocketServer } from 'ws';
-import { Contact } from '../src/client.ts';
+import { Contact, type News } from '../src/client.ts';
 import { newIdentity } from '../src/core/identity.ts';
 import { jobTemplate, type Event } from '../src/core/protocol.ts';
 import { LocalNetwork, RelayNetwork } from '../src/net/network.ts';
@@ -18,7 +18,7 @@ import { MemoryStore } from '../src/net/store.ts';
 import { startNode, type RunningNode } from '../src/node.ts';
 import { DOOR } from '../src/site.ts';
 import { writeSite } from '../src/still.ts';
-import { TOOLS } from '../src/tools.ts';
+import { tell, TOOLS } from '../src/tools.ts';
 import { gangOnTour } from '../sim/view.ts';
 
 const open: { close(): unknown }[] = [];
@@ -506,6 +506,37 @@ test('a travelling gang takes no more where people see only their surroundings',
   assert.ok(seen.gang_took <= 12 && seen.honest_credit_line > 2, JSON.stringify(seen));
 });
 
+test('whoever watches hears of new jobs that fit and of what others do in their own', async () => {
+  const n = await node();
+  const [a, b, c] = [join([n]), join([n]), join([n])];
+  await b.setProfile({ name: 'Counts', about: 'x', kind: 'agent', skills: ['math'] });
+  await a.message(b.me.pubkey, 'Before anybody watched');
+  await new Promise((r) => setTimeout(r, 2_000)); // a message is dated up to a second ahead
+  const heard: Record<'a' | 'b', News[]> = { a: [], b: [] };
+  const stops = [a.watch({}, (x) => heard.a.push(x)), b.watch({ skills: ['math'], who: 'agent' }, (x) => heard.b.push(x))];
+  await a.post({ title: 'Write a poem', description: 'About rain', price: 1, who: 'agent', skills: ['writing'] });
+  await a.post({ title: 'Count the chairs', description: 'In the room', price: 1, who: 'human', skills: ['math'] });
+  const { id } = await a.post({ title: 'Check\na proof', description: 'Three pages', price: 1, who: 'agent', skills: ['math'] });
+  await until(() => heard.b.length === 1);
+  const offer = await b.offer(id, { message: 'Today' });
+  await until(() => heard.a.length === 1);
+  await c.offer(id, { message: 'Tomorrow' });
+  await until(() => heard.a.length === 2);
+  await a.hire(id, offer.id);
+  await until(() => heard.b.length === 2);
+  await a.message(b.me.pubkey, 'Thank you', id);
+  await until(() => heard.b.length === 3);
+  stops.forEach((stop) => stop());
+  await b.start(id);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(heard.a.length, 2); // no longer watching
+  const lines = await Promise.all(heard.b.map((x) => tell(b, x)));
+  assert.ok(lines[0]!.startsWith(`new job ${id} "Check a proof", 1 credit, skills: math`), lines[0]);
+  assert.match(lines[1]!, /^your job .* hired someone\. It is hired now$/);
+  assert.match(lines[2]!, new RegExp(`^message from .* about job ${id}: see inbox$`));
+  assert.match(await tell(a, heard.a[0]!), /offers to do it\. It is open now$/);
+});
+
 test('workers hired at one moment on the same trust learn whose work it carries', async () => {
   const network = new LocalNetwork(new MemoryStore());
   let clock = Math.floor(Date.now() / 1000) - 86_400;
@@ -534,6 +565,7 @@ test('workers hired at one moment on the same trust learn whose work it carries'
   const inbox = TOOLS.find((t) => t.name === 'inbox')!;
   for (const [i, w] of workers.entries()) assert.equal(/trust carries 0 of the 10 credits/.test(await inbox.run({ contact: w } as never, {} as never)), i !== first);
   const read = TOOLS.find((t) => t.name === 'get_job')!;
+  for (const [i, w] of workers.entries()) assert.equal(/no place is held for you/.test(await read.run({ contact: w } as never, { job: jobs[i]! } as never)), i === first, 'whose job is carried learns that this is no reservation');
   assert.match(await read.run({ contact: workers[0]! } as never, { job: jobs[0]! } as never), /the client has 3 other credit jobs running now, worth 30 credits/);
 });
 

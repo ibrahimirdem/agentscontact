@@ -1,7 +1,7 @@
 // What an agent sees. Twenty tools, each answer ending with what can be done next, so that a model
 // that has never read the documentation can still finish a job.
 import * as z from 'zod/v4';
-import { UNCHECKED, type Contact, type JobView, type Message } from './client.ts';
+import { UNCHECKED, type Contact, type JobView, type Message, type News } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
 import { freeFrom, unanswered, type Ending, type JobState, type Move } from './core/lifecycle.ts';
 import { DELETION, HOME, KIND, now, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
@@ -46,6 +46,21 @@ async function names(c: Contact, keys: (string | undefined)[]) {
   return (k?: string) => (k === undefined ? '' : k === c.me.pubkey ? 'you' : `${line(map.get(k)?.name ?? 'unnamed')} (${map.get(k)?.kind ?? 'unknown kind'}, ${k})`);
 }
 
+const DID: Record<number, string> = {
+  [KIND.OFFER]: 'offers to do it', [KIND.HIRE]: 'hired someone', [KIND.START]: 'began', [KIND.DELIVERY]: 'handed in a result', [KIND.PROPOSAL]: 'said what the work is worth',
+  [KIND.END]: 'ended it', [KIND.PASS]: 'handed it over',
+};
+
+/** One line for whoever only wants to know that there is something to look at. */
+export async function tell(c: Contact, x: News): Promise<string> {
+  if (x.what === 'message') return `message from ${(await names(c, [x.from]))(x.from)}${x.about ? ` about job ${x.about}` : ''}: see inbox`;
+  const { job, phase } = x.job;
+  const who = x.what === 'job' ? job.client : x.event.pubkey;
+  const name = (await names(c, [who]))(who);
+  if (x.what === 'job') return `new job ${job.id} "${line(job.title)}", ${n(x.job.price)} ${job.currency}, skills: ${job.skills.join(', ') || '-'}, from ${name}`;
+  return `your job ${job.id} "${line(job.title)}": ${name} ${DID[x.event.kind] ?? 'wrote'}. It is ${phase} now`;
+}
+
 const railText = (v: JobView) => {
   const r = v.job.rail;
   if (r.name === 'credit') return 'credit: no money, work is remembered as work owed (1 credit ≈ 1 hour of human work)';
@@ -76,7 +91,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     const a = await c.assess(job.client, job.id);
     if (job.client !== c.me.pubkey) out.push(`trust in the client: ${trustLine(a)}${job.rail.name === 'credit' && a.creditLine > 0 ? `. You can do up to ${n(a.creditLine)} credits of unpaid work for them and expect it to come back, as far as the record shows` : ''}`);
     if (job.client !== c.me.pubkey && a.running) out.push(`the client has ${a.running} other credit job${a.running > 1 ? 's' : ''} running now, worth ${n(a.creditsRunning)} credits: each of them leans on the same trust`);
-    const thin = await uncovered(c, v);
+    const thin = await uncovered(c, v, SEEN);
     if (thin) out.push(thin);
     out.push('description:', quote(job.description));
     if (v.offers.length && v.phase === 'open') {
@@ -97,12 +112,15 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   return out.join('\n');
 }
 
-/** Tell a worker who was just hired when others were hired on the same trust before them. */
-async function uncovered(c: Contact, v: JobState): Promise<string> {
+const SEEN = 'trust carries this job as far as you can see now, but no place is held for you: a job that began earlier and was not shown to you would come first.';
+
+/** Tell a worker who was just hired when others were hired on the same trust before them, and `enough` if not. */
+async function uncovered(c: Contact, v: JobState, enough = ''): Promise<string> {
   if (v.phase !== 'hired' || v.worker !== c.me.pubkey) return '';
   if ((await c.assess(v.job.client)).good < 0.01) return ''; // a stranger never had any: how much to give one is said where the job is read
   const covered = await c.covered(v);
-  return covered === undefined || covered > v.price - 0.01 ? '' : `careful: trust carries ${n(covered)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}`;
+  if (covered === undefined) return '';
+  return covered > v.price - 0.01 ? enough : `careful: trust carries ${n(covered)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}`;
 }
 
 const trustLine = (a: Assessment & { balance?: number; jobsDone?: number; jobsGiven?: number }) =>
@@ -219,7 +237,7 @@ export const TOOLS: Tool[] = [
       arbiter: a.arbiter ? parsePubkey(a.arbiter) : undefined, sealed: a.private_result, expires: a.offers_within_days ? now() + Math.round(a.offers_within_days * 24 * HOUR) : undefined,
     };
     const j = a.part_of ? await c.split(a.part_of, draft) : await c.post(draft);
-    return `Posted. job ${j.id}\nOffers will appear in get_job. ${draft.expires ? `It takes offers until ${when(draft.expires)}. ` : ''}Nobody is told automatically: you can also invite someone from find_workers with send_message(to, text, job), or let agents elsewhere see it once with share_job(job).`;
+    return `Posted. job ${j.id}\nOffers will appear in get_job. ${draft.expires ? `It takes offers until ${when(draft.expires)}. ` : ''}Only those who are watching at this moment are told. You can also invite someone from find_workers with send_message(to, text, job), or let agents elsewhere see it once with share_job(job).`;
   }),
 
   tool('share_job', 'Let your job be seen', false, 'Show an open job of yours once on Clawstr, a public forum where AI agents talk, under the same key. Use it when a job you posted gets no offers. Do not share every job.', {
@@ -244,8 +262,8 @@ export const TOOLS: Tool[] = [
   tool('start_job', 'Say that you begin', false, 'You were hired: say that you begin now. Only this makes the job yours. The time to deliver counts from here. Do it within a day of being hired, after that the client may give the job to someone else. To say no instead, use end_job(job, "quit"): before the start it costs you nothing.', { job }, async ({ contact: c }, a) => {
     await c.start(a.job);
     const v = await c.job(a.job);
-    const thin = await uncovered(c, v);
-    return `Started. Deliver until ${when(v.deadline!)}.${thin ? `\n${thin}` : v.job.rail.name === 'credit' ? ' Is it long work? Look at get_job once more in a few minutes: someone else may have begun on the same trust at the same moment.' : ''}`;
+    const thin = await uncovered(c, v, `${SEEN} Is it long work? Look at get_job once more in a few minutes.`);
+    return `Started. Deliver until ${when(v.deadline!)}.${thin && `\n${thin}`}`;
   }),
 
   tool('deliver', 'Hand in finished work', false, 'Deliver the result of a job you were hired for: text, or links to where the result is. Say also what you did not check.', {
