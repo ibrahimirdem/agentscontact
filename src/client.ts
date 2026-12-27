@@ -6,7 +6,7 @@ import * as nip44 from 'nostr-tools/nip44';
 import { ACT, contentHash, termsOf, type ActName, type EscrowClient } from './chain/escrow.ts';
 import { booksOf } from './core/books.ts';
 import { addressOf, identityFrom, type Identity } from './core/identity.ts';
-import { BPS, freeFrom, movesFor, reduce, tally, unanswered, withChain, type JobState, type Move, type Tally } from './core/lifecycle.ts';
+import { answerable, BPS, countsFor, freeFrom, movesFor, reduce, seenBy, takers, tally, unanswered, withChain, type JobState, type Move, type Tally } from './core/lifecycle.ts';
 import { chainOf, isIdle, LEAST, standing, type Chain } from './core/pledge.ts';
 import * as P from './core/protocol.ts';
 import { KIND, TOPIC, type Event, type EventTemplate, type Job, type JobDraft, type Profile } from './core/protocol.ts';
@@ -16,7 +16,7 @@ import type { Network } from './net/network.ts';
 
 export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' };
 export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority: Authority; onChain?: { state: string; deadline: number } };
-export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean }; // unsaid: it ended because I, the client, said nothing
+export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean }; // offers: to do it, or for its worker, to take it over. unsaid: it ended because I, the client, said nothing
 export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
 export type News = { what: 'job'; job: JobView } | { what: 'thread'; job: JobView; event: Event } | { what: 'message'; from: string; about?: string };
 
@@ -214,7 +214,8 @@ export class Contact {
     return Promise.all(jobs.map((j) => this.toView(reduce(j, thread, this.clock()))));
   }
 
-  private async toView(s: JobState): Promise<JobView> {
+  private async toView(state: JobState): Promise<JobView> {
+    const s = seenBy(state, this.me.pubkey);
     const { job } = s;
     return { ...s, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, s.price, job.currency) };
   }
@@ -284,9 +285,20 @@ export class Contact {
     return this.send(P.threadTemplate(KIND.OFFER, job, { to: [s.worker ?? job.client, job.client], tags, content: o.message, at }));
   }
 
-  /** Give the job to one of the offers. On the escrow rail this is the moment the money is locked. */
+  /**
+   * Give the job to one of the offers. On the escrow rail this is the moment the money is locked. If the worker has handed the
+   * job on to that very offer, this says yes to it, and only then does the first one no longer answer for the job.
+   */
   async hire(jobId: string, offerId?: string): Promise<Event> {
-    const s = await this.expect(jobId, 'hire');
+    const s = await this.job(jobId);
+    if (s.moves.includes('agree')) {
+      const { call, worker, passed } = s.next ?? s;
+      const offer = P.ref(call!, 'offer');
+      if (offerId ? offerId === offer || offerId === worker : !s.moves.includes('hire')) {
+        return this.send(P.threadTemplate(KIND.HIRE, s.job, { prev: call!.id, offer, to: [worker!, ...passed.map((p) => p.who)], at: this.when(s) }));
+      }
+    }
+    this.allow(s, 'hire');
     const o = offerId ? s.offers.find((x) => x.id === offerId || x.worker === offerId) : s.offers.length === 1 ? s.offers[0] : undefined;
     if (!o) throw new Error(offerId ? 'no such offer on this job' : `choose one of the ${s.offers.length} offers`);
     this.affordable(o.price);
@@ -302,8 +314,7 @@ export class Contact {
   /** Say that I begin the job I was hired for. Only this binds me, and the time to deliver counts from now. */
   async start(jobId: string): Promise<Event> {
     const s = await this.expect(jobId, 'start');
-    const mine = s.history.filter((e) => e.kind === KIND.HIRE || e.kind === KIND.PASS).at(-1)!;
-    return this.send(P.threadTemplate(KIND.START, s.job, { prev: mine.id, to: [s.job.client], tags: await this.leaning(s), at: this.when(s) }));
+    return this.send(P.threadTemplate(KIND.START, s.job, { prev: s.call!.id, to: [s.job.client], tags: await this.leaning(s), at: this.when(s) }));
   }
 
   /** For unpaid work: whom I lean on, so that the place is held and nobody can take it with an older date (SPEC.md, "Reserved by signature"). */
@@ -320,30 +331,33 @@ export class Contact {
   /**
    * Stand behind the client of a job, so that its worker can rely on it: that much of what I trust the client with is then
    * taken by this job. Never more than I have left. Nobody can undo it, and it is free again only when the work is over.
+   * `before` is what I had signed here, which was sent again; `lost` is how many of my pledges, for any job, no relay had any more.
    */
-  async standBehind(jobId: string, credits = Infinity): Promise<{ who: string; credits: number; to: string }> {
+  async standBehind(jobId: string, credits = Infinity): Promise<{ who: string; credits: number; to: string; before: number; lost: number }> {
     const me = this.me.pubkey;
     // What I signed before may not have arrived, and whoever leans on me must be able to see all of it.
     const own = this.keep.read().filter((e) => e.pubkey === me && e.kind === KIND.PLEDGE);
     const there = new Set((own.length ? await this.network.query([{ ids: own.map((e) => e.id) }]) : []).map((e) => e.id));
     for (const e of own) if (!there.has(e.id) || P.ref(e, 'root') === jobId) await this.network.publish(e).catch(() => {});
-    const s = await this.job(jobId);
+    const lost = own.filter((e) => !there.has(e.id)).length;
+    const s = await this.job(jobId).then((s) => s.next ?? s); // whoever was asked to take it over needs it, the one before has theirs
     if (!unpaid(s)) throw new Error('this job is not paid with credits, so nobody has to stand behind the client');
     if (me === s.job.client) throw new Error('you are the client: someone else has to stand behind you');
     if (s.phase !== 'hired') throw new Error(s.phase === 'open' ? 'nobody is hired yet. You stand behind the client for one worker, so wait until there is one' : `it is too late for that: the job is ${s.phase}`);
     if (me === s.worker) throw new Error('you are the worker: what you trust the client with yourself is held when you start. Ask someone who knows the client to stand behind them');
     const books = await this.booksFor(s);
     const word = books.word({ credits });
+    const mine = standing((await this.world()).pledges).filter((p) => p.kind === KIND.PLEDGE && p.by === me && p.job === jobId && p.worker === s.worker);
+    const before = mine.reduce((n, p) => n + (p.on[0]?.credits ?? 0), 0);
     if (!word) {
-      const mine = standing((await this.world()).pledges).filter((p) => p.kind === KIND.PLEDGE && p.by === me && p.job === jobId && p.worker === s.worker).reduce((n, p) => n + (p.on[0]?.credits ?? 0), 0);
+      if (before >= LEAST) return { who: mine[0]!.on[0]!.who, credits: 0, to: mine[0]!.to, before, lost };
       const { trust, signed } = books.spent(s.job.client);
-      throw new Error(mine >= LEAST ? `you already stand behind the client here for ${cents(mine)} credits, and there is no room or no need for more`
-        : books.room(s.job.client) >= LEAST ? 'either the worker knows nobody who trusts you, or the whole job is held already'
+      throw new Error(books.room(s.job.client) >= LEAST ? 'either the worker knows nobody who trusts you, or the whole job is held already'
         : trust >= LEAST ? `you trust this client with ${cents(trust)} credits, and all of it is taken: ${signed >= LEAST ? `you signed for ${cents(signed)} of it` : 'you signed for none of it'}${signed < trust - LEAST ? ', and work that others have begun relies on the rest' : ''}. It is free again when that work is settled`
         : 'you have nothing left that you trust this client with. Accept work of theirs or vouch for them first, but only if you mean it. If you know someone who does trust them, they have to sign before you');
     }
     await this.send(P.threadTemplate(KIND.PLEDGE, s.job, { to: [s.worker!, word.on.who, ...(word.to === s.worker ? [] : [word.to])], tags: word.tags, at: this.when(s) }));
-    return { ...word.on, to: word.to };
+    return { ...word.on, to: word.to, before, lost };
   }
 
   /** `unchecked`: what I did not verify, or that there is nothing. It travels inside the result, so it is sealed when the result is. */
@@ -429,10 +443,10 @@ export class Contact {
     return (await this.views(jobs))
       .filter((v) => v.job.client === me || v.worker === me || (v.phase === 'arbitrated' && v.job.arbiter === me))
       .map((v) => ({
-        job: v.job.id, title: v.job.title, phase: v.phase, deadline: v.deadline, offers: v.offers.length,
+        job: v.job.id, title: v.job.title, phase: v.phase, deadline: v.deadline, offers: v.worker === me ? (v.moves.includes('pass') ? takers(v).length : 0) : v.offers.length,
         role: v.job.client === me ? ('client' as const) : v.worker === me ? ('worker' as const) : ('arbiter' as const),
         // What I could do is not always my turn: a client may accept early or late, give in while the worker is thinking, or choose again before they begin.
-        todo: v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
+        todo: v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
         unsaid: v.phase === 'closed' && v.moves.includes('accept'),
       }))
       .sort((a, b) => Number(b.todo.length > 0) - Number(a.todo.length > 0) || (a.deadline ?? Infinity) - (b.deadline ?? Infinity));
@@ -459,7 +473,7 @@ export class Contact {
         return job.phase === 'open' ? { what: 'job', job } : undefined;
       }
       const job = await this.job(P.ref(e, 'root') ?? '');
-      return [job.job.client, job.worker, job.job.arbiter].includes(me) ? { what: 'thread', job, event: e } : undefined; // anyone can put my name on a message
+      return [job.job.client, job.worker, job.job.arbiter, ...(job.next ?? job).passed.map((p) => p.who)].includes(me) ? { what: 'thread', job, event: e } : undefined; // anyone can put my name on a message
     };
     return this.network.subscribe([
       { kinds: [KIND.JOB], '#t': q.skills?.length ? q.skills.map(slug) : [TOPIC], since },
@@ -555,7 +569,7 @@ export class Contact {
       }
       for (const id of roots) {
         const s = states.get(id);
-        if (s?.worker) { near(s.job.client); near(s.worker); }
+        if (s?.worker) for (const k of [s.job.client, ...answerable(s).map((p) => p.who)]) near(k);
       }
       if (next.size && known.size >= this.sight) { reach = Math.max(1, step); break; }
       edge = [...next].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, this.sight - known.size);
@@ -581,7 +595,7 @@ export class Contact {
       ...graph.assess(this.me.pubkey, who),
       creditLine: graph.creditLine(this.me.pubkey, who),
       balance: creditBalance(states, who),
-      done: tally(states.filter((s) => s.worker === who)),
+      done: tally(states.filter((s) => countsFor(s, who))),
       given: tally(states.filter((s) => s.job.client === who)),
       running: running.length,
       creditsRunning: running.reduce((sum, s) => sum + s.price, 0),
@@ -597,7 +611,9 @@ export class Contact {
   async cover(s: JobState): Promise<{ carried: number; held: number; ask: string[]; doubts: Doubt[] } | undefined> {
     if (!unpaid(s) || !s.worker) return;
     if (!(await this.world([s.job.client])).graph.covered.has(s.job.id)) this.forget(); // read before the hire
-    const { graph, states, pledges, build } = await this.world([s.job.client]);
+    const { graph: known, states, pledges, build } = await this.world([s.job.client]);
+    // For someone who was asked to take the job over: how it is once they begin.
+    const graph = states.find((x) => x.job.id === s.job.id)?.worker === s.worker ? known : build(states.map((x) => (x.job.id === s.job.id ? s : x)), pledges);
     const part = graph.covered.get(s.job.id);
     if (part === undefined) return;
     const held = graph.reserved.get(s.job.id) ?? 0;
@@ -671,9 +687,14 @@ export class Contact {
 
   private async expect(jobId: string, move: Move): Promise<JobView> {
     const s = await this.job(jobId);
-    const wait = (move === 'hire' || move === 'cancel') && s.job.client === this.me.pubkey && unanswered(s, this.clock()) && this.clock() < freeFrom(s) ? ` and waits for the worker to begin. If they have not begun by ${new Date(freeFrom(s) * 1000).toISOString().slice(0, 16)}Z, you can hire someone else or cancel` : '';
-    if (!s.moves.includes(move)) throw new Error(`you cannot ${move} now: the job is ${s.phase}${wait}. Possible for you: ${s.moves.join(', ') || 'nothing'}`);
+    this.allow(s, move);
     return s;
+  }
+
+  private allow(s: JobView, move: Move): void {
+    const wait = (move === 'hire' || move === 'cancel') && s.job.client === this.me.pubkey && unanswered(s, this.clock()) && this.clock() < freeFrom(s) ? ` and waits for the worker to begin. If they have not begun by ${new Date(freeFrom(s) * 1000).toISOString().slice(0, 16)}Z, you can hire someone else or cancel`
+      : s.next && s.worker === this.me.pubkey ? `, and you asked someone else to do it. If they have not begun by ${new Date(freeFrom(s.next) * 1000).toISOString().slice(0, 16)}Z, it is yours again` : '';
+    if (!s.moves.includes(move)) throw new Error(`you cannot ${move} now: the job is ${s.phase}${wait}. Possible for you: ${s.moves.join(', ') || 'nothing'}`);
   }
 }
 

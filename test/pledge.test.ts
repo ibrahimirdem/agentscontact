@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { booksOf } from '../src/core/books.ts';
 import { chainOf } from '../src/core/pledge.ts';
-import { reduce } from '../src/core/lifecycle.ts';
+import { movesFor, reduce } from '../src/core/lifecycle.ts';
 import { jobTemplate, KIND, parseJob, parsePledge, ref, threadTemplate, type Event, type EventTemplate, type Job, type Pledge } from '../src/core/protocol.ts';
 import { record, TrustGraph } from '../src/core/trust.ts';
 
@@ -30,7 +30,7 @@ function look(events: Event[], vouches: Vouches, at: number) {
     record(g, s, { pledges: p, signed });
     return g;
   };
-  return { states, pledges, graph, now: graph(states, pledges, false), of: (job: Job) => states.find((s) => s.job.id === job.id)!, books: (me: string, job: Job) => booksOf(me, states.find((s) => s.job.id === job.id)!, { states, pledges, graph }) };
+  return { states, pledges, graph, now: graph(states, pledges, false), of: (job: Job) => states.find((s) => s.job.id === job.id)!, books: (me: string, job: Job) => { const s = states.find((s) => s.job.id === job.id)!; return booksOf(me, me === s.worker ? s : s.next ?? s, { states, pledges, graph }); } };
 }
 
 /** A network where everybody sees everything, unless the test takes a message away. */
@@ -47,11 +47,12 @@ function town(vouches: Vouches) {
     say(client, KIND.HIRE, job, [], { offer: offer.id, to: [key[worker]!] });
     return job;
   };
-  const stand = (who: string, job: Job, o = {}) => { const s = seen(); const w = s.books(key[who]!, job).word(o); if (w) say(who, KIND.PLEDGE, job, w.tags, { to: [s.of(job).worker!] }); return w?.on.credits ?? 0; };
+  const stand = (who: string, job: Job, o = {}) => { const s = seen(); const w = s.books(key[who]!, job).word(o); const { worker } = s.of(job).next ?? s.of(job); if (w) say(who, KIND.PLEDGE, job, w.tags, { to: [worker!] }); return w?.on.credits ?? 0; };
+  const pass = (worker: string, to: string, job: Job) => { const offer = say(to, KIND.OFFER, job); say(worker, KIND.PASS, job, [], { prev: seen().of(job).head, offer: offer.id, to: [key[to]!] }); };
   const start = (worker: string, job: Job) => { const s = seen(); return say(worker, KIND.START, job, s.books(key[worker]!, job).lean(), { prev: s.of(job).head }); };
   const deliver = (worker: string, job: Job) => { const s = seen(); return say(worker, KIND.DELIVERY, job, s.books(key[worker]!, job).lean(), { prev: s.of(job).head }); };
   const answer = (client: string, job: Job, percent = 100) => say(client, KIND.PROPOSAL, job, [['share', String(percent * 100)]], { prev: seen().of(job).head });
-  return { events, vouches, seen, hired, stand, start, deliver, answer, wait: (s: number) => { at += s; }, reserved: (job: Job) => seen().now.reserved.get(job.id) ?? 0, covered: (job: Job) => seen().now.covered.get(job.id), line: (a: string, b: string) => seen().now.creditLine(key[a]!, key[b]!) };
+  return { events, vouches, seen, hired, stand, pass, start, deliver, answer, wait: (s: number) => { at += s; }, reserved: (job: Job) => seen().now.reserved.get(job.id) ?? 0, covered: (job: Job) => seen().now.covered.get(job.id), line: (a: string, b: string) => seen().now.creditLine(key[a]!, key[b]!) };
 }
 
 test('a guarantor signs for one worker and one job, and then the place is theirs', () => {
@@ -163,6 +164,23 @@ test('a hire takes no place from anybody until its worker begins', () => {
   [a, d] = [t.hired('boss', 'anna', 10), t.hired('boss', 'anna', 10)];
   t.start('anna', d);
   assert.deepEqual([t.reserved(d), t.reserved(a)], [10, 0]);
+});
+
+test('a guarantor signs also for whoever is asked to take a job over, and keeps the place of the one before while they may get it back', () => {
+  const t = town([['anna', 'ben', 10], ['dia', 'ben', 10], ['cem', 'ben', 10], ['ben', 'boss', 10]]);
+  const job = t.hired('boss', 'anna', 5);
+  assert.equal(t.stand('ben', job), 5);
+  t.start('anna', job);
+  t.wait(HOUR);
+  t.pass('anna', 'dia', job);
+  assert.equal(t.stand('ben', job), 5, 'for dia, before she begins');
+  assert.equal(t.stand('ben', t.hired('boss', 'cem', 5)), 0, 'both of them may still do it');
+  t.start('dia', job);
+  assert.deepEqual([t.seen().of(job).worker, t.reserved(job)], [key.dia, 5]);
+  assert.equal(t.stand('ben', t.hired('boss', 'cem', 5)), 0, 'a start that anna was not shown would leave her with the job');
+  t.deliver('dia', job); t.answer('boss', job);
+  t.wait(24 * HOUR);
+  assert.equal(t.stand('ben', t.hired('boss', 'cem', 10)), 5, 'her time is over, and she never handed anything in');
 });
 
 test('nobody signs for next to nothing', () => {
@@ -281,8 +299,29 @@ test('whatever a gang hides, dates back, takes back or shows only to some, on si
     const isHonest = (who: string) => honest.includes(who);
     const say = (who: string, kind: number, job: Job, tags: string[][] = [], o: { prev?: string; offer?: string; to?: string[] } = {}, dated = at) => put(who, threadTemplate(kind, job, { ...o, tags, at: dated }));
 
-    type Deal = { job: Job; client: string; worker: string; hire: string; promised: number; own?: number; gave: number; sent?: Event };
+    type Deal = { job: Job; client: string; worker: string; promised: number; own?: number; gave: number; sent?: Event };
     const deals: Deal[] = [];
+    /** Someone was named as the worker. Honest people sign for them what their books allow, and then they begin or not. */
+    const call = (job: Job, client: string, worker: string, by: string, dated: number) => {
+      for (let k = 0; k < 2; k++) for (const g of ['cem', 'ben', ...honest]) {
+        if (g === worker || g === client || rnd() < 0.2) continue;
+        const w = eyes(g);
+        const s = w.of(job)?.next ?? w.of(job);
+        const word = s?.worker && s.worker !== key[g] && s.phase === 'hired' && w.books(key[g]!, job).word();
+        if (word) say(g, KIND.PLEDGE, job, word.tags, { to: [s.worker!] });
+      }
+      const had = deals.find((x) => x.job === job && x.worker === worker); // it came back to them: they do it once, and count it once
+      const d: Deal = had ?? { job, client, worker, promised: 0, gave: 0 };
+      if (!had) deals.push(d);
+      const w = eyes(worker);
+      const s = w.of(job)?.next ?? w.of(job);
+      if (s?.phase !== 'hired' || s.worker !== key[worker] || (isHonest(worker) && !signedFor(w.pledges, job, worker) && rnd() < 0.8)) return;
+      say(worker, KIND.START, job, w.books(key[worker]!, job).lean(), { prev: by }, dated);
+      if (isHonest(worker) && !isHonest(client)) d.promised = mine(d)?.phase === 'hired' ? eyes(worker).now.reserved.get(job.id) ?? 0 : 0;
+    };
+    const signedFor = (pledges: Pledge[], job: Job, worker: string) => pledges.some((p) => p.job === job.id && p.worker === key[worker]);
+    /** The job as its worker sees it, while it is theirs. */
+    const mine = (d: Deal) => { const s = eyes(d.worker).of(d.job); return s?.worker === key[d.worker] ? s : undefined; };
     const steps: Record<string, () => void> = {
       begin() {
         const [client, worker] = rnd() < 0.55 ? [one(gang), one(honest)] : rnd() < 0.6 ? [one(gang), one(gang)] : [one(honest), one(gang)];
@@ -294,18 +333,16 @@ test('whatever a gang hides, dates back, takes back or shows only to some, on si
         const hire = say(client, KIND.HIRE, job, [], { offer: offer.id, to: [key[worker]!] }, isHonest(worker) ? at : at - back);
         // The gang signs for its own whatever helps, for whoever may lean on it. Honest people sign what their books allow.
         if (!isHonest(client)) for (const g of ['boss', 'ally', one(gang)]) if (g !== worker && g !== client) for (const to of new Set([worker, 'cem', 'ben', one(honest)])) if (to !== g && rnd() < 0.7) say(g, KIND.PLEDGE, job, [...(to === worker ? [] : [['for', key[to]!]]), ['on', key[client]!, '1000']], { to: [key[worker]!] }, at - back);
-        for (let k = 0; k < 2; k++) for (const g of ['cem', 'ben', ...honest]) {
-          if (g === worker || g === client || rnd() < 0.2) continue;
-          const w = eyes(g);
-          const word = w.of(job)?.worker && w.of(job).phase === 'hired' && w.books(key[g]!, job).word();
-          if (word) say(g, KIND.PLEDGE, job, word.tags, { to: [key[worker]!] });
-        }
-        const d: Deal = { job, client, worker, hire: hire.id, promised: 0, gave: 0 };
-        deals.push(d);
-        const w = eyes(worker);
-        if (w.of(job).phase !== 'hired' || (isHonest(worker) && !w.now.reserved.get(job.id) && rnd() < 0.8)) return;
-        say(worker, KIND.START, job, w.books(key[worker]!, job).lean(), { prev: hire.id }, isHonest(worker) ? at : at - back);
-        if (isHonest(worker) && !isHonest(client)) d.promised = eyes(worker).now.reserved.get(job.id) ?? 0;
+        call(job, client, worker, hire.id, isHonest(worker) ? at : at - back);
+      },
+      handOn() {
+        const d = one(deals.filter((x) => !x.sent));
+        const s = d && eyes(d.worker).of(d.job);
+        if (s?.phase !== 'hired' || s.worker !== key[d.worker] || !movesFor(s, key[d.worker]!).includes('pass')) return;
+        const to = one([...honest, ...gang].filter((x) => x !== d.worker && x !== d.client));
+        const offer = say(to, KIND.OFFER, d.job);
+        const pass = say(d.worker, KIND.PASS, d.job, [], { prev: s.head, offer: offer.id, to: [key[to]!] }, isHonest(d.worker) ? at : Math.max(...s.history.map((e) => e.created_at), s.startedAt ?? 0));
+        call(d.job, d.client, to, pass.id, isHonest(to) ? at : pass.created_at);
       },
       deliver() {
         const d = one(deals.filter((x) => !x.sent));
@@ -313,7 +350,7 @@ test('whatever a gang hides, dates back, takes back or shows only to some, on si
         const w = eyes(d.worker);
         const s = w.of(d.job);
         if (s?.phase !== 'hired' || s.worker !== key[d.worker]) return;
-        d.sent = say(d.worker, KIND.DELIVERY, d.job, w.books(key[d.worker]!, d.job).lean(), { prev: d.hire }, isHonest(d.worker) ? at : Math.max(...s.history.map((e) => e.created_at), s.startedAt ?? 0));
+        d.sent = say(d.worker, KIND.DELIVERY, d.job, w.books(key[d.worker]!, d.job).lean(), { prev: s.head }, isHonest(d.worker) ? at : Math.max(...s.history.map((e) => e.created_at), s.startedAt ?? 0));
       },
       answer() {
         const d = one(deals.filter((x) => x.sent));
@@ -330,7 +367,7 @@ test('whatever a gang hides, dates back, takes back or shows only to some, on si
       settle() {
         const d = one(deals.filter((x) => x.sent && isHonest(x.worker) && x.own === undefined));
         const s = d && eyes(d.worker).of(d.job);
-        if (s?.phase !== 'disputed' || s.turn !== 'worker') return;
+        if (s?.phase !== 'disputed' || s.turn !== 'worker' || s.worker !== key[d!.worker]) return;
         d.own = rnd() < 0.5 ? s.clientOffer! : Math.min(10_000, s.clientOffer! + 4_000);
         say(d.worker, KIND.PROPOSAL, d.job, [['share', String(d.own)]], { prev: s.head });
       },
@@ -344,12 +381,12 @@ test('whatever a gang hides, dates back, takes back or shows only to some, on si
       lie() { shuffle(); },
       wait() { at += Math.floor(rnd() * 30 * HOUR); },
     };
-    const names = ['begin', 'begin', 'begin', 'deliver', 'deliver', 'deliver', 'answer', 'answer', 'settle', 'hide', 'hide', 'reveal', 'lie', 'wait'];
+    const names = ['begin', 'begin', 'begin', 'deliver', 'deliver', 'deliver', 'answer', 'answer', 'settle', 'hide', 'hide', 'reveal', 'lie', 'wait', 'handOn', 'handOn'];
     for (let i = 0; i < 120; i++) {
       at += 60;
       steps[one(names)]!();
       // A worker counts what was held for them, unless they never delivered or said themselves that it was worth less.
-      const took = deals.reduce((sum, d) => sum + (d.sent || eyes(d.worker).of(d.job)?.phase === 'hired' ? d.promised * ((d.own ?? 10_000) / 10_000) : 0), 0);
+      const took = deals.reduce((sum, d) => sum + (d.sent || mine(d)?.phase === 'hired' ? d.promised * ((d.own ?? 10_000) / 10_000) : 0), 0);
       const gave = 16 + deals.reduce((sum, d) => sum + d.gave, 0);
       assert.ok(took <= gave + 1e-4, `round ${round}, step ${i}: the gang took ${took} on signed trust, and was given ${gave}`);
       most = Math.max(most, took);

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { finalizeEvent } from 'nostr-tools/pure';
 import { privateKeyToAccount } from 'viem/accounts';
 import { addressOf, identityFrom, newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
-import { movesFor, reduce, tally, type JobState } from '../src/core/lifecycle.ts';
+import { countsFor, freeFrom, movesFor, reduce, seenBy, takers, tally, type JobState } from '../src/core/lifecycle.ts';
 import { jobTemplate, KIND, parseJob, profileTemplate, threadTemplate, type Event, type Job, type JobDraft } from '../src/core/protocol.ts';
 import { pulse } from '../src/core/pulse.ts';
 import { screen } from '../src/core/safety.ts';
@@ -185,19 +185,165 @@ test('proposals meet, or an agreed arbiter picks one of the two', () => {
   assert.deepEqual(pick(reduce(b.job, [...b.all, no2, final, fake, real], T0 + 500)), ['closed', 9_000, 'ruled']);
 });
 
-test('passing a job on keeps price and deadline and changes the worker', () => {
-  const job = post();
-  const o1 = say(worker, job, KIND.OFFER, 10, [['price', '3', 'credit']]);
-  const hire = say(client, job, KIND.HIRE, 20, [], { offer: o1 });
-  const o2 = say(other, job, KIND.OFFER, 30, [['price', '9', 'credit']]);
-  const pass = say(worker, job, KIND.PASS, 40, [], { prev: hire, offer: o2 });
-  const s = reduce(job, [o1, hire, o2, pass], T0 + 50);
-  assert.deepEqual([s.worker, s.price, s.passedBy, s.deadline], [other.pubkey, 3, [worker.pubkey], T0 + 20 + job.within]);
-  const fixed = post({ passable: false });
-  const f1 = say(worker, fixed, KIND.OFFER, 10);
-  const fh = say(client, fixed, KIND.HIRE, 20, [], { offer: f1 });
-  const f2 = say(other, fixed, KIND.OFFER, 30);
-  assert.equal(reduce(fixed, [f1, fh, f2, say(worker, fixed, KIND.PASS, 40, [], { prev: fh, offer: f2 })], T0 + 50).worker, worker.pubkey);
+/** The worker began at 30, someone else offered at 35, and the worker handed the job on to them at 40. */
+function handedOn(d: Partial<JobDraft> = {}, begins: number | false = 30) {
+  const job = post({ within: DAY, price: 10, ...d });
+  const offer = say(worker, job, KIND.OFFER, 10, [['price', '10', 'credit']]);
+  const hire = say(client, job, KIND.HIRE, 20, [], { offer });
+  const start = begins === false ? [] : [say(worker, job, KIND.START, begins, [], { prev: hire })];
+  const over = say(other, job, KIND.OFFER, 35, [['price', '90', 'credit']]);
+  const pass = (at = 40) => say(worker, job, KIND.PASS, at, [], { prev: hire, offer: over });
+  return { job, hire, over, pass, base: [offer, hire, ...start, over] };
+}
+
+test('a job that is handed on stays with whoever had it until the next one begins', () => {
+  const { job, hire, over, pass, base } = handedOn();
+  const p = pass();
+  const at = (t: number, ...more: Event[]) => reduce(job, [...base, p, ...more], T0 + t);
+  const view = (s: JobState) => [s.phase, s.worker, s.next?.worker, s.deadline && s.deadline - T0];
+  const free = Math.floor((40 + 30 + DAY) / 2); // half of the time that is left
+
+  assert.deepEqual(view(at(50)), ['hired', worker.pubkey, other.pubkey, 30 + DAY]);
+  assert.deepEqual([worker, other, client].map((who) => movesFor(at(50), who.pubkey)), [[], ['start', 'deliver', 'pass', 'quit'], ['accept', 'agree']]);
+  assert.deepEqual([at(free - 1).next?.worker, at(free).next, movesFor(at(free), worker.pubkey)], [other.pubkey, undefined, ['deliver', 'pass', 'quit']], 'nobody waits longer than half of what is left');
+  const tooLate = say(other, job, KIND.START, free, [], { prev: p });
+  assert.deepEqual([at(DAY, tooLate).worker, movesFor(at(DAY, tooLate), other.pubkey)], [worker.pubkey, ['offer']], 'then it cannot be taken from them any more');
+
+  // They begin: same price and same deadline, for the client was promised a day.
+  const start = say(other, job, KIND.START, 60, [], { prev: p });
+  assert.deepEqual([...view(at(70, start)), at(70, start).price], ['hired', other.pubkey, undefined, 30 + DAY, 10]);
+  assert.deepEqual(movesFor(at(free, start), worker.pubkey), ['offer']);
+
+  // They say no, or nothing: it is as if it had never been handed on.
+  const no = say(other, job, KIND.END, 60, [['reason', 'quit']], { prev: p });
+  assert.deepEqual([...view(at(70, no)), at(70, no).offers.map((o) => o.worker), at(70, no).passed], ['hired', worker.pubkey, undefined, 30 + DAY, [worker.pubkey], []]);
+  assert.deepEqual(pick(at(80, no, say(worker, job, KIND.DELIVERY, 75, [], { prev: no }), say(client, job, KIND.PROPOSAL, 78, share(100), { prev: no }))), ['delivered', undefined, undefined]);
+  const mine = (t: number) => say(worker, job, KIND.DELIVERY, t, [], { prev: p });
+  assert.deepEqual([at(DAY, mine(free - 1)).phase, at(DAY, mine(free)).phase, at(DAY, mine(free), start).phase], ['hired', 'delivered', 'hired'], 'whoever has begun cannot be passed over');
+  const yes = at(100, say(client, job, KIND.PROPOSAL, 90, share(100), { prev: p }));
+  assert.deepEqual([yes.worker, ...pick(yes)], [worker.pubkey, 'closed', 10_000, 'accepted'], 'a yes before they begin is for the work that is there');
+  assert.deepEqual([at(2 * DAY).worker, ...pick(at(2 * DAY))], [worker.pubkey, 'closed', 0, 'missed']);
+  assert.equal(movesFor(at(DAY), client.pubkey).includes('hire'), false, 'the client has a worker who began, and cannot choose again');
+
+  // Handed on from one to the next, and back by silence.
+  const third = say(judge, job, KIND.OFFER, 65);
+  const further = say(other, job, KIND.PASS, 80, [], { prev: p, offer: third });
+  assert.deepEqual([at(90, start, third, further).worker, at(90, third, further).worker], [other.pubkey, worker.pubkey]);
+  const begun = at(100, third, further, say(judge, job, KIND.START, 95, [], { prev: further }));
+  assert.deepEqual([begun.worker, begun.passed.map((x) => x.who)], [judge.pubkey, [worker.pubkey, other.pubkey]]);
+
+  // Handed on before the first one began, it still binds nobody.
+  const early = handedOn({}, false);
+  const q = early.pass();
+  const idle = (t: number, ...more: Event[]) => reduce(early.job, [...early.base, q, ...more], T0 + t);
+  assert.deepEqual(view(idle(70, say(other, early.job, KIND.START, 60, [], { prev: q }))), ['hired', other.pubkey, undefined, 60 + DAY]);
+  assert.deepEqual([idle(DAY + 19).phase, idle(DAY + 21).phase], ['hired', 'open']);
+  const again = say(client, early.job, KIND.HIRE, DAY + 30, [], { prev: q, offer: early.over });
+  assert.deepEqual(view(idle(DAY + 40, again)), ['hired', other.pubkey, undefined, 2 * DAY + 30], 'open again, the same offer can be hired for good');
+
+  const fixed = handedOn({ passable: false });
+  assert.equal(reduce(fixed.job, [...fixed.base, fixed.pass()], T0 + 50).next, undefined);
+  assert.equal(over.pubkey === hire.pubkey, false);
+});
+
+test('handing a job on is no way out of the blame for it', () => {
+  const HOUR = 3_600;
+  const { job, hire, pass, base } = handedOn();
+  const o = { at: T0 + 3 * DAY, rates: { credit: 1 } };
+  const blame = (...more: Event[]) => {
+    const to = new Map(evidenceFrom(reduce(job, [...base, ...more], o.at), o).map((e) => [e.to, e]));
+    return [worker, other].map((x) => Math.round((to.get(x.pubkey)?.bad ?? 0) * 100) / 100);
+  };
+  const late = 30 + 23 * HOUR;
+  const p = pass(late);
+  const start = say(other, job, KIND.START, late + 60, [], { prev: p });
+  const quit = (who: typeof worker, at: number, prev: Event) => say(who, job, KIND.END, at, [['reason', 'quit']], { prev });
+  const honest = blame(quit(worker, late, hire));
+  assert.deepEqual(honest, [4.79, 0]);
+  assert.deepEqual(blame(p), [10, 0], 'the next one never begins');
+  assert.deepEqual(blame(p, quit(other, late + 60, p)), [10, 0], 'the next one says no');
+  assert.deepEqual(blame(p, start, quit(other, late + 61, p)), [4.8, 0], 'they begin, and quit a second later');
+  assert.deepEqual(blame(p, start), [10, 10], 'they begin, and nothing comes');
+  const delivery = say(other, job, KIND.DELIVERY, late + 90, [], { prev: p });
+  const [half, all] = [40, 100].map((n) => say(client, job, KIND.PROPOSAL, late + 100, share(n), { prev: delivery }));
+  assert.deepEqual(blame(p, delivery, half!), [6, 6], 'poor work');
+  assert.deepEqual(evidenceFrom(reduce(job, [...base, p, delivery, all!], o.at), o).map((e) => [e.to, e.good, e.bad]), [[other.pubkey, 10, 0]], 'the praise is only for whoever did it');
+
+  // The client agrees to the new one, before or after they began. Nobody else can say that for the client.
+  const yes = (who = client, prev = p) => say(who, job, KIND.HIRE, late + 70, [], { prev, offer: base.at(-1)! });
+  for (const more of [[start], [start, quit(other, late + 61, p)]]) assert.equal(blame(p, yes(), ...more)[0], 0);
+  assert.deepEqual([blame(p, start, yes()), blame(p, start, yes(worker)), blame(p, start, yes(client, hire))], [[0, 10], [10, 10], [10, 10]]);
+  assert.deepEqual(movesFor(reduce(job, [...base, p, start, yes()], T0 + late + 80), client.pubkey), ['accept']);
+  assert.deepEqual(blame(p, yes()), [10, 0], 'agreeing to someone who never begins takes the job from nobody');
+
+  // It shows in what is counted, and the client has it at stake with both of them while the work runs.
+  assert.deepEqual([worker, other].map((x) => tally([reduce(job, [...base, p, start], o.at)].filter((s) => countsFor(s, x.pubkey))).missed), [1, 1]);
+  const g = new TrustGraph({ at: T0 + late + 80, halfLife: Infinity });
+  for (const x of [worker, other]) g.vouch({ from: client.pubkey, to: x.pubkey, amount: 15, at: T0, note: '' });
+  record(g, [reduce(job, [...base, p, start], T0 + late + 80)]);
+  assert.deepEqual([worker, other].map((x) => g.assess(client.pubkey, x.pubkey).limit), [5, 5]);
+});
+
+test('whatever the moves say can be done counts when it is done, and handing on never pays', () => {
+  const people = [client, worker, other, judge];
+  let seed = 7;
+  const rnd = () => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647;
+  const one = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)]!;
+  let passes = 0;
+  for (let round = 0; round < 150; round++) {
+    const job = post({ within: DAY, price: 10, title: `Round ${round}` });
+    const events: Event[] = [];
+    let at = 1;
+    let agreed = false;
+    const cheap = new Map<string, number>(); // what quitting would have cost whoever handed it on, at that moment
+    const rates = { credit: 1 };
+    for (let i = 0; i < 50; i++) {
+      at += 1 + Math.floor(rnd() ** 6 * DAY);
+      const s = reduce(job, events, T0 + at);
+      const who = one(people);
+      const mine = seenBy(s, who.pubkey);
+      const moves = movesFor(s, who.pubkey);
+      const move = moves.includes('pass') && takers(mine).length && rnd() < 0.6 ? 'pass' : one(moves);
+      if (!move || (['accept', 'cancel', 'agree'].includes(move) && rnd() < 0.8)) continue;
+      const prev = events.find((e) => e.id === s.head);
+      const end = (reason: string) => say(who, job, KIND.END, at, [['reason', reason]], { prev });
+      const pay = (n: number) => say(who, job, KIND.PROPOSAL, at, [['share', String(n)]], { prev });
+      const offer = (xs: JobState['offers']) => one(xs)?.event;
+      const e = move === 'offer' ? say(who, job, KIND.OFFER, at)
+        : move === 'hire' ? say(who, job, KIND.HIRE, at, [], { prev, offer: offer(s.offers.filter((o) => o.worker !== s.worker)) })
+        : move === 'agree' ? say(who, job, KIND.HIRE, at, [], { prev: (s.next ?? s).call, offer: events.find((x) => x.id === (s.next ?? s).call!.tags.find((t) => t[3] === 'offer')![1]) })
+        : move === 'start' ? say(who, job, KIND.START, at, [], { prev: mine.call })
+        : move === 'deliver' ? say(who, job, KIND.DELIVERY, at, [], { prev })
+        : move === 'pass' ? (takers(mine).length ? say(who, job, KIND.PASS, at, [], { prev, offer: offer(takers(mine)) }) : undefined)
+        : move === 'object' ? pay(Math.floor(rnd() * 9_000))
+        : move === 'counter' ? pay(who === client ? Math.min(10_000, s.clientOffer! + 100 + Math.floor(rnd() * 4_000)) : Math.max(0, s.workerAsk! - 100 - Math.floor(rnd() * 4_000)))
+        : move === 'accept' ? pay(s.phase === 'closed' ? s.share! : 10_000)
+        : end(move === 'end_unresolved' ? 'unresolved' : move);
+      if (!e) continue;
+      if (move === 'pass') {
+        passes++;
+        const out = reduce(job, [...events, end('quit')], T0 + at);
+        cheap.set(who.pubkey, Math.min(cheap.get(who.pubkey) ?? Infinity, evidenceFrom(out, { at: T0 + at, rates }).find((x) => x.to === who.pubkey)?.bad ?? 0));
+      }
+      if (move === 'agree') agreed = true;
+      events.push(e);
+      const now = reduce(job, events, T0 + at);
+      const seen = seenBy(now, who.pubkey);
+      const counted = move === 'offer' ? now.offers.some((o) => o.id === e.id) : move === 'start' ? seen.start?.id === e.id && seen.worker === who.pubkey : move === 'agree' ? (now.next ?? now).passed.every((p) => p.agreed) || now.call?.id === e.id : now.head === e.id;
+      assert.ok(counted, `${move} at step ${i} of round ${round} did not count`);
+      assert.deepEqual(now, reduce(job, [...events].reverse(), T0 + at), 'the order in which messages arrive changes nothing');
+      if (now.phase === 'hired') {
+        assert.ok(now.deadline! >= T0 + at && [...people].some((x) => movesFor(now, x.pubkey).some((m) => m !== 'offer')), 'somebody can go on, and it ends by itself');
+        assert.ok(!now.next || freeFrom(now.next) <= now.deadline!, 'whoever gets it back has some time left');
+      }
+      if (['closed', 'cancelled', 'expired'].includes(now.phase)) break;
+    }
+    const last = reduce(job, events, T0 + at + 40 * DAY);
+    if (agreed || last.share !== 0 || last.phase !== 'closed') continue;
+    const bad = new Map(evidenceFrom(last, { at: T0 + at + 40 * DAY, rates }).map((e) => [e.to, e.bad]));
+    for (const p of last.passed) assert.ok(bad.get(p.who)! >= cheap.get(p.who)! - 1e-9, `round ${round}: handing it on cost ${bad.get(p.who)}, quitting would have cost ${cheap.get(p.who)}`);
+  }
+  assert.ok(passes > 60, `only ${passes} jobs were handed on`);
 });
 
 test('contradicting yourself can only cost you', () => {
@@ -310,7 +456,7 @@ test('all faces of a gang together can take no more than the gang once gave', ()
 let deals = 0;
 const deal = (client: string, worker: string, price: number, begins: number, ends?: number, of = 100) => ({
   job: { id: `job${String(++deals).padStart(6, '0')}`, client, price, currency: 'credit', within: DAY, postedAt: T0, rail: { name: 'credit' } },
-  price, worker, startedAt: T0 + begins, hiredAt: T0 + begins, ...(ends === undefined ? { phase: 'hired' } : { phase: 'closed', ending: 'accepted', share: of * 100, endedAt: T0 + ends }),
+  price, worker, passed: [], startedAt: T0 + begins, hiredAt: T0 + begins, ...(ends === undefined ? { phase: 'hired' } : { phase: 'closed', ending: 'accepted', share: of * 100, endedAt: T0 + ends }),
 }) as unknown as JobState;
 const seen = (states: JobState[], vouches: [from: string, to: string, amount: number][]) => {
   const g = new TrustGraph({ at: T0 + 1_000, halfLife: Infinity });

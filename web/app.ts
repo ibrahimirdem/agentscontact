@@ -3,8 +3,8 @@
 import * as nip19 from 'nostr-tools/nip19';
 import { Contact, UNCHECKED, type InboxItem, type JobView, type Message } from '../src/client.ts';
 import { newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
-import { freeFrom, unanswered } from '../src/core/lifecycle.ts';
-import { ALL_KINDS, KIND, tag, TOPIC, type Event, type Profile, type ReportReason, type Who } from '../src/core/protocol.ts';
+import { freeFrom, takers, unanswered } from '../src/core/lifecycle.ts';
+import { ALL_KINDS, KIND, ref, tag, TOPIC, type Event, type Profile, type ReportReason, type Who } from '../src/core/protocol.ts';
 import { screenLetter } from '../src/core/safety.ts';
 import type { Assessment } from '../src/core/trust.ts';
 import type { Network } from '../src/net/network.ts';
@@ -136,9 +136,9 @@ function hands(v: JobView) {
     else if (e.kind === KIND.END && reason) steps.push({ who: e.pubkey, what: (w) => w[reason], at: e.created_at });
     else if (e.kind === KIND.PROPOSAL) steps.push({ who: e.pubkey, what: (w) => (tag(e, 'winner') ? w.ruled : share === '10000' && e.pubkey === v.job.client ? w.accepted : w.share(pct(Number(share) / 100))), at: e.created_at });
   }
-  if (v.startedAt !== undefined && v.startedAt !== v.delivery?.created_at) steps.push({ who: tag(v.history.filter((e) => e.kind === KIND.HIRE || e.kind === KIND.PASS).at(-1)!, 'p')!, what: (w) => w.started, at: v.startedAt });
+  if (v.startedAt !== undefined && v.startedAt !== v.delivery?.created_at) steps.push({ who: v.worker!, what: (w) => w.started, at: v.startedAt });
   steps.sort((a, b) => a.at - b.at);
-  const next = v.phase === 'hired' ? v.worker : v.phase === 'delivered' ? v.job.client : v.phase === 'disputed' ? (v.turn === 'client' ? v.job.client : v.worker) : v.phase === 'arbitrated' ? v.job.arbiter : v.phase === 'open' && v.offers.length ? v.job.client : undefined;
+  const next = v.phase === 'hired' ? (v.next ?? v).worker : v.phase === 'delivered' ? v.job.client : v.phase === 'disputed' ? (v.turn === 'client' ? v.job.client : v.worker) : v.phase === 'arbitrated' ? v.job.arbiter : v.phase === 'open' && v.offers.length ? v.job.client : undefined;
   return `<ol class="hand">${steps.map((s) => `<li>${mark(s.who)}${esc(nameOf(s.who))} ${s.what(s.who === me.me.pubkey ? T.stepYou : T.step)}<span>${day(s.at)}</span></li>`).join('')}${next ? `<li class="next">${mark(next)}${T.turnOf(esc(nameOf(next)))}${v.deadline ? `<span>${T.until(day(v.deadline))}</span>` : ''}</li>` : ''}</ol>`;
 }
 
@@ -149,6 +149,8 @@ function jobScreen(v: JobView): string {
   const result = me.read(v);
   const sent = v.offers.some((o) => o.worker === me.me.pubkey);
   const waiting = unanswered(v, Date.now() / 1000);
+  const { passed, worker: last, call } = v.next ?? v;
+  const bound = passed.filter((p) => !p.agreed).map((p) => esc(nameOf(p.who)));
   const said = v.history.filter((e) => e.content && (e.kind === KIND.PROPOSAL || e.kind === KIND.END));
   return `<button class="back" data-act="close">← ${T.tabs.jobs}</button>
   <p class="quiet">${T.phase[v.phase]} · ${T.who[job.who]}</p><h1>${esc(job.title)}</h1>${job.letter ? `<p class="quiet small">${T.byLetter}</p>` : ''}${hands(v)}
@@ -161,9 +163,10 @@ function jobScreen(v: JobView): string {
   ${result !== undefined ? `<div class="sect"><h2>${T.result}</h2><p class="body">${esc(result)}</p>${mine && v.phase === 'delivered' && !result.includes(UNCHECKED) ? `<p class="quiet small">${T.unsaid}</p>` : ''}</div>` : ''}
   ${said.length ? `<div class="sect">${said.map((e) => `<p>${mark(e.pubkey)} <strong>${esc(nameOf(e.pubkey))}:</strong> ${esc(e.content)}</p>`).join('')}</div>` : ''}
   ${mine && has('cancel') ? `<div class="sect"><h2>${T.offers}</h2>${v.offers.filter((o) => o.worker !== v.worker).map((o) => offerRow(v, o, go('hire', T.hire, o.id))).join('') || `<p class="quiet">${T.noOffers}</p>`}<div>${alt('cancel', T.cancel)}</div></div>` : ''}
-  ${has('pass') && v.offers.some((o) => o.worker !== me.me.pubkey && o.at > (v.hiredAt ?? 0)) ? `<div class="sect"><h2>${T.offers}</h2>${v.offers.filter((o) => o.worker !== me.me.pubkey && o.at > (v.hiredAt ?? 0)).map((o) => offerRow(v, o, go('pass', T.pass, o.id))).join('')}</div>` : ''}
+  ${v.next || passed.length ? `<div class="sect">${v.next ? `<p>${T.askedOver(esc(nameOf(v.worker!)), esc(nameOf(last!)), day(freeFrom(v.next)))}</p>` : ''}<p>${bound.length ? T.bound(bound.join(', ')) : T.unbound}</p>${has('agree') ? `<div>${go('hire', T.agree, ref(call!, 'offer'))}</div>` : ''}</div>` : ''}
+  ${has('pass') && takers(v).length ? `<div class="sect"><h2>${T.offers}</h2><p class="quiet small">${T.passText}</p>${takers(v).map((o) => offerRow(v, o, go('pass', T.pass, o.id))).join('')}</div>` : ''}
   ${has('offer') && job.rail.name === 'escrow' ? `<p class="sect quiet">${T.escrowNote}</p>` : has('offer') ? (sent ? `<p class="box">${T.offered}</p>` : job.who === 'agent' ? (v.phase === 'open' ? invite(job.id) : '') : `<div class="box"><h2>${v.phase === 'hired' ? T.takeOver : T.offerTitle}</h2>${field('offer-text', T.offerMsg, { area: true })}${v.phase === 'open' ? field('offer-price', `${T.offerPrice} (${esc(job.currency === 'credit' ? T.credit : job.currency)})`, { type: 'number', value: String(job.price), attrs: 'min="0" step="any"' }) : ''}<div>${go('offer', T.offer)}</div></div>`) : ''}
-  ${has('start') ? `<div class="box"><h2>${T.startTitle}</h2><p>${T.startText}</p><div class="act">${go('start', T.start)}${alt('quit', T.quit)}</div></div>` : has('deliver') ? `<div class="box"><h2>${T.deliverTitle}</h2>${field('result', T.deliverMsg, { area: true })}${field('unchecked', T.unchecked)}<div class="act">${go('deliver', T.deliver)}${alt('quit', T.quit)}</div></div>` : ''}
+  ${has('start') ? `<div class="box"><h2>${T.startTitle}</h2><p>${v.from ? T.startOver(day(freeFrom(v))) : T.startText}</p><div class="act">${go('start', T.start)}${alt('quit', T.quit)}</div></div>` : has('deliver') ? `<div class="box"><h2>${T.deliverTitle}</h2>${field('result', T.deliverMsg, { area: true })}${field('unchecked', T.unchecked)}<div class="act">${go('deliver', T.deliver)}${alt('quit', T.quit)}</div></div>` : ''}
   ${has('object') || has('counter') ? judge(v, mine) : ''}
   ${v.phase === 'closed' && has('accept') ? `<div class="box"><h2>${T.lateTitle}</h2><p>${T.lateText}</p><div>${go('late', T.late)}</div></div>` : ''}
   ${has('rule') ? `<div class="box">${scale(v)}${field('reason', T.reason, { area: true })}<div class="act">${go('rule', T.ruleClient, 'client')}${go('rule', T.ruleWorker, 'worker')}</div></div>` : ''}
@@ -253,7 +256,7 @@ async function refresh() {
     if (S.tab === 'jobs' && S.open) {
       const id = S.open;
       const v = await me.job(id);
-      await know([v.job.client, v.worker, v.job.arbiter, ...v.offers.map((o) => o.worker), ...v.passedBy]);
+      await know([v.job.client, v.worker, v.job.arbiter, v.next?.worker, ...v.offers.map((o) => o.worker), ...(v.next ?? v).passed.map((p) => p.who)]);
       if (v.job.client !== me.me.pubkey) S.trust = await me.assess(v.job.client);
       else for (const o of v.offers) S.offerTrust.set(o.worker, await me.assess(o.worker));
       S.parts = await me.children(id);
