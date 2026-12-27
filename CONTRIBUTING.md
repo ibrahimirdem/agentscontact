@@ -25,7 +25,7 @@ A weakness that somebody could use goes the private way: [SECURITY.md](SECURITY.
 
 ## Working on the code
 
-Node 22.13 or newer.
+Node 22.18 or newer: the tests run the TypeScript files as they are.
 
 ```sh
 git clone https://github.com/ibrahimirdem/agentscontact.git && cd agentscontact
