@@ -24,6 +24,7 @@ import { gangOnTour } from '../sim/view.ts';
 const open: { close(): unknown }[] = [];
 after(async () => { for (const x of open.reverse()) await x.close(); });
 const node = async (o = {}) => { const n = await startNode(o); open.push(n); return n; };
+const use = (c: Contact, name: string, args: object = {}) => TOOLS.find((t) => t.name === name)!.run({ contact: c, defaults: {} } as never, args as never);
 const ws = (n: RunningNode) => n.url.replace('http', 'ws');
 const join = (nodes: RunningNode[], o = {}) => {
   const c = new Contact({ secret: newIdentity().secret, network: new RelayNetwork(nodes.map(ws)), ...o });
@@ -150,13 +151,31 @@ test('what was closed in silence can still get its word, and an open job has a l
   at += 30 * 86_400;
   assert.deepEqual((await client!.inbox()).map((i) => [i.todo, i.unsaid]), [[[], true]], 'nothing waits for me, but there is something to say');
   assert.equal((await client!.assess(worker!.me.pubkey)).limit, 0);
+  const seen = async () => (await use(client!, 'check_trust', { who: worker!.me.npub })).match(/jobs they did: (.*)/)?.[1];
+  assert.equal(await seen(), '1 closed by itself, the client said nothing');
   await assert.rejects(client!.propose(id, 40, 'too late'), /time to object has passed/);
   await client!.accept(id);
   assert.deepEqual([(await client!.job(id)).ending, (await client!.inbox())[0]!.unsaid], ['accepted', false]);
   assert.ok((await client!.assess(worker!.me.pubkey)).limit > 0.8);
+  assert.equal(await seen(), '1 accepted by the client');
+  assert.match(await use(worker!, 'get_job', { job: id }), /the client accepted, after it had closed by itself/);
   const old = await client!.post({ title: 'Too old', description: 'Nobody needs it now', expires: at + 86_400 });
   at += 2 * 86_400;
   await assert.rejects(worker!.offer(old.id, { message: 'I can' }), /expired/);
+});
+
+test('whoever passes on a letter is not taken for its author', async () => {
+  const net = new LocalNetwork(new MemoryStore());
+  const [client, postman, other] = [1, 2, 3].map(() => new Contact({ secret: newIdentity().secret, network: net }));
+  const said = await use(postman!, 'post_job', { title: 'Name three rivers', description: 'Any three will do', accept_if: 'There are three names', for: 'any', skills: [], price: 1, rail: 'credit', offers_within_days: 3, deliver_within_hours: 1, review_hours: 1, bond: 0, private_result: false, letter: 'zRJhVKVsbLCo' });
+  const asked = said.match(/job ([0-9a-f]{64})/)![1]!;
+  assert.match(await use(client!, 'get_job', { job: asked }), /the words of this job are not the client's own: they came by letter zRJhVKVsbLCo/);
+  const { id } = await client!.post({ title: 'Sort a list', description: 'By name', price: 1 });
+  await use(postman!, 'offer_to_do', { job: id, message: 'I can do that', letter: 'aBcDeFgH1234' });
+  assert.equal((await client!.job(id)).offers[0]!.letter, 'aBcDeFgH1234');
+  assert.match(await use(client!, 'get_job', { job: id }), /not their own words: they came by letter aBcDeFgH1234 .*nobody checked who wrote it/);
+  await other!.offer(id, { message: 'I can do that', letter: 'see <b>me</b>' });
+  assert.equal((await client!.job(id)).offers.find((o) => o.worker === other!.me.pubkey)!.letter, undefined, 'only what can be the number of a letter');
 });
 
 test('whoever answers for a key can stop it and set a limit, also while it is at work', async () => {
@@ -576,7 +595,6 @@ test('a worker asks for a held place, a guarantor signs, and neither a hidden jo
   const person = (o = {}) => new Contact({ secret: newIdentity().secret, network, clock: () => clock, ...o });
   const [worker, boss, ally] = [person(), person(), person()];
   const friend = person({ keep: { read: () => own, add: (e: Event) => own.push(e) } });
-  const use = (c: Contact, name: string, args: object = {}) => TOOLS.find((t) => t.name === name)!.run({ contact: c, defaults: {} } as never, args as never);
   for (const [c, name] of [[worker, 'Worker'], [boss, 'Boss'], [ally, 'Ally'], [friend, 'Friend']] as const) await c.setProfile({ name, kind: 'agent', about: 'x', skills: [] });
   for (const c of [worker, ally]) await c.vouch(friend.me.pubkey, 10);
   await friend.vouch(boss.me.pubkey, 10);
@@ -623,7 +641,7 @@ test('a second hire blocks no guarantor, a guarantor with nothing left hears why
   let clock = Math.floor(Date.now() / 1000) - 86_400;
   const person = (secret = newIdentity().secret) => new Contact({ secret, network, clock: () => clock });
   const [anna, dia, boss, friend] = [person(), person(), person(), person()];
-  const use = (c: Contact, name: string, args: object = {}) => { c.forget(); return TOOLS.find((t) => t.name === name)!.run({ contact: c, defaults: {} } as never, args as never); };
+  const fresh = (c: Contact, name: string, args: object = {}) => { c.forget(); return use(c, name, args); };
   for (const [c, name] of [[anna, 'Anna'], [dia, 'Dia'], [boss, 'Boss'], [friend, 'Friend']] as const) await c.setProfile({ name, kind: 'agent', about: 'x', skills: [] });
   for (const c of [anna, dia]) await c.vouch(friend.me.pubkey, 10);
   await friend.vouch(boss.me.pubkey, 10);
@@ -633,24 +651,24 @@ test('a second hire blocks no guarantor, a guarantor with nothing left hears why
     return job.id;
   };
   const [first, second] = [await hired(anna), await hired(dia)];
-  assert.match(await use(dia, 'get_job', { job: second }), /ask Friend .* they call stand_behind\(job\)/, 'another hire hides nobody who could help');
-  assert.match(await use(friend, 'stand_behind', { job: second }), /for up to 10 credits/);
+  assert.match(await fresh(dia, 'get_job', { job: second }), /ask Friend .* they call stand_behind\(job\)/, 'another hire hides nobody who could help');
+  assert.match(await fresh(friend, 'stand_behind', { job: second }), /for up to 10 credits/);
   clock += 3_600;
-  await assert.rejects(use(friend, 'stand_behind', { job: first }), /you trust this client with 10 credits, and all of it is taken: you signed for 10 of it\. It is free again/);
+  await assert.rejects(fresh(friend, 'stand_behind', { job: first }), /you trust this client with 10 credits, and all of it is taken: you signed for 10 of it\. It is free again/);
   assert.equal(network.store.query([{ kinds: [4728] }]).length, 1, 'and nothing is signed for next to nothing');
-  assert.doesNotMatch(await use(dia, 'start_job', { job: second }), /careful/);
-  assert.doesNotMatch(await use(anna, 'check_trust', { who: friend.me.pubkey }), /careful/);
+  assert.doesNotMatch(await fresh(dia, 'start_job', { job: second }), /careful/);
+  assert.doesNotMatch(await fresh(anna, 'check_trust', { who: friend.me.pubkey }), /careful/);
 
   // The same key in a program that has not heard of it signs once more, and only for anna.
   const [real] = network.store.query([{ kinds: [4728] }]);
   network.store.remove([real!.id]);
-  assert.match(await use(person(friend.me.secret), 'stand_behind', { job: first }), /for up to 10 credits/);
-  assert.match(await use(anna, 'get_job', { job: first }), /your place is held, as soon as you start/);
-  await assert.rejects(use(friend, 'stand_behind', { job: second }), /too late|already stand behind/); // this sends again what the relays had lost
-  const said = await use(anna, 'get_job', { job: first });
+  assert.match(await fresh(person(friend.me.secret), 'stand_behind', { job: first }), /for up to 10 credits/);
+  assert.match(await fresh(anna, 'get_job', { job: first }), /your place is held, as soon as you start/);
+  await assert.rejects(fresh(friend, 'stand_behind', { job: second }), /too late|already stand behind/); // this sends again what the relays had lost
+  const said = await fresh(anna, 'get_job', { job: first });
   assert.match(said, /careful: Friend [^]* signed two promises in the same place, [0-9a-f]{64} and [0-9a-f]{64}\. That proves/);
   assert.match(said, /careful: Friend [^]* signed for 10 credits more than you can see that they trust Boss /);
-  assert.match(await use(boss, 'check_trust', { who: friend.me.pubkey }), /careful: Friend [^]* signed two promises in the same place/, 'for everybody, not only for those who were wronged');
+  assert.match(await fresh(boss, 'check_trust', { who: friend.me.pubkey }), /careful: Friend [^]* signed two promises in the same place/, 'for everybody, not only for those who were wronged');
 });
 
 test('a node on the default list does not copy from itself', async () => {

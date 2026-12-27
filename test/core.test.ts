@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { finalizeEvent } from 'nostr-tools/pure';
 import { privateKeyToAccount } from 'viem/accounts';
 import { addressOf, identityFrom, newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
-import { movesFor, reduce, type JobState } from '../src/core/lifecycle.ts';
+import { movesFor, reduce, tally, type JobState } from '../src/core/lifecycle.ts';
 import { jobTemplate, KIND, parseJob, profileTemplate, threadTemplate, type Event, type Job, type JobDraft } from '../src/core/protocol.ts';
 import { pulse } from '../src/core/pulse.ts';
 import { screen } from '../src/core/safety.ts';
@@ -137,6 +137,12 @@ test('silence settles a job, but only the client\'s own word is trust', () => {
   assert.deepEqual(good(late(60, delivery)), [10_000, 'silence', 0]);
   assert.deepEqual(good(half, ask, late(90, ask)), [9_000, 'agreed', 3.6]);
   assert.deepEqual(movesFor(reduce(job, [...all, late(100, delivery)], o.at), client.pubkey), []);
+
+  // Whoever counts jobs can tell a yes, a late yes, silence and a dispute apart.
+  const begun = say(worker, job, KIND.START, 30, [], { prev: all[1]! });
+  const end = (...more: Event[]) => reduce(job, [...all, ...more], o.at);
+  assert.deepEqual([end(late(100, delivery)).late, end(half, ask, late(90, ask)).late, end(say(client, job, KIND.PROPOSAL, 200, share(100), { prev: delivery })).late], [true, true, undefined]);
+  assert.deepEqual(tally([end(), end(late(100, delivery)), end(half), end(half, ask), reduce(job, [...all.slice(0, 2), begun], o.at), reduce(job, all.slice(0, 2), o.at), reduce(job, [], T0)]), { accepted: 1, silent: 1, disputed: 2, missed: 1 });
 
   // What was taken in silence is still taken: the client's own line shrinks, the worker's does not grow.
   const g = new TrustGraph({ at: T0 + 30 * DAY });

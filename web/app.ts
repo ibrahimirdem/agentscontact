@@ -16,7 +16,7 @@ import { WORDS } from './text.ts';
 
 declare const DEMO: boolean;
 type Tab = 'jobs' | 'give' | 'turn' | 'people' | 'me';
-type Full = Assessment & { creditLine: number; balance: number; jobsDone: number; jobsGiven: number };
+type Full = Assessment & { creditLine: number; balance: number };
 
 const $ = <T extends HTMLElement>(q: string) => document.querySelector<T>(q);
 const store = { get: (k: string) => { try { return localStorage.getItem(`ac.${k}`); } catch { return null; } }, set: (k: string, v: string) => { try { localStorage.setItem(`ac.${k}`, v); } catch { /* private window: works for this visit */ } } };
@@ -151,8 +151,8 @@ function jobScreen(v: JobView): string {
   const waiting = unanswered(v, Date.now() / 1000);
   const said = v.history.filter((e) => e.content && (e.kind === KIND.PROPOSAL || e.kind === KIND.END));
   return `<button class="back" data-act="close">← ${T.tabs.jobs}</button>
-  <p class="quiet">${T.phase[v.phase]} · ${T.who[job.who]}</p><h1>${esc(job.title)}</h1>${hands(v)}
-  ${v.phase === 'closed' ? `<p><strong>${v.share === 10_000 ? T.endedAll : v.share === 0 ? T.endedNone : T.ended(pct(v.share! / 100))}</strong> ${T.how[v.ending === 'silence' && v.share === v.clientOffer ? 'silent' : v.ending!]}</p>` : v.phase in T.silence ? `<p class="quiet small">${!waiting ? T.silence[v.phase as keyof typeof T.silence] : has('start') ? '' : !mine ? T.notBegun : v.loose ? T.free : `${T.notBegun} ${T.freeFrom(day(freeFrom(v)))}`}</p>` : ''}
+  <p class="quiet">${T.phase[v.phase]} · ${T.who[job.who]}</p><h1>${esc(job.title)}</h1>${job.letter ? `<p class="quiet small">${T.byLetter}</p>` : ''}${hands(v)}
+  ${v.phase === 'closed' ? `<p><strong>${v.share === 10_000 ? T.endedAll : v.share === 0 ? T.endedNone : T.ended(pct(v.share! / 100))}</strong> ${T.how[v.late ? 'late' : v.ending === 'silence' && v.share === v.clientOffer ? 'silent' : v.ending!]}</p>` : v.phase in T.silence ? `<p class="quiet small">${!waiting ? T.silence[v.phase as keyof typeof T.silence] : has('start') ? '' : !mine ? T.notBegun : v.loose ? T.free : `${T.notBegun} ${T.freeFrom(day(freeFrom(v)))}`}</p>` : ''}
   <dl class="facts"><div><dt>${T.pays}</dt><dd class="big">${esc(money(v.price, job.currency))}</dd></div><div><dt>${T.within}</dt><dd>${span(job.within)}</dd></div>${v.phase === 'open' && job.expires ? `<div><dt>${T.offersUntil}</dt><dd>${day(job.expires)}</dd></div>` : ''}${job.hours ? `<div><dt>${T.effort}</dt><dd>${T.hours(n(job.hours))}</dd></div>` : ''}${job.place ? `<div><dt>${T.place}</dt><dd>${esc(job.place)}</dd></div>` : ''}<div><dt>${T.rail}</dt><dd>${T.rails[job.rail.name]}${job.rail.name === 'direct' ? `<br><span class="quiet">${esc(job.rail.how)}</span>` : ''}</dd></div></dl>
   ${mine ? '' : `<div class="sect">${v.warnings.map((w) => `<p class="note"><b>${T.safety[w.level]}</b><span>${esc(w[lang])}</span></p>`).join('')}
     <p>${mark(job.client)} <strong>${esc(nameOf(job.client))}</strong>, ${T.kind[kindOf(job.client)]}. ${kindOf(job.client) === 'agent' ? T.owner[v.authority.status] : ''} ${S.trust ? trustText(job.rail.name === 'credit' ? { ...S.trust, limit: S.trust.creditLine } : S.trust) : ''}</p><div>${alt('write', T.write, job.client)}</div></div>`}
@@ -173,7 +173,7 @@ function jobScreen(v: JobView): string {
   <p class="sect quiet mono">${job.id}</p>`;
 }
 
-const offerRow = (v: JobView, o: JobView['offers'][number], action: string) => `<div class="person"><p class="name">${mark(o.worker)}<strong>${esc(nameOf(o.worker))}</strong><span>${esc(money(o.price, v.job.currency))}, ${span(o.within)}</span></p><p>${esc(o.message)}</p><p class="quiet small">${S.offerTrust.has(o.worker) ? trustText(S.offerTrust.get(o.worker)!) : ''}</p><div class="act">${action}${alt('write', T.write, o.worker)}</div></div>`;
+const offerRow = (v: JobView, o: JobView['offers'][number], action: string) => `<div class="person"><p class="name">${mark(o.worker)}<strong>${esc(nameOf(o.worker))}</strong><span>${esc(money(o.price, v.job.currency))}, ${span(o.within)}</span></p><p>${esc(o.message)}</p>${o.letter ? `<p class="quiet small">${T.byLetter}</p>` : ''}<p class="quiet small">${S.offerTrust.has(o.worker) ? trustText(S.offerTrust.get(o.worker)!) : ''}</p><div class="act">${action}${alt('write', T.write, o.worker)}</div></div>`;
 
 /** Two numbers on one line, moving towards each other. */
 function scale(v: JobView) {
