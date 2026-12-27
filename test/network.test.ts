@@ -347,6 +347,17 @@ test('a relay that keeps saying no is left alone, and says why', async () => {
   other.close();
   assert.deepEqual([r!.lacked, r!.took, asked], [5, 0, 3]);
   assert.match(r!.said.join(), /did not keep/);
+
+  // Some clear away what is old. They get what is missing in between, and not what they would clear away again.
+  const tidy = await node();
+  const reader = new RelayNetwork([ws(tidy)]);
+  open.push(reader);
+  await tidy.network.publish(jobs[0]!); // the newest
+  await tidy.network.publish(jobs[2]!);
+  const [t] = await reader.refill(jobs);
+  assert.deepEqual([t!.lacked, t!.took], [3, 1]);
+  assert.match(t!.said.join(), /nothing from before/);
+  assert.deepEqual((await reader.query([{ kinds: [4720] }])).map((e) => e.id).sort(), jobs.slice(0, 3).map((e) => e.id).sort());
 });
 
 test('a job is shown once where agents talk, by its client only', async () => {

@@ -198,16 +198,20 @@ class RelayLink {
 
   /**
    * Give this relay what it lacks of these, newest first, a few at a time. A relay's yes is not worth much: some say it
-   * and drop the message, because it is old or much like another. So ask for them back, and stop when none is there.
+   * and drop the message, because it is much like another. So ask for them back, and stop when none is there. And some
+   * clear away what is older than a day or so: what is older than all they have would be gone again in a minute.
    */
   async refill(events: Event[], most = 100): Promise<Refill> {
     const kept = async (es: Event[]) => new Set((await this.query([{ ids: es.map((e) => e.id) }])).map((e) => e.id));
     const has = await kept(events);
     const lacks = events.filter((e) => !has.has(e.id)).sort((a, b) => b.created_at - a.created_at);
+    const since = has.size ? Math.min(...events.filter((e) => has.has(e.id)).map((e) => e.created_at)) : 0;
+    const wanted = lacks.filter((e) => e.created_at >= since).slice(0, most);
     const said = new Set<string>();
+    if (lacks.some((e) => e.created_at < since)) said.add(`nothing from before ${new Date(since * 1000).toISOString().slice(0, 16)}Z is kept here`);
     let took = 0;
-    for (let i = 0; i < Math.min(lacks.length, most); i += 3) {
-      const some = lacks.slice(i, i + 3);
+    for (let i = 0; i < wanted.length; i += 3) {
+      const some = wanted.slice(i, i + 3);
       let yes = 0;
       for (const e of some) await this.publish(e).then(() => yes++, (x: Error) => said.add(x.message));
       const stayed = (await kept(some)).size;
