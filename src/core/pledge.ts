@@ -8,6 +8,10 @@ import { BPS, type JobState } from './lifecycle.ts';
 import { KIND, tag, type Lean, type Pledge } from './protocol.ts';
 
 const EPS = 1e-9;
+/** The least that anyone signs for. Ageing and rounding always leave a crumb, and nobody can lean on that. */
+export const LEAST = 0.01;
+/** A hire that its worker has not taken up. It is only the client's word, so it takes no place from anybody. */
+export const isIdle = (s: JobState) => s.phase === 'hired' && s.startedAt === undefined;
 export const total = (xs: { credits: number }[]) => xs.reduce((sum, x) => sum + x.credits, 0);
 
 /** The pledges as they stand now: a worker's last word on a job replaces their earlier ones, and what an author says came back is free. */
@@ -26,6 +30,34 @@ export function standing(pledges: Pledge[]): Pledge[] {
   });
 }
 const newer = (p: Pledge, q: Pledge) => (Number(p.kind === KIND.DELIVERY) - Number(q.kind === KIND.DELIVERY) || p.at - q.at || (p.id > q.id ? 1 : -1)) > 0;
+
+/** The pledges of a guarantor, and what is wrong with their order. */
+export type Chain = {
+  last: string; // the one that the next has to name
+  twice?: [string, string]; // two that name the same one before them: a proof that needs nothing else
+  missing: string[]; // named by a later one, and not to be seen here
+  silent: string[]; // do not say what came before them
+};
+
+/**
+ * Each pledge names the one its author signed before it. So whoever promises the same trust to two people, and shows each
+ * of them only their own, leaves a gap that the other can ask about, or two pledges in the same place.
+ */
+export function chainOf(by: string, pledges: Pledge[]): Chain {
+  const own = pledges.filter((p) => p.kind === KIND.PLEDGE && p.by === by).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+  const ids = new Set(own.map((p) => p.id));
+  const next = new Map<string, string>();
+  const out: Chain = { last: '', missing: [], silent: [] };
+  for (const p of own) {
+    if (p.after === undefined) { out.silent.push(p.id); continue; }
+    const other = next.get(p.after);
+    if (other) out.twice ??= [other, p.id];
+    else next.set(p.after, p.id);
+    if (p.after && !ids.has(p.after) && !out.missing.includes(p.after)) out.missing.push(p.after);
+  }
+  out.last = own.findLast((p) => !next.has(p.id))?.id ?? '';
+  return out;
+}
 
 /** The ways from a worker (or `from`, a guarantor of theirs) to the client of a job that are signed at every step, and what each can still carry. */
 export function signedWays(pledges: Pledge[], job: { id: string; client: string }, worker: string, start = worker): Lean[] {
@@ -52,7 +84,7 @@ export function leanOn(ways: Lean[], client: string, value: number, room: (who: 
   const out: Lean[] = [];
   for (const w of [{ who: client, credits: Infinity, through: [] }, ...ways]) {
     const credits = Math.min(w.credits, value - total(out), room(w.who) - total(out.filter((x) => x.who === w.who)));
-    if (credits > EPS) out.push({ ...w, credits });
+    if (credits >= LEAST) out.push({ ...w, credits });
   }
   return out;
 }
@@ -104,10 +136,10 @@ export function wordFor(me: string, s: JobState, value: number, now: Pledge[], r
   const on = (who: string, by?: string) => total(here.filter((p) => p.on[0]!.who === who && (by === undefined || p.by === by)).map((p) => p.on[0]!));
   const need = value - total(here.filter((p) => p.by === me).map((p) => p.on[0]!));
   const direct = Math.min(need, value - on(job.client), room(job.client));
-  if (direct > EPS) return { who: job.client, credits: direct, through: [] };
+  if (direct >= LEAST) return { who: job.client, credits: direct, through: [] };
   for (const w of signedWays(here, job, worker!, me)) {
     const credits = Math.min(need, w.credits - on(w.who, me), room(w.who));
-    if (credits > EPS && w.who !== to) return { ...w, credits };
+    if (credits >= LEAST && w.who !== to) return { ...w, credits };
   }
 }
 

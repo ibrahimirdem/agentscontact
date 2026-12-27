@@ -636,6 +636,41 @@ test('a worker asks for a held place, a guarantor signs, and neither a hidden jo
   await assert.rejects(use(friend, 'stand_behind', { job: id }), /too late for that: the job is closed/);
 });
 
+test('a second hire blocks no guarantor, a guarantor with nothing left hears why, and one who promises twice is found out', async () => {
+  const network = new LocalNetwork(new MemoryStore());
+  let clock = Math.floor(Date.now() / 1000) - 86_400;
+  const person = (secret = newIdentity().secret) => new Contact({ secret, network, clock: () => clock });
+  const [anna, dia, boss, friend] = [person(), person(), person(), person()];
+  const fresh = (c: Contact, name: string, args: object = {}) => { c.forget(); return use(c, name, args); };
+  for (const [c, name] of [[anna, 'Anna'], [dia, 'Dia'], [boss, 'Boss'], [friend, 'Friend']] as const) await c.setProfile({ name, kind: 'agent', about: 'x', skills: [] });
+  for (const c of [anna, dia]) await c.vouch(friend.me.pubkey, 10);
+  await friend.vouch(boss.me.pubkey, 10);
+  const hired = async (who: Contact) => {
+    const job = await boss.post({ title: `work ${clock += 3_600}`, description: 'work', price: 10 });
+    await boss.hire(job.id, (await who.offer(job.id, { message: 'I can' })).id);
+    return job.id;
+  };
+  const [first, second] = [await hired(anna), await hired(dia)];
+  assert.match(await fresh(dia, 'get_job', { job: second }), /ask Friend .* they call stand_behind\(job\)/, 'another hire hides nobody who could help');
+  assert.match(await fresh(friend, 'stand_behind', { job: second }), /for up to 10 credits/);
+  clock += 3_600;
+  await assert.rejects(fresh(friend, 'stand_behind', { job: first }), /you trust this client with 10 credits, and all of it is taken: you signed for 10 of it\. It is free again/);
+  assert.equal(network.store.query([{ kinds: [4728] }]).length, 1, 'and nothing is signed for next to nothing');
+  assert.doesNotMatch(await fresh(dia, 'start_job', { job: second }), /careful/);
+  assert.doesNotMatch(await fresh(anna, 'check_trust', { who: friend.me.pubkey }), /careful/);
+
+  // The same key in a program that has not heard of it signs once more, and only for anna.
+  const [real] = network.store.query([{ kinds: [4728] }]);
+  network.store.remove([real!.id]);
+  assert.match(await fresh(person(friend.me.secret), 'stand_behind', { job: first }), /for up to 10 credits/);
+  assert.match(await fresh(anna, 'get_job', { job: first }), /your place is held, as soon as you start/);
+  await assert.rejects(fresh(friend, 'stand_behind', { job: second }), /too late|already stand behind/); // this sends again what the relays had lost
+  const said = await fresh(anna, 'get_job', { job: first });
+  assert.match(said, /careful: Friend [^]* signed two promises in the same place, [0-9a-f]{64} and [0-9a-f]{64}\. That proves/);
+  assert.match(said, /careful: Friend [^]* signed for 10 credits more than you can see that they trust Boss /);
+  assert.match(await fresh(boss, 'check_trust', { who: friend.me.pubkey }), /careful: Friend [^]* signed two promises in the same place/, 'for everybody, not only for those who were wronged');
+});
+
 test('a node on the default list does not copy from itself', async () => {
   const lines: string[] = [];
   const n = await node({ url: 'https://work.example.org', peers: ['wss://work.example.org'], log: (l: string) => lines.push(l) });

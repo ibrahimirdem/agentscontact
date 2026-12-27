@@ -283,9 +283,10 @@ export function parseVouch(e: Event): Vouch | undefined {
  * it for one worker (kind PLEDGE), and names in `to` who may lean on it: the worker, or another guarantor who stands nearer
  * to them. A worker says it for themselves, in their start and again in their delivery, and names in `through` the pledges
  * that lead from `who` to the client. It has no end. With `kept` the author carries their books forward: of an earlier word
- * of theirs only this much was used, and the rest is free again.
+ * of theirs only this much was used, and the rest is free again. `after` is the pledge that a guarantor signed before this
+ * one, or '' if there was none, so that nobody can sign another in the same place without leaving a proof.
  */
-export type Pledge = { id: string; kind: number; job: string; by: string; worker: string; to: string; at: number; on: Lean[]; kept: { id: string; credits: number }[] };
+export type Pledge = { id: string; kind: number; job: string; by: string; worker: string; to: string; at: number; on: Lean[]; kept: { id: string; credits: number }[]; after?: string };
 export type Lean = { who: string; credits: number; through: string[] };
 
 export function parsePledge(e: Event): Pledge | undefined {
@@ -296,7 +297,7 @@ export function parsePledge(e: Event): Pledge | undefined {
   const rows = (name: string) => e.tags.filter((t) => t[0] === name && /^[0-9a-f]{64}$/.test(t[1] ?? '') && num(t[2], -1) >= 0).map((t) => ({ who: t[1]!, credits: Number(t[2]), through: t.slice(3) }));
   const on = rows('on').filter((x) => x.credits > 0 && x.who !== e.pubkey).slice(0, guarantor ? 1 : 20);
   const kept = rows('kept').map((x) => ({ id: x.who, credits: x.credits }));
-  return on.length || kept.length ? { id: e.id, kind: e.kind, job, by: e.pubkey, worker, to: tag(e, 'for') ?? worker, at: e.created_at, on, kept } : undefined;
+  return on.length || kept.length ? { id: e.id, kind: e.kind, job, by: e.pubkey, worker, to: tag(e, 'for') ?? worker, at: e.created_at, on, kept, after: guarantor ? tag(e, 'after') : undefined } : undefined;
 }
 
 /** Rounded so that nobody promises more than they have, or takes back more than is free. */
