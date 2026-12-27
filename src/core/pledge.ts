@@ -1,0 +1,163 @@
+// Trust that is reserved by signature.
+//
+// Trust that merely finds a way can be taken from under you: someone shows a job with an older date, or takes back the
+// vouch it went through. No rule that reads messages can prevent that, because nobody can prove what they were not shown.
+// But a pipe has an owner. Whoever trusts B says themselves how much of that trust is taken, and for which job. Then each
+// has only their own books to keep in order, and what others hide, date back or take back changes nothing in them.
+import { BPS, type JobState } from './lifecycle.ts';
+import { KIND, tag, type Lean, type Pledge } from './protocol.ts';
+
+const EPS = 1e-9;
+export const total = (xs: { credits: number }[]) => xs.reduce((sum, x) => sum + x.credits, 0);
+
+/** The pledges as they stand now: a worker's last word on a job replaces their earlier ones, and what an author says came back is free. */
+export function standing(pledges: Pledge[]): Pledge[] {
+  const kept = new Map<string, number>();
+  for (const p of pledges) for (const k of p.kept) kept.set(`${p.by} ${k.id}`, Math.min(kept.get(`${p.by} ${k.id}`) ?? Infinity, k.credits));
+  const last = new Map<string, Pledge>();
+  for (const p of pledges) {
+    const key = p.kind === KIND.PLEDGE ? p.id : `${p.job} ${p.by}`;
+    const q = last.get(key);
+    if (!q || newer(p, q)) last.set(key, p);
+  }
+  return [...last.values()].map((p) => {
+    let left = kept.get(`${p.by} ${p.id}`) ?? Infinity;
+    return { ...p, on: p.on.map((x) => { const credits = Math.min(x.credits, left); left -= credits; return { ...x, credits }; }) };
+  });
+}
+const newer = (p: Pledge, q: Pledge) => (Number(p.kind === KIND.DELIVERY) - Number(q.kind === KIND.DELIVERY) || p.at - q.at || (p.id > q.id ? 1 : -1)) > 0;
+
+/** The ways from a worker (or `from`, a guarantor of theirs) to the client of a job that are signed at every step, and what each can still carry. */
+export function signedWays(pledges: Pledge[], job: { id: string; client: string }, worker: string, start = worker): Lean[] {
+  const left = pledges.filter((p) => p.kind === KIND.PLEDGE && p.job === job.id && p.worker === worker && p.on[0])
+    .map((p) => ({ id: p.id, by: p.by, to: p.to, on: p.on[0]!.who, credits: p.on[0]!.credits, at: p.at })).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+  const follow = (to: string, by: string | undefined, seen: string[]): typeof left | undefined => {
+    for (const p of left) {
+      if (p.to !== to || (by !== undefined && p.by !== by) || p.credits <= EPS || seen.includes(p.by)) continue;
+      const rest = p.on === job.client ? [] : follow(p.by, p.on, [...seen, p.by]);
+      if (rest) return [p, ...rest];
+    }
+  };
+  const out: Lean[] = [];
+  for (let way; (way = follow(start, undefined, [worker, start, job.client])); ) {
+    const credits = Math.min(...way.map((p) => p.credits));
+    for (const p of way) p.credits -= credits;
+    out.push({ who: way[0]!.by, credits, through: way.map((p) => p.id) });
+  }
+  return out;
+}
+
+/** What a worker can lean on for a job of this value, inside their own room: their own trust in the client first, then those who signed. */
+export function leanOn(ways: Lean[], client: string, value: number, room: (who: string) => number): Lean[] {
+  const out: Lean[] = [];
+  for (const w of [{ who: client, credits: Infinity, through: [] }, ...ways]) {
+    const credits = Math.min(w.credits, value - total(out), room(w.who) - total(out.filter((x) => x.who === w.who)));
+    if (credits > EPS) out.push({ ...w, credits });
+  }
+  return out;
+}
+
+/** One thing that a worker leaned on. `sure` is the part of it whose way to the client is signed at every step and still stands. */
+export type Leg = Lean & { sure: number; way: Pledge[] };
+
+/**
+ * What the worker of a job named in their delivery, or in their start as long as there is none. The client's word on the
+ * delivery stands on exactly this, so nobody can lead the job another way afterwards.
+ */
+export function legsOf(s: JobState, value: number, said: Map<string, Pledge>, now: Map<string, Pledge>): Leg[] {
+  const own = said.get((s.delivery ?? s.start)?.id ?? '');
+  const spent = new Map<string, number>();
+  const out: Leg[] = [];
+  for (const [i, x] of (own?.on ?? []).entries()) {
+    const credits = Math.min(x.credits, value - total(out));
+    if (credits <= EPS) break;
+    const way = wayOf(x, s, now);
+    const left = (way ?? []).map((p) => p.on[0]!.credits - (spent.get(p.id) ?? 0));
+    const sure = way ? Math.max(0, Math.min(credits, now.get(own!.id)?.on[i]?.credits ?? credits, ...left)) : 0;
+    for (const p of way ?? []) spent.set(p.id, (spent.get(p.id) ?? 0) + sure);
+    out.push({ ...x, credits, sure, way: way ?? [] });
+  }
+  return out;
+}
+
+/** The pledges that are named, if they lead from the worker to the client without a gap. */
+function wayOf(x: Lean, s: JobState, now: Map<string, Pledge>): Pledge[] | undefined {
+  if (new Set(x.through).size < x.through.length) return;
+  const way: Pledge[] = [];
+  let [from, by] = [s.worker!, x.who];
+  for (const id of x.through) {
+    const p = now.get(id);
+    if (!p || p.kind !== KIND.PLEDGE || p.job !== s.job.id || p.worker !== s.worker || p.to !== from || p.by !== by || !p.on[0]) return;
+    way.push(p);
+    [from, by] = [p.by, p.on[0].who];
+  }
+  return by === s.job.client ? way : undefined;
+}
+
+/**
+ * The word that `me` can give so that the worker of a job can lean on them: on the client, or on a guarantor who has signed
+ * that `me` may lean on them. Never more than my own room. `to` is who leans on me: the worker, or a guarantor nearer to them.
+ */
+export function wordFor(me: string, s: JobState, value: number, now: Pledge[], room: (who: string) => number, to = s.worker!): Lean | undefined {
+  const { job, worker } = s;
+  const here = now.filter((p) => p.kind === KIND.PLEDGE && p.job === job.id && p.worker === worker && p.on[0]);
+  const on = (who: string, by?: string) => total(here.filter((p) => p.on[0]!.who === who && (by === undefined || p.by === by)).map((p) => p.on[0]!));
+  const need = value - total(here.filter((p) => p.by === me).map((p) => p.on[0]!));
+  const direct = Math.min(need, value - on(job.client), room(job.client));
+  if (direct > EPS) return { who: job.client, credits: direct, through: [] };
+  for (const w of signedWays(here, job, worker!, me)) {
+    const credits = Math.min(need, w.credits - on(w.who, me), room(w.who));
+    if (credits > EPS && w.who !== to) return { ...w, credits };
+  }
+}
+
+/**
+ * How much of a pledge is really used, once that is certain, or undefined while it is not. Only what the worker signed can
+ * lower it: that they quit, that they agreed to less, or that nothing came from them in time. A client who shows one thing
+ * to the worker and another to the guarantor could otherwise free the same trust twice.
+ */
+export function usedOf(p: Pledge, s: JobState | undefined, value: number, pledges: Pledge[]): number | undefined {
+  if (!s) return;
+  const theirs = pledges.filter((q) => q.job === p.job && q.by === p.worker && (q.id === p.id || q.on.some((x) => x.through.includes(p.id))));
+  const at = s.worker === p.worker;
+  if (at && s.phase !== 'closed') return;
+  if (!theirs.length) return 0; // they never leaned on it, and it is too late to begin
+  if (theirs.some((q) => q.kind === KIND.DELIVERY && q.id !== s.delivery?.id)) return;
+  if (!at) return s.passedBy.includes(p.worker) ? 0 : undefined;
+  if (!s.delivery) return 0;
+  const said = s.history.filter((e) => e.kind === KIND.PROPOSAL && e.pubkey === p.worker).map((e) => Number(tag(e, 'share'))).at(-1) ?? BPS;
+  let left = (value * Math.max(s.share!, said)) / BPS;
+  let used = 0;
+  const all = new Map(pledges.map((q) => [q.id, q]));
+  for (const l of legsOf(s, value, all, all)) {
+    const got = Math.min(l.credits, left);
+    left -= got;
+    if (p.kind !== KIND.PLEDGE) used += got;
+    else if (l.through.includes(p.id)) used += Math.min(got, l.sure || got);
+  }
+  return used;
+}
+
+/**
+ * What `me` can take back of their own earlier words, because it was not used. `balance` is how I stand with someone. If it
+ * is below 0, I have already given away what a pledge had opened towards them, and the message that opened it is gone. Then
+ * that much of the pledge was used, whatever can be seen today. If another guarantor leaned on it, they may have seen what I
+ * was not shown, so I wait until they have taken theirs back.
+ */
+export function unused(me: string, now: Pledge[], pledges: Pledge[], state: (job: string) => JobState | undefined, balance: (who: string) => number): Pledge['kept'] {
+  const lacking = new Map<string, number>();
+  return now.filter((p) => p.by === me && p.on.length).flatMap((p) => {
+    const s = state(p.job);
+    let credits = usedOf(p, s, s?.price ?? 0, pledges);
+    if (credits === undefined) return [];
+    if (p.to !== p.worker) credits = Math.max(credits, total(now.filter((q) => q.kind === KIND.PLEDGE && q.job === p.job && q.worker === p.worker && q.by === p.to && q.on[0]?.who === me).flatMap((q) => q.on)));
+    if (credits >= total(p.on) - EPS) return [];
+    if (p.to !== me) {
+      const lack = lacking.get(p.to) ?? Math.max(0, -balance(p.to));
+      const more = Math.min(lack, total(p.on) - credits);
+      lacking.set(p.to, lack - more);
+      credits += more;
+    }
+    return credits < total(p.on) - EPS ? [{ id: p.id, credits }] : [];
+  });
+}

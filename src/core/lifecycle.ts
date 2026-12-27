@@ -15,7 +15,7 @@
 // The thread is a hash chain: each message names the one before it. If someone signs two messages
 // after the same predecessor, the branch the other side has answered wins; if neither is answered,
 // the one kinder to the other side wins. Contradicting yourself can only cost you.
-import { KIND, OFFER_OPEN_FOR, ref, tag, tagRow, type Event, type Job } from './protocol.ts';
+import { KIND, OFFER_OPEN_FOR, parsePledge, ref, tag, tagRow, type Event, type Job, type Pledge } from './protocol.ts';
 
 export const BPS = 10_000;
 export const MIN_STEP = 100;
@@ -36,6 +36,7 @@ export type JobState = {
   askedAt?: number; // when the present worker was hired or handed the job
   loose?: boolean; // they have not begun, and the client need not wait for them any longer
   startedAt?: number; // when the worker said that they begin
+  start?: Event; // the message that says so; a delivery says it too
   deadline?: number; // when the current phase ends by itself
   delivery?: Event;
   clientOffer?: number; // bps
@@ -49,13 +50,14 @@ export type JobState = {
   head?: string; // id of the last message that counted
   history: Event[];
   contradictions: string[]; // authors who signed conflicting messages
+  pledges: Pledge[]; // who stands behind the client, for which worker
 };
 
 const byTime = (a: Event, b: Event) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1);
 
 export function reduce(job: Job, events: Event[], at: number): JobState {
   const thread = [...new Map(events.filter((e) => ref(e, 'root') === job.id).map((e) => [e.id, e])).values()].sort(byTime);
-  const base: JobState = { job, phase: 'open', offers: [], price: job.price, paid: false, passedBy: [], history: [], contradictions: [] };
+  const base: JobState = { job, phase: 'open', offers: [], price: job.price, paid: false, passedBy: [], history: [], contradictions: [], pledges: thread.filter((e) => e.kind === KIND.PLEDGE).map(parsePledge).filter((p) => p !== undefined) };
 
   const latest = new Map<string, Offer>();
   const all = new Map<string, Offer>();
@@ -77,7 +79,7 @@ export function reduce(job: Job, events: Event[], at: number): JobState {
   const starts = new Map<string, Event>(); // beside the chain: nothing names a start as the message before it, so older programs lose nothing
   const roots: Event[] = [];
   for (const e of thread) {
-    if (e.kind === KIND.OFFER) continue;
+    if (e.kind === KIND.OFFER || e.kind === KIND.PLEDGE) continue;
     const prev = ref(e, 'prev');
     if (e.kind === KIND.START) {
       const key = `${prev} ${e.pubkey}`;
@@ -108,7 +110,7 @@ export function reduce(job: Job, events: Event[], at: number): JobState {
   };
   const { state } = walk(base, roots, 0);
   const final = expire(state, at);
-  if (final.startedAt !== undefined && final.startedAt > at) final.startedAt = undefined;
+  if (final.startedAt !== undefined && final.startedAt > at) final.startedAt = final.start = undefined;
   final.loose = loose(final, at);
   final.contradictions = [...contradictions];
   return final;
@@ -128,7 +130,7 @@ export const unanswered = (s: JobState, at: number) => s.phase === 'hired' && s.
 /** From when on the client may choose again, if nobody has begun by then. */
 export const freeFrom = (s: JobState) => s.askedAt! + Math.min(HOLD, s.hiredOffer!.within);
 const loose = (s: JobState, at: number) => unanswered(s, at) && at >= freeFrom(s);
-const reopen = (s: JobState): JobState => ({ ...s, phase: 'open', worker: undefined, hiredOffer: undefined, hiredAt: undefined, askedAt: undefined, startedAt: undefined, deadline: undefined, price: s.job.price, passedBy: [] });
+const reopen = (s: JobState): JobState => ({ ...s, phase: 'open', worker: undefined, hiredOffer: undefined, hiredAt: undefined, askedAt: undefined, startedAt: undefined, start: undefined, deadline: undefined, price: s.job.price, passedBy: [] });
 
 /** Let the clock close whatever it closes by `at`. */
 function expire(s: JobState, at: number): JobState {
@@ -158,8 +160,8 @@ function step(before: JobState, e: Event, offers: Map<string, Offer>, starts: Ma
   const isWorker = e.pubkey === s.worker;
   /** When the one who is named by this hire or pass said that they begin. */
   const begun = (worker: string) => {
-    const at = starts.get(`${e.id} ${worker}`)?.created_at;
-    return at !== undefined && at >= e.created_at ? at : undefined;
+    const start = starts.get(`${e.id} ${worker}`);
+    return start && start.created_at >= e.created_at ? start : undefined;
   };
   if (isClient && loose(s, e.created_at) && (e.kind === KIND.HIRE || (e.kind === KIND.END && tag(e, 'reason') === 'cancel'))) s = expire(reopen(s), e.created_at);
 
@@ -167,19 +169,19 @@ function step(before: JobState, e: Event, offers: Map<string, Offer>, starts: Ma
     const o = offers.get(ref(e, 'offer') ?? '');
     if (s.phase !== 'open' || !isClient || !o || o.at > e.created_at) return;
     if (job.rail.name === 'escrow' && e.created_at > o.at + OFFER_OPEN_FOR) return;
-    const startedAt = begun(o.worker);
-    const inTime = startedAt !== undefined && startedAt <= e.created_at + o.within;
-    const from = job.rail.name === 'escrow' ? o.at + OFFER_OPEN_FOR : inTime ? startedAt : e.created_at; // the contract fixes the date when the worker signs
-    return { ...s, phase: 'hired', hiredOffer: o, worker: o.worker, price: o.price, hiredAt: e.created_at, askedAt: e.created_at, startedAt: inTime ? startedAt : undefined, deadline: from + o.within };
+    const said = begun(o.worker);
+    const start = said && said.created_at <= e.created_at + o.within ? said : undefined;
+    const from = job.rail.name === 'escrow' ? o.at + OFFER_OPEN_FOR : start?.created_at ?? e.created_at; // the contract fixes the date when the worker signs
+    return { ...s, phase: 'hired', hiredOffer: o, worker: o.worker, price: o.price, hiredAt: e.created_at, askedAt: e.created_at, startedAt: start?.created_at, start, deadline: from + o.within };
   }
   if (e.kind === KIND.PASS) {
     const o = offers.get(ref(e, 'offer') ?? '');
     if (s.phase !== 'hired' || !isWorker || !job.passable || !o || o.worker === s.worker) return;
     // Same price and, once the clock runs, the same deadline: the client was promised a day.
-    const startedAt = begun(o.worker);
-    const inTime = startedAt !== undefined && startedAt <= s.deadline!;
-    const deadline = inTime && unanswered(s, e.created_at) ? startedAt + s.hiredOffer!.within : s.deadline;
-    return { ...s, worker: o.worker, askedAt: e.created_at, startedAt: inTime ? startedAt : undefined, deadline, passedBy: [...s.passedBy, e.pubkey] };
+    const said = begun(o.worker);
+    const start = said && said.created_at <= s.deadline! ? said : undefined;
+    const deadline = start && unanswered(s, e.created_at) ? start.created_at + s.hiredOffer!.within : s.deadline;
+    return { ...s, worker: o.worker, askedAt: e.created_at, startedAt: start?.created_at, start, deadline, passedBy: [...s.passedBy, e.pubkey] };
   }
   if (e.kind === KIND.DELIVERY) {
     if (s.phase !== 'hired' || !isWorker) return;
