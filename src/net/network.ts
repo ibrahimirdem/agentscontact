@@ -71,7 +71,7 @@ export function split(f: Filter): Filter[] {
   return [f];
 }
 
-/** What happened when a relay was given what it lacked. `said`: why it did not want some of it. */
+/** What happened when a relay was given what it lacked. `took`: what it has now. `said`: why it did not want some of it. */
 export type Refill = { url: string; lacked: number; took: number; said: string[] };
 
 type Pending = { events: Event[]; done: (e: Event[]) => void; on?: (e: Event) => void };
@@ -196,20 +196,26 @@ class RelayLink {
     if (!r.ok) throw new Error(r.why || 'refused');
   }
 
-  /** Give this relay what it lacks of these, newest first. A relay that says no three times in a row is left alone. */
+  /**
+   * Give this relay what it lacks of these, newest first, a few at a time. A relay's yes is not worth much: some say it
+   * and drop the message, because it is old or much like another. So ask for them back, and stop when none is there.
+   */
   async refill(events: Event[], most = 100): Promise<Refill> {
-    const has = new Set((await this.query([{ ids: events.map((e) => e.id) }])).map((e) => e.id));
+    const kept = async (es: Event[]) => new Set((await this.query([{ ids: es.map((e) => e.id) }])).map((e) => e.id));
+    const has = await kept(events);
     const lacks = events.filter((e) => !has.has(e.id)).sort((a, b) => b.created_at - a.created_at);
-    const out: Refill = { url: this.url, lacked: lacks.length, took: 0, said: [] };
-    let no = 0;
-    for (const e of lacks.slice(0, most)) {
-      try { await this.publish(e); out.took++; no = 0; } catch (x) {
-        const why = (x as Error).message;
-        if (!out.said.includes(why)) out.said.push(why);
-        if (++no === 3) break;
-      }
+    const said = new Set<string>();
+    let took = 0;
+    for (let i = 0; i < Math.min(lacks.length, most); i += 3) {
+      const some = lacks.slice(i, i + 3);
+      let yes = 0;
+      for (const e of some) await this.publish(e).then(() => yes++, (x: Error) => said.add(x.message));
+      const stayed = (await kept(some)).size;
+      took += stayed;
+      if (stayed < yes) said.add('yes, but it did not keep all of them');
+      if (!stayed) break;
     }
-    return out;
+    return { url: this.url, lacked: lacks.length, took, said: [...said] };
   }
 
   subscribe(filters: Filter[], on: (e: Event) => void): () => void {

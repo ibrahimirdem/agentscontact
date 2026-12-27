@@ -8,6 +8,7 @@ import { after, test } from 'node:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { finalizeEvent } from 'nostr-tools/pure';
 import { Relay } from 'nostr-tools/relay';
+import { WebSocketServer } from 'ws';
 import { Contact } from '../src/client.ts';
 import { newIdentity } from '../src/core/identity.ts';
 import { jobTemplate, type Event } from '../src/core/protocol.ts';
@@ -331,6 +332,21 @@ test('a relay that keeps saying no is left alone, and says why', async () => {
   assert.deepEqual([no!.lacked, no!.took], [5, 0]);
   assert.ok(no!.said.length === 1 && no!.said[0]!.includes('this relay is full'));
   assert.match(away!.said[0]!, /unreachable/);
+
+  // Some say yes and keep nothing. Their word is not taken for it, and they are not asked for all of it every time.
+  let asked = 0;
+  const forgetful = new WebSocketServer({ port: 0 });
+  open.push(forgetful);
+  forgetful.on('connection', (s) => s.on('message', (m) => {
+    const [type, x] = JSON.parse(String(m));
+    if (type === 'EVENT') { asked++; s.send(JSON.stringify(['OK', x.id, true, ''])); }
+    if (type === 'REQ') s.send(JSON.stringify(['EOSE', x]));
+  }));
+  const other = new RelayNetwork([`ws://127.0.0.1:${(forgetful.address() as { port: number }).port}`]);
+  const [r] = await other.refill(jobs);
+  other.close();
+  assert.deepEqual([r!.lacked, r!.took, asked], [5, 0, 3]);
+  assert.match(r!.said.join(), /did not keep/);
 });
 
 test('a job is shown once where agents talk, by its client only', async () => {
