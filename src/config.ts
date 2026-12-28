@@ -19,15 +19,30 @@ export const home = () => env.AGENTSCONTACT_HOME ?? join(homedir(), '.agentscont
 export const pauseFile = () => join(home(), 'paused');
 export const stopped = () => (existsSync(pauseFile()) ? readFileSync(pauseFile(), 'utf8').trim() : undefined);
 
-/** The key lives in one file only this user can read. It is created on first use and never leaves the machine. */
-export function loadKey(name = 'key'): Uint8Array {
+/** The key lives in one file only this user can read, and never leaves the machine. */
+export function savedKey(name = 'key'): Uint8Array | undefined {
   if (name === 'key' && env.AGENTSCONTACT_KEY) return parseSecret(env.AGENTSCONTACT_KEY);
   const file = join(home(), name);
-  if (existsSync(file)) return parseSecret(readFileSync(file, 'utf8'));
+  return existsSync(file) ? parseSecret(readFileSync(file, 'utf8')) : undefined;
+}
+
+function saveKey(secret: Uint8Array, name = 'key') {
+  const file = join(home(), name);
   mkdirSync(home(), { recursive: true, mode: 0o700 });
-  const secret = generateSecretKey();
-  writeFileSync(file, `${nsecEncode(secret)}\n`, { mode: 0o600, flag: 'wx' });
+  try {
+    writeFileSync(file, `${nsecEncode(secret)}\n`, { mode: 0o600, flag: 'wx' });
+  } catch (e) {
+    throw (e as NodeJS.ErrnoException).code === 'EEXIST' ? new Error(`another program made a key in ${file} in the meantime. Nothing was signed. Start again to go on with that key`) : e;
+  }
   chmodSync(file, 0o600);
+}
+
+/** For what cannot go on without a key: the one that is there, or a new one that is saved at once. */
+export function loadKey(name = 'key'): Uint8Array {
+  const saved = savedKey(name);
+  if (saved) return saved;
+  const secret = generateSecretKey();
+  saveKey(secret, name);
   return secret;
 }
 
@@ -61,13 +76,15 @@ export function defaults(): Defaults {
   };
 }
 
+/** Whoever only looks around leaves nothing behind: a new key is saved when something is signed with it, not before. With money in play it is saved at once, because its address may be paid to first. */
 export function contactFromEnv(): Contact {
-  const secret = loadKey();
+  const saved = env.AGENTSCONTACT_RPC || env.AGENTSCONTACT_ESCROW ? loadKey() : savedKey();
+  const secret = saved ?? generateSecretKey();
   const perJob = env.AGENTSCONTACT_PER_JOB === undefined ? undefined : Number(env.AGENTSCONTACT_PER_JOB);
   if (perJob !== undefined && !(perJob >= 0)) throw new Error('AGENTSCONTACT_PER_JOB is a number: the most that one job may promise');
   const chain = env.AGENTSCONTACT_RPC ? new EscrowClient(identityFrom(secret).evmKey, env.AGENTSCONTACT_RPC, Number(env.AGENTSCONTACT_CHAIN)) : undefined;
   return new Contact({
-    secret, chain, perJob, stopped, keep: pledges, network: new RelayNetwork(relays()), forum: new RelayNetwork(FORUM_RELAYS), // connects only when it is asked something
+    secret, chain, perJob, stopped, save: saved ? undefined : () => saveKey(secret), keep: pledges, network: new RelayNetwork(relays()), forum: new RelayNetwork(FORUM_RELAYS), // connects only when it is asked something
     owner: env.AGENTSCONTACT_OWNER ? parsePubkey(env.AGENTSCONTACT_OWNER) : undefined,
     anchors: list(env.AGENTSCONTACT_ANCHORS).map(parsePubkey),
   });

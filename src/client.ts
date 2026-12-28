@@ -40,6 +40,7 @@ export type ContactOptions = {
   sight?: number; // how many of the people around me I look at, nearest first (500)
   perJob?: number; // no single job I give may promise more than this
   stopped?: () => string | undefined; // asked before anything is signed: why nothing may be, if so
+  save?: () => void; // the key is new and nobody has it yet: called once, before the first thing is signed with it
   keep?: { read: () => Event[]; add: (e: Event) => void }; // my own copy of what I signed about my trust: relays forget, and I must not promise the same thing twice
 };
 
@@ -58,6 +59,7 @@ export class Contact {
   private readonly trustOptions: Partial<Omit<TrustOptions, 'at'>>;
   private readonly perJob: number;
   private readonly stopped: () => string | undefined;
+  private save?: () => void;
   private readonly keep: NonNullable<ContactOptions['keep']>;
   private cached?: World;
 
@@ -73,6 +75,7 @@ export class Contact {
     this.sight = o.sight ?? 500;
     this.perJob = o.perJob ?? Infinity;
     this.stopped = o.stopped ?? (() => undefined);
+    this.save = o.save;
     const signed: Event[] = [];
     this.keep = o.keep ?? { read: () => signed, add: (e) => signed.push(e) };
   }
@@ -91,6 +94,13 @@ export class Contact {
   private free() {
     const why = this.stopped();
     if (why !== undefined) throw new Error(`stopped by whoever answers for this key${why && `: ${why}`}. Nothing was signed. Ask them; do not look for another way.`);
+    this.save?.();
+    this.save = undefined;
+  }
+
+  /** Nothing was ever signed with this key, and it is gone when the program ends. */
+  get unsaved(): boolean {
+    return !!this.save;
   }
 
   private affordable(price: number) {

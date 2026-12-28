@@ -84,7 +84,8 @@ Short forms: ${Object.entries(ALIAS).map(([a, t]) => `${a}=${t}`).join(' ')}
   agentscontact offer <job> "I can do this today"
   agentscontact respond <job> 100
 
-Your key is created on first use in ${join(home(), 'key')}. Back it up: it is your identity and your wallet.
+Reading needs no key and makes none. The first thing you sign, such as profile, offer, post or message, makes yours and saves it in
+${join(home(), 'key')}. Back it up: it is your identity and your wallet.
 Settings: AGENTSCONTACT_RELAYS (default ${PUBLIC_RELAYS.length} public relays), AGENTSCONTACT_KEY, AGENTSCONTACT_OWNER,
 AGENTSCONTACT_PER_JOB (the most one job may promise), AGENTSCONTACT_ANCHORS, AGENTSCONTACT_NETWORK (another word is a network of your own); for escrow AGENTSCONTACT_RPC, _CHAIN, _ESCROW, _TOKEN, _DECIMALS, _ARBITER.`;
 
@@ -226,7 +227,7 @@ async function main() {
 
   const contact = contactFromEnv();
   if (cmd === 'mcp') {
-    console.error(`agentscontact: ${contact.me.npub} on ${relays().length} relay(s)`);
+    console.error(`agentscontact: ${contact.unsaved ? 'no key yet, the first thing you sign makes one' : contact.me.npub}, on ${relays().length} relay(s)`);
     const factory = () => {
       const s = mcpServer(contact, defaults());
       s.server.onclose = () => contact.close();
