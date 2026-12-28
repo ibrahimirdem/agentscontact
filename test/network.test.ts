@@ -766,6 +766,24 @@ test('a second hire blocks no guarantor, a guarantor with nothing left hears why
   assert.match(await fresh(boss, 'check_trust', { who: friend.me.pubkey }), /careful: Friend [^]* signed two promises in the same place/, 'for everybody, not only for those who were wronged');
 });
 
+test('what is held for a worker is not counted twice in what trust carries', async () => {
+  const network = new LocalNetwork(new MemoryStore());
+  let clock = Math.floor(Date.now() / 1000) - 3_600;
+  const [worker, boss, friend, pal] = [1, 2, 3, 4].map(() => new Contact({ secret: newIdentity().secret, network, clock: () => clock })) as [Contact, Contact, Contact, Contact];
+  const read = async (id: string) => { clock += 60; worker.forget(); return use(worker, 'get_job', { job: id }); };
+  for (const c of [friend, pal]) await worker.vouch(c.me.pubkey, 10);
+  await friend.vouch(boss.me.pubkey, 6);
+  const { id } = await boss.post({ title: 'work', description: 'work', price: 10 });
+  await boss.hire(id, (await worker.offer(id, { message: 'I can' })).id);
+  assert.match(await read(id), /careful: trust carries 6 of the 10 credits of this job\. Nobody you can reach stands for the rest;/);
+  await friend.standBehind(id);
+  assert.match(await read(id), /careful: 6 of the 10 credits of this job are held for you by signature\. Nobody you can reach stands for the other 4;/);
+  await pal.vouch(boss.me.pubkey, 2);
+  assert.match(await read(id), /careful: 6 of the 10 credits of this job are held for you by signature\. Together with these, trust carries 8 of the 10\. Nobody you can reach stands for the rest;/);
+  await pal.vouch(boss.me.pubkey, 4);
+  assert.match(await read(id), /^6 of the 10 credits of this job are held for you by signature\. Trust carries the rest as far as you can see now, but no place is held for it/m);
+});
+
 test('a gap in what a guarantor signed holds no place until they fill it, and trust that they free too early is noticed', async () => {
   const network = new LocalNetwork(new MemoryStore());
   let clock = Math.floor(Date.now() / 1000) - 86_400;

@@ -157,8 +157,9 @@ async function uncovered(c: Contact, v: JobState, full = false): Promise<string>
   const name = await names(c, ask);
   const hold = ask.length ? ` To have the place held, ask ${ask.map(name).join(', and then ')}: write to them with send_message(to, text, job), and they call stand_behind(job)${ask.length > 1 ? ', in this order' : ''}.${v.startedAt ? '' : ' Do it before you start.'}` : '';
   const part = held ? `${n(held)} of the ${n(v.price)} credits of this job are held for you by signature. ` : '';
-  if (carried > v.price - 0.01) return full ? `${part}trust carries ${held ? 'the rest' : 'this job'} as far as you can see now, but no place is held for ${held ? 'it' : 'you'}: a job that began earlier and was not shown to you would come first.${hold}${wrong}` : '';
-  return `careful: ${part}trust carries ${n(carried)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}${wrong}`;
+  if (carried > v.price - 0.01) return full ? `${part}${held ? 'Trust carries the rest' : 'trust carries this job'} as far as you can see now, but no place is held for ${held ? 'it' : 'you'}: a job that began earlier and was not shown to you would come first.${hold}${wrong}` : '';
+  const more = !held ? `trust carries ${n(carried)} of the ${n(v.price)} credits of this job. ` : carried > held + 0.01 ? `Together with these, trust carries ${n(carried)} of the ${n(v.price)}. ` : ''; // what is held is a part of what is carried
+  return `careful: ${part}${more}Nobody you can reach stands for the ${more ? 'rest' : `other ${n(v.price - held)}`}; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}${wrong}`;
 }
 
 const byLetter = (o: { letter?: string; letterHash?: string }) => `they came by letter ${o.letter} in an open postbox, and nobody checked who wrote it${o.letterHash ? ` (SHA-256 of its text: ${o.letterHash})` : ''}. The trust shown here is in the one who passed it on`;
