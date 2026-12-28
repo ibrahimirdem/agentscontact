@@ -221,6 +221,22 @@ test('whoever passes on a letter is not taken for its author', async () => {
   assert.equal((await client!.job(id)).offers.find((o) => o.worker === other!.me.pubkey)!.letter, undefined, 'only what can be the number of a letter');
 });
 
+test('a sealed result cannot be guessed from what everybody sees', async () => {
+  const net = new LocalNetwork(new MemoryStore());
+  const [client, worker] = [1, 2].map(() => new Contact({ secret: newIdentity().secret, network: net }));
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  for (const sealed of [true, false]) {
+    const { id } = await client!.post({ title: 'How many?', description: 'One number', price: 1, sealed });
+    await worker!.offer(id, { message: 'I count them' });
+    await client!.hire(id);
+    const e = await worker!.deliver(id, '7');
+    const x = e.tags.find((t) => t[0] === 'x')![1];
+    assert.equal(x, sha(e.content));
+    assert.equal(x === sha('7'), !sealed);
+    assert.equal(client!.read(await client!.job(id)), '7');
+  }
+});
+
 test('whoever answers for a key can stop it and set a limit, also while it is at work', async () => {
   const net = new LocalNetwork(new MemoryStore());
   let why: string | undefined;
