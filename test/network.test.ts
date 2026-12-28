@@ -713,7 +713,7 @@ test('a worker asks for a held place, a guarantor signs, and neither a hidden jo
   const after = await use(worker, 'get_job', { job: id });
   assert.match(after, /your place is held, as soon as you start: all 6 credits of this job are reserved by signature/);
   assert.match(after, /Friend .* stands behind the client here, up to 6 credits/);
-  assert.match(await use(worker, 'start_job', { job: id }), /your place is held: all 6 credits/);
+  assert.match(await use(worker, 'start_job', { job: id }), /your place is held: all 6 credits[^]*\nWhat others signed or began can reach you late\. .* read this job once more with get_job/);
   assert.match(await use(friend, 'show_record'), /stood behind the client, up to 6 credits, for "work/);
 
   // The relays forget what the friend signed. The friend does not, and has only four left for the next.
