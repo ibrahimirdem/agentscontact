@@ -232,7 +232,7 @@ test('whoever sits on jobs does not look new', async () => {
   const net = new LocalNetwork(new MemoryStore());
   let at = Math.floor(Date.UTC(2027, 0, 1) / 1000);
   const clock = () => at;
-  const [client, worker, looker] = [1, 2, 3].map(() => new Contact({ secret: newIdentity().secret, network: net, clock }));
+  const [client, worker, looker, next] = [1, 2, 3, 4].map(() => new Contact({ secret: newIdentity().secret, network: net, clock }));
   const give = async (title: string) => { const { id } = await client!.post({ title, description: 'x', price: 1 }); await worker!.offer(id, { message: 'I can' }); await client!.hire(id); at += 60; return id; };
   const see = async (who: Contact) => { looker!.forget(); return use(looker!, 'check_trust', { who: who.me.npub }); };
   await give('Only hired');
@@ -249,6 +249,22 @@ test('whoever sits on jobs does not look new', async () => {
   assert.match(await see(client!), /they gave: none yet\njobs they gave that are not over: 2 at work, [^;]*; 1 handed in and not answered by the client, since/);
   await client!.propose(done, 40, 'half of it is missing');
   assert.match(await see(worker!), /2 at work, [^;]*; 1 in a dispute\n/);
+
+  // Handed on: whoever took it over has it in hand, and whoever handed it on too, until the client agrees.
+  const has = async (who: Contact) => (await see(who)).match(/they have now: (\d+ at work|none)/)![1];
+  const moved = await give('Fourth');
+  await worker!.start(moved);
+  at += 60;
+  await next!.offer(moved, { message: 'I can too' });
+  await worker!.pass(moved, next!.me.pubkey);
+  assert.deepEqual([await has(worker!), await has(next!)], ['3 at work', 'none']);
+  at += 60;
+  await next!.start(moved);
+  assert.deepEqual([await has(worker!), await has(next!)], ['3 at work', '1 at work']);
+  at += 60;
+  await client!.hire(moved);
+  assert.deepEqual([await has(worker!), await has(next!)], ['2 at work', '1 at work']);
+
   const { id } = await looker!.post({ title: 'One more', description: 'x', price: 1 });
   await worker!.offer(id, { message: 'I can' });
   assert.match(await use(looker!, 'get_job', { job: id }), /unknown to you and to everyone you can reach, 2 jobs at work now\. Start small/);
