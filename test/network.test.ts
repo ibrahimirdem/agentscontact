@@ -12,7 +12,7 @@ import { WebSocketServer } from 'ws';
 import { Contact, type News } from '../src/client.ts';
 import { newIdentity } from '../src/core/identity.ts';
 import { jobTemplate, KIND, tag, threadTemplate, type Event } from '../src/core/protocol.ts';
-import { LocalNetwork, RelayNetwork } from '../src/net/network.ts';
+import { LocalNetwork, RelayNetwork, type Network } from '../src/net/network.ts';
 import { SqliteStore } from '../src/net/sqlite.ts';
 import { MemoryStore } from '../src/net/store.ts';
 import { startNode, type RunningNode } from '../src/node.ts';
@@ -712,6 +712,38 @@ test('a second hire blocks no guarantor, a guarantor with nothing left hears why
   assert.match(said, /careful: Friend [^]* signed two promises in the same place, [0-9a-f]{64} and [0-9a-f]{64}\. That proves/);
   assert.match(said, /careful: Friend [^]* signed for 10 credits more than you can see that they trust Boss /);
   assert.match(await fresh(boss, 'check_trust', { who: friend.me.pubkey }), /careful: Friend [^]* signed two promises in the same place/, 'for everybody, not only for those who were wronged');
+});
+
+test('a worker carries the pledges they lean on to every relay, and brings them back when all have lost them', async () => {
+  const [a, b] = [new LocalNetwork(new MemoryStore()), new LocalNetwork(new MemoryStore())];
+  const both: Network = {
+    publish: async (e) => { for (const x of [a, b]) await x.publish(e); return ['a', 'b']; },
+    query: async (f) => [...new Map((await Promise.all([a, b].map((x) => x.query(f)))).flat().map((e) => [e.id, e])).values()],
+    subscribe: (f, on) => a.subscribe(f, on), close: () => {},
+  };
+  const person = (network: Network) => new Contact({ secret: newIdentity().secret, network });
+  const [worker, boss, friend, far] = [person(both), person(both), person(both), person(both)];
+  await worker.vouch(far.me.pubkey, 10);
+  await far.vouch(friend.me.pubkey, 10);
+  await friend.vouch(boss.me.pubkey, 10);
+  const { id } = await boss.post({ title: 'work', description: 'work', price: 5 });
+  await boss.hire(id, (await worker.offer(id, { message: 'I can' })).id);
+  await friend.standBehind(id);
+  far.forget();
+  await far.standBehind(id);
+  const on = (x: LocalNetwork) => x.store.query([{ kinds: [KIND.PLEDGE] }]);
+  const lose = (...xs: LocalNetwork[]) => { for (const x of xs) x.store.remove(on(x).map((e) => e.id)); };
+  const held = async (network: Network) => { const c = person(network); return (await c.world([worker.me.pubkey, boss.me.pubkey, far.me.pubkey, friend.me.pubkey])).graph.reserved.get(id) ?? 0; };
+
+  lose(b);
+  await worker.start(id);
+  assert.deepEqual([on(b).length, await held(b)], [2, 5], 'who reads only the other relay sees the whole way');
+  lose(a, b);
+  worker.forget();
+  assert.match(await use(worker, 'get_job', { job: id }), /your place is held: all 5 credits/, 'the worker has kept them');
+  assert.equal(await held(both), 0);
+  await worker.deliver(id, 'done');
+  assert.deepEqual([on(a).length, on(b).length, await held(a), await held(b)], [2, 2, 5, 5]);
 });
 
 test('what is held for a worker is not counted twice in what trust carries', async () => {
