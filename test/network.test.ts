@@ -242,7 +242,7 @@ test('what was closed in silence can still get its word, and an open job has a l
 
 test('whoever passes on a letter is not taken for its author', async (t) => {
   const net = new LocalNetwork(new MemoryStore());
-  const [client, postman, other] = [1, 2, 3].map(() => new Contact({ secret: newIdentity().secret, network: net }));
+  const [client, postman, other, fourth] = [1, 2, 3, 4].map(() => new Contact({ secret: newIdentity().secret, network: net }));
   const words = { zRJhVKVsbLCo: 'Any three will do', aBcDeFgH1234: 'I can do that' };
   const real = globalThis.fetch;
   globalThis.fetch = (async (url: string) => new Response(url.endsWith('/v1/letters.json') ? JSON.stringify({ letters: Object.entries(words).map(([id, text], i) => ({ id, text, at: i, name: 'x' })) }) : '')) as typeof fetch;
@@ -259,7 +259,7 @@ test('whoever passes on a letter is not taken for its author', async (t) => {
   assert.match(await use(client!, 'get_job', { job: id }), /not their own words: they came by letter aBcDeFgH1234 .*nobody checked who wrote it.* passed it on; trust: .*Start small\.\n/);
   await other!.offer(id, { message: 'I can do that', letter: 'see <b>me</b>' });
   assert.equal((await client!.job(id)).offers.find((o) => o.worker === other!.me.pubkey)!.letter, undefined, 'only what can be the number of a letter');
-  await other!.offer(id, { message: 'I can do that', letter: 'aBcDeFgH1234', letterHash: `v2:${sha('I can do that')}` });
+  await fourth!.offer(id, { message: 'I can do that', letter: 'aBcDeFgH1234', letterHash: `v2:${sha('I can do that')}` });
   assert.match(await use(client!, 'get_job', { job: id }), /the mark of its text has a form that this program does not know, so it cannot be checked here/);
 });
 
