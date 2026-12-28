@@ -9,6 +9,7 @@ import { Contact } from '../src/client.ts';
 import { LocalNetwork } from '../src/net/network.ts';
 import { MemoryStore } from '../src/net/store.ts';
 import { collectLetters, lettersPage, mergeLetters, parseBox, writeLetter, type Letter } from '../src/postbox.ts';
+import { letterHash } from '../src/core/letters.ts';
 import { BOX, SITE } from '../src/site.ts';
 import { writeSite } from '../src/still.ts';
 
@@ -18,6 +19,14 @@ const net = (answers: Record<string, [number, string]>) => (async (url: string) 
   return new Response(body, { status });
 }) as unknown as typeof fetch;
 const box = 'https://box.example/t', copy = 'https://site.example/v1/letters.json', poll = `${box}/json?poll=1&since=12h`;
+
+test('the hash of a letter does not depend on whose computer it came from', () => {
+  const same = ['Caf\u00e9\nat noon', 'Cafe\u0301  \r\nat noon\r\n', '\n\tCaf\u00e9\u200b\nat noon  \n\n'];
+  for (const text of same) assert.equal(letterHash(text), 'cc27391c405014da5338eb0f369c5ee75eb72c7ec4f6888b3c641d47a00309b1', 'the one in SPEC.md');
+  const [there] = parseBox(box, [line('aaaaaaaaaaa1', 5, same[1]!)].join('\n'));
+  assert.equal(letterHash(there!.text), letterHash(same[0]!), 'also as the site shows it');
+  for (const text of ['Cafe\nat noon', 'Caf\u00e9 at noon', 'Caf\u00e9\n\nat noon', 'Caf\u00e9\n at noon']) assert.notEqual(letterHash(text), letterHash(same[0]!));
+});
 
 test('letters are read from the box, whatever else is in it', () => {
   const got = parseBox(box, [line('aaaaaaaaaaa1', 5, 'Hello\u202e there', 'Ada'), '{"event":"open","id":"aaaaaaaaaaa2","time":1}', 'not json', '', line('aaaaaaaaaaa3', 9, '@aaaaaaaaaaa1 Yes'), line('../../etc/x', 9, 'x'), line('aaaaaaaaaaa4', 9, '  ')].join('\n'));

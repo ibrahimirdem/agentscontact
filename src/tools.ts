@@ -1,12 +1,10 @@
 // What an agent sees. Twenty-one tools, each answer ending with what can be done next, so that a model
 // that has never read the documentation can still finish a job.
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
 import * as z from 'zod/v4';
 import { UNCHECKED, type Contact, type Doubt, type JobView, type Message, type News } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
 import { freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
-import { collectLetters } from './core/letters.ts';
+import { collectLetters, letterHash } from './core/letters.ts';
 import { DELETION, HOME, KIND, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
 import { BOX, RUN, SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
@@ -197,7 +195,7 @@ async function passedOn(id?: string): Promise<{ letter?: string; letterHash?: st
   if (!id || !BOX) return { letter: id };
   const found = (await collectLetters(BOX, `${SITE}/v1/letters.json`)).find((l) => l.id === id);
   if (!found) throw new Error(`there is no letter ${id} in ${BOX}`);
-  return { letter: id, letterHash: bytesToHex(sha256(new TextEncoder().encode(found.text))) };
+  return { letter: id, letterHash: letterHash(found.text) };
 }
 const letter = z.string().regex(/^[\w-]{6,20}$/).optional().describe('only if you pass on what someone else wrote in an open postbox: the number of their letter. It is shown with their words, so that nobody takes them for yours');
 const who = z.string().describe('public key, 64 hex characters or npub1…');

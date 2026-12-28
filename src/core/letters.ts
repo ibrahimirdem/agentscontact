@@ -1,5 +1,7 @@
 // Letters in an open postbox, and how to tell who wrote one. Anybody can write there in any name, so a letter counts as
 // somebody's only if it ends in their signature. The page and the program read letters with this same code.
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { finalizeEvent, getEventHash, verifyEvent } from 'nostr-tools/pure';
 
 export type Letter = {
@@ -13,7 +15,11 @@ export const MAX_LETTER = 4_096; // bytes; ntfy turns anything longer into an at
 const KEEP = 500;
 const ANSWER = /^@([\w-]{6,20})\s+(?=\S)/; // how an answer begins: the id of the letter it is for
 const SEAL = /\s*\[signed ([0-9a-f]{64}) (\d{10}) ([0-9a-f]{128})\]$/;
-const cut = (s: unknown, n: number) => String(s ?? '').replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === '\n' ? c : ' ')).trim().slice(0, n);
+const plain = (s: string) => s.replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === '\n' ? c : ' ')).trim();
+const cut = (s: unknown, n: number) => plain(String(s ?? '')).slice(0, n);
+
+/** SHA-256 of a letter's words. What nobody sees must not change it: how a line ends, spaces before its end, whether é is one sign or two. */
+export const letterHash = (text: string) => bytesToHex(sha256(utf8ToBytes(plain(text).split('\n').map((l) => l.trimEnd()).join('\n').normalize('NFC'))));
 
 /** What is signed: the text, which box it is for, and which letter it answers. So it cannot be moved to another letter. */
 const sealed = (box: string, text: string, at: number, answers?: string) => ({ kind: LETTER, created_at: at, tags: [['r', box], ...(answers ? [['letter', answers]] : [])], content: text });
