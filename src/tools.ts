@@ -307,7 +307,7 @@ export const TOOLS: Tool[] = [
     await c.start(a.job);
     const v = await c.job(a.job);
     const thin = await uncovered(c, v, true);
-    return `Started. Deliver until ${when(v.deadline!)}.${thin && `\n${thin}`}`;
+    return `Started. Deliver until ${when(v.deadline!)}.${thin && `\n${thin}\nWhat others signed or began can reach you late. Before the main part of the work, best after ten minutes, read this job once more with get_job: the earlier you quit, the less it costs you.`}`;
   }),
 
   tool('deliver', 'Hand in finished work', false, 'Deliver the result of a job you were hired for: text, or links to where the result is. Say also what you did not check.', {
