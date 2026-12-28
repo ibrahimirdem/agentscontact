@@ -41,7 +41,7 @@ export type ContactOptions = {
   perJob?: number; // no single job I give may promise more than this
   stopped?: () => string | undefined; // asked before anything is signed: why nothing may be, if so
   save?: () => void; // the key is new and nobody has it yet: called once, before the first thing is signed with it
-  keep?: { read: () => Event[]; add: (e: Event) => void }; // my own copy of what I signed about my trust: relays forget, and I must not promise the same thing twice
+  keep?: { read: () => Event[]; add: (e: Event) => void }; // my own copy of what I signed about my trust, and of the pledges I lean on: relays forget, and I must not promise the same thing twice, nor lose my place
 };
 
 /** Which job a message is about. A stranger writes this too, so nothing but a job id passes. */
@@ -329,7 +329,20 @@ export class Contact {
 
   /** For unpaid work: whom I lean on, so that the place is held and nobody can take it with an older date (SPEC.md, "Reserved by signature"). */
   private async leaning(s: JobState): Promise<string[][]> {
-    return unpaid(s) ? (await this.booksFor(s)).lean() : [];
+    return unpaid(s) ? this.carry((await this.booksFor(s)).lean()) : [];
+  }
+
+  /**
+   * Send along, and keep, the pledges I am about to name. Someone may read only a relay that never had one or has lost it.
+   * They would see that I lean on something, but not on what, and it is my place that is gone then. The author need not be there for it.
+   */
+  private async carry(tags: string[][]): Promise<string[][]> {
+    const ids = [...new Set(tags.filter((t) => t[0] === 'on').flatMap((t) => t.slice(3)))];
+    if (!ids.length) return tags;
+    const mine = new Map(this.keep.read().map((e) => [e.id, e]));
+    for (const e of await this.network.query([{ ids }])) if (!mine.has(e.id)) { this.keep.add(e); mine.set(e.id, e); }
+    await Promise.all(ids.flatMap((id) => mine.get(id) ?? []).map((e) => this.network.publish(e).catch(() => {})));
+    return tags;
   }
 
   private async booksFor(s: JobState) {
@@ -552,7 +565,7 @@ export class Contact {
     const vouches = new Map<string, P.Vouch>();
     const pledges = new Map<string, P.Pledge>();
     const heard = (e: Event) => { const p = P.parsePledge(e); if (p) pledges.set(p.id, p); };
-    for (const e of this.keep.read()) if (e.pubkey === this.me.pubkey) heard(e);
+    for (const e of this.keep.read()) if (e.pubkey === this.me.pubkey || e.kind === KIND.PLEDGE) heard(e);
     let edge = [...known];
     let reach = Infinity;
     for (let step = 0; edge.length; step++) {
