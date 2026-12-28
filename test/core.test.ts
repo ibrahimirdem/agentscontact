@@ -637,7 +637,8 @@ test('the pulse counts work that was answered and accepted, not sign-ups', () =>
   const all = [job.event, offer, hire, delivery, accept, idle, quiet.event];
 
   const now = pulse(all, T0 + DAY);
-  assert.deepEqual(now, { known: 1, active: 2, returned: null, asked: 1, jobs: 2, answered: 1, firstOffer: 600, finished: 1, topClient: 1 });
+  assert.deepEqual(now, { known: 1, active: 2, returned: null, asked: 1, jobs: 2, answered: 1, firstOffer: 600, finished: 1, own: 0, topClient: 1 });
+  assert.equal(pulse(all, T0 + DAY, (k) => k === client.pubkey).own, 1);
   const later = post();
   const back = finalizeEvent(jobTemplate({ title: 'Again', description: 'One more page', price: 1 }, T0 + 8 * DAY), client.secret);
   assert.equal(pulse([...all, later.event, back], T0 + 8 * DAY + 60).returned, 0.5); // the client came back, the worker did not

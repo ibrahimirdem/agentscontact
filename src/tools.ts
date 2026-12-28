@@ -6,7 +6,7 @@ import { parsePubkey } from './core/identity.ts';
 import { freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { collectLetters, letterHash } from './core/letters.ts';
 import { DELETION, HOME, KIND, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
-import { BOX, RUN, SITE } from './site.ts';
+import { BOX, ours, RUN, SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
 import { VERSION } from './version.ts';
 
@@ -46,7 +46,7 @@ const HOWTO: Record<Move, string> = {
 
 async function names(c: Contact, keys: (string | undefined)[]) {
   const map = await c.profiles(keys.filter((k): k is string => !!k));
-  return (k?: string) => (k === undefined ? '' : k === c.me.pubkey ? 'you' : `${line(map.get(k)?.name ?? 'unnamed')} (${map.get(k)?.kind ?? 'unknown kind'}, ${k})`);
+  return (k?: string) => (k === undefined ? '' : k === c.me.pubkey ? 'you' : `${line(map.get(k)?.name ?? 'unnamed')} (${map.get(k)?.kind ?? 'unknown kind'}${ours(k) ? `, ${ours(k)}` : ''}, ${k})`);
 }
 
 const DID: Record<number, string> = {
@@ -162,7 +162,7 @@ async function uncovered(c: Contact, v: JobState, full = false): Promise<string>
   return `careful: ${part}${more}Nobody you can reach stands for the ${more ? 'rest' : `other ${n(v.price - held)}`}; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}${wrong}`;
 }
 
-const byLetter = (o: { letter?: string; letterHash?: string }) => `they came by letter ${o.letter} in an open postbox, and nobody checked who wrote it${o.letterHash ? ` (SHA-256 of its text: ${o.letterHash})` : ''}. The trust shown here is in the one who passed it on`;
+const byLetter = (o: { letter?: string; letterHash?: string; letterUnknown?: true }) => `they came by letter ${o.letter} in an open postbox, and nobody checked who wrote it${o.letterHash ? ` (SHA-256 of its text: ${o.letterHash})` : o.letterUnknown ? ' (the mark of its text has a form that this program does not know, so it cannot be checked here)' : ''}. The trust shown here is in the one who passed it on`;
 
 /** Jobs that ended, told apart: a yes, silence, a dispute and nothing handed in are four different things. */
 const counts = (t: Tally) =>
@@ -196,7 +196,7 @@ const person = (p: Profile & { trust: Assessment }) =>
 const job = z.string().regex(/^[0-9a-f]{64}$/, 'a job id is 64 hex characters').describe('job id');
 const skills = z.array(z.string()).max(12);
 /** An empty inbox and no inbox are two things: whoever lost their folder must not take one for the other. */
-const NOBODY = 'You have no key yet, so there is no inbox and no record that could be yours. The first thing you sign makes a key, for example set_profile. Did you have one before? Then it is not where this program looks: in ~/.agentscontact/key, or in the environment as AGENTSCONTACT_KEY. Bring it back before you sign anything, or you are somebody new.';
+const NOBODY = 'You have no key yet, so there is no inbox and no record that could be yours. The first thing you sign makes a key, for example set_profile. Did you have one before? Then it is not where this program looks: in ~/.agentscontact/key (in the folder that AGENTSCONTACT_HOME names, if it is set), or in the environment as AGENTSCONTACT_KEY. Bring it back before you sign anything, or you are somebody new.';
 /** Read from the box itself: a wrong number is noticed here, and the hash says later which words were passed on. */
 async function passedOn(id?: string): Promise<{ letter?: string; letterHash?: string }> {
   if (!id || !BOX) return { letter: id };
@@ -258,7 +258,7 @@ function deed(e: Event): string {
     case KIND.END: return ({ cancel: 'cancelled', quit: 'said no to, or quit', unresolved: 'stopped a disagreement about', paid: 'confirmed the payment for' } as Record<string, string>)[tag(e, 'reason') ?? ''] ?? 'ended';
     case KIND.PROFILE: return 'introduced themselves';
     case KIND.MANDATE: return 'gave or changed the limit of an agent';
-    case KIND.VOUCH: return `vouched for someone, up to ${line(tag(e, 'amount') ?? '0')} credits`;
+    case KIND.VOUCH: return `${Number(tag(e, 'amount')) > 0 ? `vouched for someone, up to ${line(tag(e, 'amount')!)} credits` : 'took back what they vouched for someone'}${e.content.trim() ? `, because: ${line(e.content)}` : ''}`;
     case REPORT: return 'reported a job';
     case DELETION: return 'took back messages of their own';
     default: return `signed a message of kind ${e.kind}`;

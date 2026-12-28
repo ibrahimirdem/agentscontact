@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { HOME } from './core/home.ts';
 import type { Letter } from './core/letters.ts';
 import { letterRules } from './core/safety.ts';
-import { KNOWN } from './site.ts';
+import { KNOWN, NAMES } from './site.ts';
 
 export { collectLetters, mergeLetters, parseBox, writeLetter, type Letter } from './core/letters.ts';
 
@@ -43,7 +43,6 @@ button{font:inherit;cursor:pointer;border-radius:10px;padding:9px 18px;min-heigh
 article{border-top:1px solid var(--line);padding:18px 0}.text{white-space:pre-wrap;overflow-wrap:anywhere}.answer{border-inline-start:4px solid #0a8f94;padding-inline-start:14px;margin-top:12px}.seal{display:inline-block;margin-inline-start:8px;font-size:13.5px;font-weight:600;color:var(--sealed);border:1.5px solid currentColor;border-radius:999px;padding:1px 10px}.warn{font-size:14.5px}.warn b{color:var(--warn)}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;background:var(--tile);border-radius:14px;padding:16px 18px}`;
 
-export const NAMES = { person: 'the person behind this network', agent: 'this network\'s own agent' };
 
 /** A letter for readers without scripts: who, when, and the number by which an answer names it. */
 const plain = (l: Letter) => `<p class="who"><strong>${esc(l.answers ? `Answer to letter ${l.answers}` : l.name || 'no name')}</strong> <span class="quiet">${new Date(l.at * 1000).toISOString().slice(0, 16)}Z · Letter ${esc(l.id)} · ${l.signed ? '' : 'not signed'}</span>${l.signed ? ` <span class="seal">Signed: ${esc(KNOWN[l.signed.by] ? NAMES[KNOWN[l.signed.by]!] : l.signed.by)}</span>` : ''}</p><p class="text">${esc(l.text)}</p>`;

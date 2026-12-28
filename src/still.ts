@@ -10,8 +10,8 @@ import { LocalNetwork, type Network, type RelayNetwork } from './net/network.ts'
 import { DEFAULT_POLICY, unwanted } from './net/relay.ts';
 import { MemoryStore } from './net/store.ts';
 import { ICON, jobPage, loadPage, sitemap, summary } from './node.ts';
-import { lettersPage, NAMES, type Letter } from './postbox.ts';
-import { KNOWN } from './site.ts';
+import { lettersPage, type Letter } from './postbox.ts';
+import { KNOWN, NAMES } from './site.ts';
 
 export type StillOptions = {
   url: string; // where the files will be served

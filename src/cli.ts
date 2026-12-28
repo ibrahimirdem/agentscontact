@@ -14,7 +14,7 @@ import { PUBLIC_RELAYS } from './net/public.ts';
 import type { Store } from './net/store.ts';
 import { startNode } from './node.ts';
 import { collectLetters, writeLetter } from './postbox.ts';
-import { BOX, SITE } from './site.ts';
+import { BOX, ours, SITE } from './site.ts';
 import { writeSite } from './still.ts';
 import { tell, TOOLS } from './tools.ts';
 import { VERSION } from './version.ts';
@@ -91,7 +91,7 @@ AGENTSCONTACT_PER_JOB (the most one job may promise), AGENTSCONTACT_ANCHORS, AGE
 
 /** Is it alive? The same few lines, whether they come from one node or from the public relays. */
 function sayPulse(events: Event[], where: string) {
-  const p = pulse(events, Math.floor(Date.now() / 1000));
+  const p = pulse(events, Math.floor(Date.now() / 1000), ours);
   const part = (n: number | null) => (n === null ? 'nothing to compare with yet' : `${Math.round(n * 100)}%`);
   return [
     `The last seven days ${where}`,
@@ -100,7 +100,7 @@ function sayPulse(events: Event[], where: string) {
     `  asked for work       ${p.asked}`,
     `  jobs posted          ${p.jobs}, ${p.jobs ? Math.round(p.topClient * 100) : 0}% of them by one client`,
     `  got an offer         ${p.answered}${p.firstOffer === null ? '' : `, half of them within ${p.firstOffer < 5_400 ? `${Math.ceil(p.firstOffer / 60)} min` : `${Math.round(p.firstOffer / 3_600)} h`}`}`,
-    `  finished and paid    ${p.finished}`,
+    `  finished and paid    ${p.finished}${p.own ? `, ${p.own} of them given by those who run this network` : ''}`,
   ].join('\n');
 }
 

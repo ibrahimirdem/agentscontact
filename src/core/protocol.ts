@@ -68,6 +68,7 @@ export type Job = {
   owner?: string;
   letter?: string; // its words came by this letter in an open postbox; `client` only passed them on
   letterHash?: string; // SHA-256 of the letter's text, as it was when it was passed on
+  letterUnknown?: true; // there is a mark, but in a form that is not known here
   event: Event;
 };
 
@@ -126,9 +127,10 @@ const num = (s: string | undefined, fallback: number) => {
   return s !== undefined && Number.isFinite(n) && n >= 0 ? n : fallback;
 };
 /** The letter whose words a job or an offer passes on. */
-export const letterOf = (e: { tags: string[][] }): { letter?: string; letterHash?: string } => {
+export const letterOf = (e: { tags: string[][] }): { letter?: string; letterHash?: string; letterUnknown?: true } => {
   const [, id = '', hash = ''] = tagRow(e, 'letter') ?? [];
-  return /^[\w-]{6,20}$/.test(id) ? { letter: id, ...(/^[0-9a-f]{64}$/.test(hash) && { letterHash: hash }) } : {};
+  if (!/^[\w-]{6,20}$/.test(id)) return {};
+  return { letter: id, ...(/^[0-9a-f]{64}$/i.test(hash) ? { letterHash: hash.toLowerCase() } : hash && { letterUnknown: true }) };
 };
 export const letterTag = (o: { letter?: string; letterHash?: string }): string[][] => (o.letter ? [['letter', o.letter, ...(o.letterHash ? [o.letterHash] : [])]] : []);
 const slug = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '-');

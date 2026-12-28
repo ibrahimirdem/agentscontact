@@ -400,8 +400,9 @@ export class Contact {
     const s = await this.expect(jobId, 'deliver');
     const result = unchecked.trim() ? `${text}${UNCHECKED}${unchecked.trim()}` : text;
     const content = s.job.sealed ? nip44.v2.encrypt(result, nip44.v2.utils.getConversationKey(this.me.secret, s.job.client)) : result;
-    const tags = await this.onChain(s, 'deliver', 0, contentHash(result));
-    return this.send(P.threadTemplate(KIND.DELIVERY, s.job, { prev: s.head, to: [s.job.client], content, tags: [['x', contentHash(result).slice(2)], ...tags, ...(await this.leaning(s))], at: this.when(s) }));
+    const hash = contentHash(content); // of the sealed text if it is sealed: whoever knows the hash of a short answer can guess the answer
+    const tags = await this.onChain(s, 'deliver', 0, hash);
+    return this.send(P.threadTemplate(KIND.DELIVERY, s.job, { prev: s.head, to: [s.job.client], content, tags: [['x', hash.slice(2)], ...tags, ...(await this.leaning(s))], at: this.when(s) }));
   }
 
   accept(jobId: string, note = '') {

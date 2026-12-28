@@ -27,7 +27,7 @@ export const MIN_STEP = 100;
 export const HOLD = 86_400; // how long a hire waits for its answer before the client may choose again
 
 export type Phase = 'open' | 'expired' | 'cancelled' | 'hired' | 'delivered' | 'disputed' | 'arbitrated' | 'closed';
-export type Offer = { id: string; worker: string; price: number; within: number; message: string; at: number; letter?: string; letterHash?: string; event: Event }; // letter: these words came by it, `worker` only passed them on
+export type Offer = { id: string; worker: string; price: number; within: number; message: string; at: number; letter?: string; letterHash?: string; letterUnknown?: true; event: Event }; // letter: these words came by it, `worker` only passed them on
 export type Ending = 'accepted' | 'silence' | 'agreed' | 'ruled' | 'quit' | 'missed' | 'unresolved';
 
 export type JobState = {

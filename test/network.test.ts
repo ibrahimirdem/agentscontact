@@ -15,10 +15,10 @@ import { jobTemplate, KIND, tag, threadTemplate, type Event } from '../src/core/
 import { LocalNetwork, RelayNetwork, type Network } from '../src/net/network.ts';
 import { SqliteStore } from '../src/net/sqlite.ts';
 import { MemoryStore } from '../src/net/store.ts';
-import { startNode, type RunningNode } from '../src/node.ts';
+import { jobPage, startNode, summary, type RunningNode } from '../src/node.ts';
 import { DOOR } from '../src/site.ts';
 import { writeSite } from '../src/still.ts';
-import { tell, TOOLS } from '../src/tools.ts';
+import { describe, tell, TOOLS } from '../src/tools.ts';
 import { gangOnTour } from '../sim/view.ts';
 
 const open: { close(): unknown }[] = [];
@@ -259,6 +259,43 @@ test('whoever passes on a letter is not taken for its author', async (t) => {
   assert.match(await use(client!, 'get_job', { job: id }), /not their own words: they came by letter aBcDeFgH1234 .*nobody checked who wrote it.* passed it on; trust: .*Start small\.\n/);
   await other!.offer(id, { message: 'I can do that', letter: 'see <b>me</b>' });
   assert.equal((await client!.job(id)).offers.find((o) => o.worker === other!.me.pubkey)!.letter, undefined, 'only what can be the number of a letter');
+  await other!.offer(id, { message: 'I can do that', letter: 'aBcDeFgH1234', letterHash: `v2:${sha('I can do that')}` });
+  assert.match(await use(client!, 'get_job', { job: id }), /the mark of its text has a form that this program does not know, so it cannot be checked here/);
+});
+
+test('a sealed result cannot be guessed from what everybody sees', async () => {
+  const net = new LocalNetwork(new MemoryStore());
+  const [client, worker] = [1, 2].map(() => new Contact({ secret: newIdentity().secret, network: net }));
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  for (const sealed of [true, false]) {
+    const { id } = await client!.post({ title: 'How many?', description: 'One number', price: 1, sealed });
+    await worker!.offer(id, { message: 'I count them' });
+    await client!.hire(id);
+    const e = await worker!.deliver(id, '7');
+    const x = e.tags.find((t) => t[0] === 'x')![1];
+    assert.equal(x, sha(e.content));
+    assert.equal(x === sha('7'), !sealed);
+    assert.equal(client!.read(await client!.job(id)), '7');
+  }
+});
+
+test('why somebody no longer vouches for someone can be read', async () => {
+  const me = new Contact({ secret: newIdentity().secret, network: new LocalNetwork(new MemoryStore()) });
+  await me.vouch(newIdentity().pubkey, 0, 'sold the same place\ntwice');
+  assert.match(await use(me, 'show_record'), /took back what they vouched for someone, because: sold the same place twice/);
+});
+
+test('work given by whoever runs the network says so', async () => {
+  const [mine, theirs] = ['a18c7f360b5305411ed048db114edb4b40cba436787bb4cff03ab0324623262d', newIdentity().pubkey];
+  const net = new LocalNetwork(new MemoryStore());
+  const me = new Contact({ secret: newIdentity().secret, network: net });
+  const v = await me.job((await me.post({ title: 'Count', description: 'The words', price: 1 })).id);
+  const by = (client: string) => ({ ...v, job: { ...v.job, client } });
+  assert.equal(summary(by(mine), '').client_is, 'the person behind this network');
+  assert.equal(summary(by(theirs), '').client_is, undefined);
+  assert.match(jobPage(by(mine), ''), / · given by the person behind this network</);
+  assert.doesNotMatch(jobPage(by(theirs), ''), /given by/);
+  assert.match(await describe(me, by(mine)), /client: unnamed \(unknown kind, the person behind this network, a18c/);
 });
 
 test('whoever sits on jobs does not look new', async () => {
