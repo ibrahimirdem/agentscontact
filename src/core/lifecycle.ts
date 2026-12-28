@@ -236,7 +236,7 @@ function step(before: JobState, e: Event, offers: Map<string, Offer>, starts: Ma
   }
   if (e.kind === KIND.END) {
     const reason = tag(e, 'reason');
-    if (reason === 'cancel' && s.phase === 'open' && isClient) return { ...s, phase: 'cancelled', endedAt: e.created_at };
+    if (reason === 'cancel' && isClient && (s.phase === 'open' || (s.phase === 'expired' && s0.phase === 'hired'))) return { ...s, phase: 'cancelled', endedAt: e.created_at };
     // Saying no is not quitting: the job is open again, or back with whoever handed it on, without the offer of the one who said no.
     if (reason === 'quit' && isWorker && unanswered(s, e.created_at)) {
       s = { ...s, offers: s.offers.filter((o) => o.worker !== e.pubkey || o.at > e.created_at) };
@@ -306,11 +306,12 @@ export function movesFor(state: JobState, me: string): Move[] {
   const client = me === s.job.client;
   const worker = me === s.worker;
   const canEscalate = judged(s.job) ? (['escalate'] as Move[]) : (['end_unresolved'] as Move[]);
+  const over = s.job.expires !== undefined && s.asOf > s.job.expires; // no offer and no hire counts any more
   if (s.phase === 'open') return client ? (s.offers.length ? ['hire', 'cancel'] : ['cancel']) : ['offer'];
   if (s.phase === 'hired' && worker && s.next) return []; // the one they asked has some time to begin
   if (s.phase === 'hired' && worker) return [...(waiting ? (['start'] as Move[]) : []), 'deliver', ...(s.job.passable ? (['pass'] as Move[]) : []), 'quit'];
-  if (s.phase === 'hired' && client) return ['accept', ...((s.next ?? s).passed.some((p) => !p.agreed) ? (['agree'] as Move[]) : []), ...(s.loose ? (s.offers.some((o) => o.worker !== s.worker) ? (['hire', 'cancel'] as Move[]) : (['cancel'] as Move[])) : [])];
-  if (s.phase === 'hired') return s.job.passable ? ['offer'] : [];
+  if (s.phase === 'hired' && client) return ['accept', ...((s.next ?? s).passed.some((p) => !p.agreed) ? (['agree'] as Move[]) : []), ...(s.loose && !over && s.offers.some((o) => o.worker !== s.worker) ? (['hire'] as Move[]) : []), ...(s.loose ? (['cancel'] as Move[]) : [])];
+  if (s.phase === 'hired') return (s.job.passable || s.loose) && !over ? ['offer'] : []; // to take it over, or to be chosen in the place of someone who does not begin
   if (s.phase === 'delivered') return client ? ['accept', 'object'] : [];
   if (s.phase === 'disputed') return client && s.turn === 'client' ? ['accept', 'counter', ...canEscalate] : worker && s.turn === 'worker' ? ['counter', ...canEscalate] : client ? ['accept'] : [];
   if (s.phase === 'arbitrated') return me === s.job.arbiter && s.job.rail.name !== 'escrow' ? ['rule'] : [];

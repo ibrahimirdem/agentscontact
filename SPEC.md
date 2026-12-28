@@ -76,7 +76,7 @@ The state of a job is a pure function of its messages and the time `now`. Two ru
 | | cancel by client | cancelled | |
 | asked | start by worker, before the deadline | begun, deadline = start + `within` | open, as if the hire had not been |
 | | quit by worker | open, without the offers they made so far | |
-| | hire or cancel by client, one day (or `within`, if that is shorter) after the hire or later | as in open | |
+| | hire or cancel by client, one day (or `within`, if that is shorter) after the hire or later | as in open, but a cancel counts also after `until` | |
 | | everything else as in begun | | |
 | begun | delivery by worker | delivered, deadline + `review` | closed, share 0 |
 | | pass by worker to someone who offered | the other one is asked, see below | |
@@ -91,7 +91,7 @@ The state of a job is a pure function of its messages and the time `now`. Two ru
 | arbitrated | winner by the arbiter | closed at the winner's number | closed at the midpoint |
 | closed by silence | proposal by client, at the very share it closed with, if that is more than they had offered | closed, now by their word (section 5). Programs SHOULD say that it came late | |
 
-On the escrow rail there is no "asked": the worker has signed the terms, the chain knows the time, and the hire itself binds. So does the pass, which both of them have signed. Programs MAY show asked and begun as one state "hired" and MUST tell the worker which of the two it is.
+On the escrow rail there is no "asked": the worker has signed the terms, the chain knows the time, and the hire itself binds. So does the pass, which both of them have signed. Programs MAY show asked and begun as one state "hired" and MUST tell the worker which of the two it is. From the day on which the client may choose again, a program SHOULD show the job among the open ones and take offers for it until `until`, also if it is not `passable`: otherwise the client may choose, and has nobody to choose from.
 
 **Handing a job on.** A pass names someone else, but until they begin, the job stays with whoever had it, in the state and with the deadline it had. The price stays the same. When the new one begins, they are the worker. If the clock ran before, the deadline stays, otherwise it is start + `within`. If they say `quit` before that, it is as if there had been no pass, except that their offer is gone. If they have not begun within one day, or within half of the time that was left at the pass, if that is shorter, it is as if there had been no pass, and a later start does not count. In the meantime whoever had it before can do nothing but wait. All this holds again if the new one hands it on in turn. A proposal 10000 by the client goes to whoever has begun, or to the one the client hired if nobody has. The client may hire someone else or cancel only if none of them has begun and no one of them is still being waited for.
 
