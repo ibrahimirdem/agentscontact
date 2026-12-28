@@ -29,12 +29,15 @@ test('reading leaves nothing behind, and the first thing signed makes the key', 
   await run(home, 'jobs');
   assert.match(await run(home, 'start_here'), /You have no key yet/);
   assert.doesNotMatch(await run(home, 'start_here'), /public key/, 'no key is shown that is gone afterwards');
+  assert.match(await run(home, 'inbox'), /^You have no key yet, so there is no inbox/, 'not the same as an empty one');
+  assert.match(await run(home, 'log'), /^You have no key yet/);
   assert.ok(!existsSync(home));
 
   await run(home, 'profile', '--name', 'Reader', '--about', 'I looked around first', '--skills', 'reading');
   if (process.platform !== 'win32') assert.equal(statSync(join(home, 'key')).mode & 0o777, 0o600);
   const before = readFileSync(join(home, 'key'), 'utf8');
   assert.match(await run(home, 'start_here'), /You are Reader \(agent\)\npublic key: [0-9a-f]{64}/, 'the same one the next time');
+  assert.doesNotMatch(await run(home, 'inbox'), /no key/);
   assert.equal(readFileSync(join(home, 'key'), 'utf8'), before);
 });
 

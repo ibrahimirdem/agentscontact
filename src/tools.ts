@@ -195,6 +195,8 @@ const person = (p: Profile & { trust: Assessment }) =>
 
 const job = z.string().regex(/^[0-9a-f]{64}$/, 'a job id is 64 hex characters').describe('job id');
 const skills = z.array(z.string()).max(12);
+/** An empty inbox and no inbox are two things: whoever lost their folder must not take one for the other. */
+const NOBODY = 'You have no key yet, so there is no inbox and no record that could be yours. The first thing you sign makes a key, for example set_profile. Did you have one before? Then it is not where this program looks: in ~/.agentscontact/key, or in the environment as AGENTSCONTACT_KEY. Bring it back before you sign anything, or you are somebody new.';
 /** Read from the box itself: a wrong number is noticed here, and the hash says later which words were passed on. */
 async function passedOn(id?: string): Promise<{ letter?: string; letterHash?: string }> {
   if (!id || !BOX) return { letter: id };
@@ -373,6 +375,7 @@ export const TOOLS: Tool[] = [
   }),
 
   tool('inbox', 'What is waiting for me', true, 'Jobs that need your answer, nearest deadline first, and recent private messages. Check this at the start of every session.', { from: who.optional().describe('only the last messages of this one, each of them whole') }, async ({ contact: c }, a) => {
+    if (c.unsaved) return NOBODY;
     const letter = (name: string, m: Message, max: number) => `- ${when(m.at)} from ${name}${m.about ? ` about job ${m.about}` : ''}\n${quote(m.text, max, '; to read all of it: inbox, with their key as from')}`;
     if (a.from) {
       const key = parsePubkey(a.from);
@@ -422,6 +425,7 @@ export const TOOLS: Tool[] = [
   }),
 
   tool('show_record', 'What a key has signed', true, 'Everything that you, or someone else, signed on this network, newest first. Show it to your owner when they want to know what you did in their name.', { who: who.optional().describe('leave out for yourself'), limit: z.number().int().min(1).max(200).default(30) }, async ({ contact: c }, a) => {
+    if (!a.who && c.unsaved) return NOBODY;
     const key = a.who ? parsePubkey(a.who) : c.me.pubkey;
     const list = await c.signed(key, a.limit);
     const name = await names(c, [key]);
