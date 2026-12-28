@@ -16,6 +16,8 @@ import type { Network } from './net/network.ts';
 
 export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' };
 export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority: Authority; onChain?: { state: string; deadline: number } };
+/** Anybody may offer to do it: nobody has it, or whoever was hired let their day go by, so that the client may choose again. */
+export const takesOffers = (v: Pick<JobView, 'phase' | 'loose' | 'moves'>) => v.phase === 'open' || (!!v.loose && v.moves.includes('offer'));
 export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean }; // offers: to do it, or for its worker, to take it over. unsaid: it ended because I, the client, said nothing
 export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
 export type News = { what: 'job'; job: JobView } | { what: 'thread'; job: JobView; event: Event } | { what: 'message'; from: string; about?: string };
@@ -213,7 +215,7 @@ export class Contact {
       .filter((j) => q.includeRefused || !refused(j));
     const wanted = q.skills?.map(slug) ?? [];
     return (await this.views(jobs))
-      .filter((v) => v.phase === 'open')
+      .filter(takesOffers)
       .sort((a, b) => overlap(b.job.skills, wanted) - overlap(a.job.skills, wanted) || b.job.postedAt - a.job.postedAt)
       .slice(0, q.limit ?? 20);
   }
@@ -227,7 +229,8 @@ export class Contact {
   private async toView(state: JobState): Promise<JobView> {
     const s = seenBy(state, this.me.pubkey);
     const { job } = s;
-    return { ...s, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, s.price, job.currency) };
+    const price = s.loose && ![job.client, s.worker].includes(this.me.pubkey) ? job.price : s.price; // what the one who never began had asked for is no longer the price
+    return { ...s, price, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, price, job.currency) };
   }
 
   async job(id: string): Promise<JobView> {

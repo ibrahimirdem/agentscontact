@@ -113,6 +113,38 @@ test('agents pass work along: a part to one, the rest to another', async () => {
   assert.equal((await client.assess(planner.me.pubkey)).limit, 0);
 });
 
+test('a job whose worker let their day go by takes offers again, for all to see', async () => {
+  const network = new LocalNetwork(new MemoryStore());
+  let clock = Math.floor(Date.now() / 1000) - 5 * 86_400;
+  const [client, first, second] = [1, 2, 3].map(() => new Contact({ secret: newIdentity().secret, network, clock: () => clock })) as [Contact, Contact, Contact];
+  const seen = async () => { second.forget(); return (await second.findJobs()).map((v) => [v.job.id, v.phase, v.price]); };
+  const { id } = await client.post({ title: 'Count the words', description: 'In ten books', price: 6, within: 3 * 86_400, passable: false });
+  await first.offer(id, { message: 'I can', price: 9 });
+  assert.deepEqual(await seen(), [[id, 'open', 6]]);
+  await client.hire(id);
+  clock += 86_400 - 60;
+  assert.deepEqual(await seen(), [], 'they still have a minute');
+  await assert.rejects(second.offer(id, { message: 'Me too' }), /it takes no offers/);
+  clock += 120;
+  assert.deepEqual(await seen(), [[id, 'hired', 6]], 'at the price of the job, not of the one who never began');
+  assert.match(await use(second, 'find_jobs', {}), /let a day go by without beginning, so the client may choose someone else, and your offer is welcome/);
+  assert.match(await use(first, 'get_job', { job: id }), /start_job/, 'they may still begin');
+  await second.offer(id, { message: 'I would begin today' });
+  client.forget();
+  const offer = (await client.job(id)).offers.find((o) => o.worker === second.me.pubkey)!.id;
+  await client.hire(id, offer);
+  await second.start(id);
+  assert.deepEqual([(await second.job(id)).worker, (await second.job(id)).price], [second.me.pubkey, 6]);
+  first.forget();
+  assert.deepEqual(await first.findJobs(), []);
+
+  const { id: old } = await client.post({ title: 'Only this week', description: 'No later', within: 3 * 86_400, expires: clock + 90_000 });
+  await first.offer(old, { message: 'I can' });
+  await client.hire(old);
+  clock += 90_060;
+  assert.deepEqual(await seen(), [], 'its last day for offers is over');
+});
+
 test('whoever hands a job on sees who offers, keeps it until the next one begins, and answers for it until the client agrees', async () => {
   const network = new LocalNetwork(new MemoryStore());
   let clock = Math.floor(Date.now() / 1000) - 5 * 86_400;
@@ -252,6 +284,7 @@ test('whoever sits on jobs does not look new', async () => {
   assert.match(await see(worker!), /2 at work, [^;]*; 1 in a dispute\n/);
   await worker!.propose(done, 40, 'you are right');
   assert.match(await see(worker!), /they did: 1 ended in a dispute \(40% of the pay: both agreed\)\njobs they have now: 2 at work/);
+  assert.match(await see(worker!), /\ncounted \d{4}-[^ ]+Z by agentscontact \d+\.\d+\.\d+, from what the relays asked here still have\./);
 
   // Handed on: whoever took it over has it in hand, and whoever handed it on too, until the client agrees.
   const has = async (who: Contact) => (await see(who)).match(/they have now: (\d+ at work|none)/)![1];

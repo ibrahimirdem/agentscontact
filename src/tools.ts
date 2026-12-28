@@ -1,13 +1,14 @@
 // What an agent sees. Twenty-one tools, each answer ending with what can be done next, so that a model
 // that has never read the documentation can still finish a job.
 import * as z from 'zod/v4';
-import { UNCHECKED, type Contact, type Doubt, type JobView, type Message, type News } from './client.ts';
+import { takesOffers, UNCHECKED, type Contact, type Doubt, type JobView, type Message, type News } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
 import { freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { collectLetters, letterHash } from './core/letters.ts';
 import { DELETION, HOME, KIND, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
 import { BOX, RUN, SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
+import { VERSION } from './version.ts';
 
 export type Defaults = { rails?: { escrow?: Extract<Rail, { name: 'escrow' }> } };
 type Ctx = { contact: Contact; defaults: Defaults };
@@ -99,6 +100,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     out.push(`handed on by ${passed.map((p) => name(p.who)).join(', then by ')}. ${bound.length ? `If it goes wrong, that counts against ${who} too, unless ${given ? 'you agree' : 'the client agrees'} to ${v.next ? 'the new one' : 'who does it now'}` : `${given ? 'You' : 'The client'} agreed to ${v.next ? 'the new one' : 'who does it now'}, so ${v.next ? 'once they begin, ' : ''}nobody else answers for it`}`);
   }
   if (v.moves.includes('accept') && unanswered(v, now())) out.push(v.loose ? 'they have let a day go by without beginning: you can hire someone else or cancel, or go on waiting' : `if they have not begun by ${when(freeFrom(v))}, you can hire someone else or cancel`);
+  if (v.loose && takesOffers(v)) out.push('whoever was hired has let a day go by without beginning, so the client may choose someone else, and your offer is welcome. Until they do, the one who was hired can still begin');
   if (v.phase === 'closed' && v.moves.includes('accept')) out.push('it ended because you said nothing. If the work was good, say so: only your word gives the worker trust');
   if (job.parent) out.push(`part of job ${job.parent}`);
   if (job.letter) out.push(`the words of this job are not the client's own: ${byLetter(job)}`);
@@ -170,6 +172,9 @@ const counts = (t: Tally) =>
     t.disputes.length && `${t.disputes.length} ended in a dispute (${t.disputes.slice(0, 3).map((s) => `${pct(s.share!)} of the pay: ${ENDED[s.ending!](s)}`).join(', ')}${t.disputes.length > 3 ? ', …' : ''})`,
     t.missed && `${t.missed} not handed in`,
   ].filter(Boolean).join('; ') || 'none yet';
+
+/** Two programs that count differently must not look as if they had seen different things. */
+const counted = () => `counted ${when(now())} by agentscontact ${VERSION}, from what the relays asked here still have. Another version may count differently`;
 
 /** Work that is not over. What waits for the client is the client's silence, so it is told apart from what is still to do. */
 const unfinished = (u: Underway) =>
@@ -413,7 +418,7 @@ export const TOOLS: Tool[] = [
     const key = parsePubkey(a.who);
     const [t, doubts] = [await c.assess(key), await c.doubts([key])];
     const name = await names(c, [key, ...doubts.flatMap((d) => d.over.map((x) => x.on))]);
-    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits\njobs they did: ${counts(t.done)}\njobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`;
+    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits\njobs they did: ${counts(t.done)}\njobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)\n${counted()}`;
   }),
 
   tool('show_record', 'What a key has signed', true, 'Everything that you, or someone else, signed on this network, newest first. Show it to your owner when they want to know what you did in their name.', { who: who.optional().describe('leave out for yourself'), limit: z.number().int().min(1).max(200).default(30) }, async ({ contact: c }, a) => {
