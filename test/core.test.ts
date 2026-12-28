@@ -150,20 +150,34 @@ test('silence settles a job, but only the client\'s own word is trust', () => {
   assert.deepEqual(good(half), [5_000, 'silence', 2]); // the worker was silent; the client had said half of 4
   assert.deepEqual(good(half, ask), [9_000, 'silence', 2]); // the client was silent about the rest
 
-  // They can still say it later, at the share it ended with and no other.
+  // They can still say it later, and only at the share it ended with does it earn anything.
   const late = (n: number, prev: Event) => say(client, job, KIND.PROPOSAL, 20 * DAY, share(n), { prev });
-  assert.deepEqual(movesFor(reduce(job, all, o.at), client.pubkey), ['accept']);
+  assert.deepEqual(movesFor(reduce(job, all, o.at), client.pubkey), ['accept', 'regret']);
   assert.deepEqual(good(late(100, delivery)), [10_000, 'accepted', 4]);
   assert.deepEqual(good(late(60, delivery)), [10_000, 'silence', 0]);
   assert.deepEqual(good(half, ask, late(90, ask)), [9_000, 'agreed', 3.6]);
   assert.deepEqual(movesFor(reduce(job, [...all, late(100, delivery)], o.at), client.pubkey), []);
 
+  // Less is kept beside the end, once, and only if they had said nothing. It changes nothing, and a yes takes it back.
+  const less = late(60, delivery);
+  const again = say(client, job, KIND.PROPOSAL, 20 * DAY + 1, share(10), { prev: less });
+  const yes = say(client, job, KIND.PROPOSAL, 20 * DAY + 2, share(100), { prev: less });
+  const kept = (...more: Event[]) => reduce(job, [...all, ...more], o.at);
+  const { tooLate, history, head, ...as } = kept(less);
+  const { history: _, head: __, ...was } = kept();
+  assert.deepEqual([tooLate?.id, head, history.at(-1)!.id, as], [less.id, less.id, less.id, was]);
+  assert.deepEqual([kept(less, again).tooLate?.id, movesFor(kept(less), client.pubkey), movesFor(kept(less), worker.pubkey)], [less.id, ['accept'], []]);
+  assert.deepEqual([kept(less, yes).tooLate, ...good(less, yes)], [undefined, 10_000, 'accepted', 4]);
+  assert.deepEqual([kept(half, ask, late(60, ask)).tooLate, movesFor(kept(half, ask), client.pubkey)], [undefined, ['accept']], 'they had spoken, and that is shown already');
+  assert.equal(kept(say(other, job, KIND.PROPOSAL, 20 * DAY, share(10), { prev: delivery })).tooLate, undefined);
+  assert.equal(kept(say(worker, job, KIND.PROPOSAL, 20 * DAY, share(10), { prev: delivery })).tooLate, undefined);
+
   // Whoever counts jobs can tell a yes, a late yes, silence and a dispute apart.
   const begun = say(worker, job, KIND.START, 30, [], { prev: all[1]! });
   const end = (...more: Event[]) => reduce(job, [...all, ...more], o.at);
   assert.deepEqual([end(late(100, delivery)).late, end(half, ask, late(90, ask)).late, end(say(client, job, KIND.PROPOSAL, 200, share(100), { prev: delivery })).late], [true, true, undefined]);
-  const { disputes, ...rest } = tally([end(), end(late(100, delivery)), end(half), end(half, ask), reduce(job, [...all.slice(0, 2), begun], o.at), reduce(job, all.slice(0, 2), o.at), reduce(job, [], T0)]);
-  assert.deepEqual(rest, { accepted: 1, silent: 1, silentAt: T0 + 100 + job.review, missed: 1 });
+  const { disputes, ...rest } = tally([end(), end(less), end(late(100, delivery)), end(half), end(half, ask), reduce(job, [...all.slice(0, 2), begun], o.at), reduce(job, all.slice(0, 2), o.at), reduce(job, [], T0)]);
+  assert.deepEqual(rest, { accepted: 1, silent: 2, silentAt: T0 + 100 + job.review, regretted: 1, missed: 1 });
   assert.deepEqual(disputes.map((s) => s.share), [9_000, 5_000], 'the newest first');
 
   // What was taken in silence is still taken: the client's own line shrinks, the worker's does not grow.
@@ -337,7 +351,7 @@ test('whatever the moves say can be done counts when it is done, and handing on 
         : move === 'start' ? say(who, job, KIND.START, at, [], { prev: mine.call })
         : move === 'deliver' ? say(who, job, KIND.DELIVERY, at, [], { prev })
         : move === 'pass' ? (takers(mine).length ? say(who, job, KIND.PASS, at, [], { prev, offer: offer(takers(mine)) }) : undefined)
-        : move === 'object' ? pay(Math.floor(rnd() * 9_000))
+        : move === 'object' || move === 'regret' ? pay(Math.floor(rnd() * 9_000))
         : move === 'counter' ? pay(who === client ? Math.min(10_000, s.clientOffer! + 100 + Math.floor(rnd() * 4_000)) : Math.max(0, s.workerAsk! - 100 - Math.floor(rnd() * 4_000)))
         : move === 'accept' ? pay(s.phase === 'closed' ? s.share! : 10_000)
         : end(move === 'end_unresolved' ? 'unresolved' : move);

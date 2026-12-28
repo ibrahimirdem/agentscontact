@@ -50,6 +50,7 @@ export type JobState = {
   share?: number; // bps, once closed
   ending?: Ending;
   late?: boolean; // silence had closed it, and the client said yes only then
+  tooLate?: Event; // silence had closed it, and the client said only then that it was worth less. That is shown, and changes nothing
   endedAt?: number;
   paid: boolean; // direct rail: the worker confirmed the money arrived
   passed: Passer[]; // who had it before the worker, the first one first
@@ -191,6 +192,8 @@ function expire(s: JobState, at: number): JobState {
 
 /** Is there someone who can decide when the two sides cannot? On the escrow rail the contract knows who. */
 const judged = (job: Job) => !!job.arbiter || job.rail.name === 'escrow';
+/** The client let it close without a word, and can still say for the record that it was worth less. */
+const regrettable = (s: JobState) => s.phase === 'closed' && s.ending === 'silence' && s.clientOffer === undefined && !s.tooLate;
 const midpoint = (s: JobState) => Math.floor((s.clientOffer! + s.workerAsk!) / 2);
 const close = (s: JobState, share: number, ending: Ending, at: number): JobState => ({ ...s, phase: 'closed', share, ending, endedAt: at, deadline: undefined, turn: undefined });
 
@@ -257,7 +260,9 @@ function step(before: JobState, e: Event, offers: Map<string, Offer>, starts: Ma
   const share = Number(tag(e, 'share'));
   if (!Number.isInteger(share) || share < 0 || share > BPS) return;
   // Silence closed it, which says nothing about the work. The client can still say it, and only then does it count as trust.
-  if (isClient && s.phase === 'closed' && s.ending === 'silence' && share === s.share && share > (s.clientOffer ?? 0)) return { ...s, ending: share === BPS ? 'accepted' : 'agreed', late: true };
+  if (isClient && s.phase === 'closed' && s.ending === 'silence' && share === s.share && share > (s.clientOffer ?? 0)) return { ...s, ending: share === BPS ? 'accepted' : 'agreed', late: true, tooLate: undefined };
+  // Or that it was worth less, if they had said nothing at all. The worker had no chance to answer, so it is only kept beside the end: once, or it would be a way to go on for ever.
+  if (isClient && regrettable(s) && share < s.share!) return { ...s, tooLate: e };
   if (isClient && share === BPS && ['hired', 'delivered', 'disputed'].includes(s.phase)) {
     while (s.from && unanswered(s, e.created_at)) s = back(s); // whoever has not begun has done nothing yet
     return close(s, BPS, 'accepted', e.created_at);
@@ -284,13 +289,13 @@ export function withChain(s: JobState, deal: { state: string; share: number; tim
 }
 
 /** How jobs ended: by the client's yes to all of it, by nobody saying a word, by a dispute, or without any work handed in. */
-export type Tally = { accepted: number; silent: number; silentAt?: number; disputes: JobState[]; missed: number }; // silentAt: the last time; disputes: the newest first
+export type Tally = { accepted: number; silent: number; silentAt?: number; regretted: number; disputes: JobState[]; missed: number }; // silentAt: the last time; regretted: how many of the silent ones the client called worth less afterwards; disputes: the newest first
 export function tally(states: JobState[]): Tally {
-  const t: Tally = { accepted: 0, silent: 0, disputes: [], missed: 0 };
+  const t: Tally = { accepted: 0, silent: 0, regretted: 0, disputes: [], missed: 0 };
   for (const s of states) {
     if (s.phase !== 'closed') continue;
     if (s.ending === 'quit' || s.ending === 'missed') t.missed++;
-    else if (s.ending === 'silence' && s.clientOffer === undefined) { t.silent++; t.silentAt = Math.max(t.silentAt ?? 0, s.endedAt!); }
+    else if (s.ending === 'silence' && s.clientOffer === undefined) { t.silent++; if (s.tooLate) t.regretted++; t.silentAt = Math.max(t.silentAt ?? 0, s.endedAt!); }
     else if (s.share === BPS && s.ending !== 'silence' && s.ending !== 'ruled') t.accepted++;
     else t.disputes.push(s);
   }
@@ -317,7 +322,7 @@ export const inHand = (states: JobState[], who: string) => underway(states, (s) 
 /** The jobs someone gave, and what of them waits for their word. */
 export const givenOut = (states: JobState[], who: string) => underway(states, (s) => (s.job.client === who && s.worker && !unanswered(s, s.asOf) ? s.startedAt ?? s.hiredAt : undefined));
 
-export type Move = 'offer' | 'hire' | 'cancel' | 'start' | 'deliver' | 'quit' | 'pass' | 'accept' | 'object' | 'counter' | 'escalate' | 'rule' | 'confirm_payment' | 'end_unresolved' | 'agree';
+export type Move = 'offer' | 'hire' | 'cancel' | 'start' | 'deliver' | 'quit' | 'pass' | 'accept' | 'object' | 'counter' | 'escalate' | 'rule' | 'confirm_payment' | 'end_unresolved' | 'agree' | 'regret';
 
 /** What `me` can do next. */
 export function movesFor(state: JobState, me: string): Move[] {
@@ -335,7 +340,7 @@ export function movesFor(state: JobState, me: string): Move[] {
   if (s.phase === 'delivered') return client ? ['accept', 'object'] : [];
   if (s.phase === 'disputed') return client && s.turn === 'client' ? ['accept', 'counter', ...canEscalate] : worker && s.turn === 'worker' ? ['counter', ...canEscalate] : client ? ['accept'] : [];
   if (s.phase === 'arbitrated') return me === s.job.arbiter && s.job.rail.name !== 'escrow' ? ['rule'] : [];
-  if (s.phase === 'closed' && s.ending === 'silence' && client && s.share! > (s.clientOffer ?? 0)) return ['accept'];
+  if (s.phase === 'closed' && s.ending === 'silence' && client && s.share! > (s.clientOffer ?? 0)) return regrettable(s) ? ['accept', 'regret'] : ['accept'];
   if (s.phase === 'closed' && s.job.rail.name === 'direct' && worker && !s.paid && s.share! > 0) return ['confirm_payment'];
   return [];
 }
