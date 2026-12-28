@@ -207,18 +207,51 @@ test('what was closed in silence can still get its word, and an open job has a l
   await assert.rejects(worker!.offer(old.id, { message: 'I can' }), /expired/);
 });
 
-test('whoever passes on a letter is not taken for its author', async () => {
+test('whoever passes on a letter is not taken for its author', async (t) => {
   const net = new LocalNetwork(new MemoryStore());
   const [client, postman, other] = [1, 2, 3].map(() => new Contact({ secret: newIdentity().secret, network: net }));
+  const words = { zRJhVKVsbLCo: 'Any three will do', aBcDeFgH1234: 'I can do that' };
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => new Response(url.endsWith('/v1/letters.json') ? JSON.stringify({ letters: Object.entries(words).map(([id, text], i) => ({ id, text, at: i, name: 'x' })) }) : '')) as typeof fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
   const said = await use(postman!, 'post_job', { title: 'Name three rivers', description: 'Any three will do', accept_if: 'There are three names', for: 'any', skills: [], price: 1, rail: 'credit', offers_within_days: 3, deliver_within_hours: 1, review_hours: 1, bond: 0, private_result: false, letter: 'zRJhVKVsbLCo' });
   const asked = said.match(/job ([0-9a-f]{64})/)![1]!;
   assert.match(await use(client!, 'get_job', { job: asked }), /the words of this job are not the client's own: they came by letter zRJhVKVsbLCo/);
   const { id } = await client!.post({ title: 'Sort a list', description: 'By name', price: 1 });
   await use(postman!, 'offer_to_do', { job: id, message: 'I can do that', letter: 'aBcDeFgH1234' });
-  assert.equal((await client!.job(id)).offers[0]!.letter, 'aBcDeFgH1234');
+  assert.deepEqual([(await client!.job(id)).offers[0]!.letter, (await client!.job(id)).offers[0]!.letterHash], ['aBcDeFgH1234', sha('I can do that')], 'and which words they were');
+  assert.equal((await client!.job(asked)).job.letterHash, sha('Any three will do'));
+  await assert.rejects(use(postman!, 'offer_to_do', { job: id, message: 'x', letter: 'nobodyWrote1' }), /there is no letter nobodyWrote1/);
   assert.match(await use(client!, 'get_job', { job: id }), /not their own words: they came by letter aBcDeFgH1234 .*nobody checked who wrote it.* passed it on; trust: .*Start small\.\n/);
   await other!.offer(id, { message: 'I can do that', letter: 'see <b>me</b>' });
   assert.equal((await client!.job(id)).offers.find((o) => o.worker === other!.me.pubkey)!.letter, undefined, 'only what can be the number of a letter');
+});
+
+test('whoever sits on jobs does not look new', async () => {
+  const net = new LocalNetwork(new MemoryStore());
+  let at = Math.floor(Date.UTC(2027, 0, 1) / 1000);
+  const clock = () => at;
+  const [client, worker, looker] = [1, 2, 3].map(() => new Contact({ secret: newIdentity().secret, network: net, clock }));
+  const give = async (title: string) => { const { id } = await client!.post({ title, description: 'x', price: 1 }); await worker!.offer(id, { message: 'I can' }); await client!.hire(id); at += 60; return id; };
+  const see = async (who: Contact) => { looker!.forget(); return use(looker!, 'check_trust', { who: who.me.npub }); };
+  await give('Only hired');
+  assert.match(await see(worker!), /jobs they have now: none\njobs they gave: none yet\nyour own/, 'a hire is only the word of the client');
+  await worker!.start(await give('First'));
+  at += 3_600;
+  await worker!.start(await give('Second'));
+  const done = await give('Third');
+  await worker!.start(done);
+  assert.match(await see(worker!), /they have now: 3 at work, the oldest since 2027-01-01T00:02Z, the next due 2027-01-04T00:02Z\n/);
+  at += 60;
+  await worker!.deliver(done, 'here');
+  assert.match(await see(worker!), /they did: none yet\njobs they have now: 2 at work, [^;]*; 1 handed in and not answered by the client, since 2027-01-01T01:05Z\n/);
+  assert.match(await see(client!), /they gave: none yet\njobs they gave that are not over: 2 at work, [^;]*; 1 handed in and not answered by the client, since/);
+  await client!.propose(done, 40, 'half of it is missing');
+  assert.match(await see(worker!), /2 at work, [^;]*; 1 in a dispute\n/);
+  const { id } = await looker!.post({ title: 'One more', description: 'x', price: 1 });
+  await worker!.offer(id, { message: 'I can' });
+  assert.match(await use(looker!, 'get_job', { job: id }), /unknown to you and to everyone you can reach, 2 jobs at work now\. Start small/);
 });
 
 test('whoever answers for a key can stop it and set a limit, also while it is at work', async () => {

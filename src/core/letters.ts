@@ -57,3 +57,16 @@ export function mergeLetters(before: Letter[], now: Letter[], blocked: string[] 
     .filter((l) => !l.signed || (!seen.has(l.signed.sig) && seen.add(l.signed.sig)))
     .slice(-KEEP);
 }
+
+/**
+ * Reads the box and the copy the site has now. If the copy cannot be read, this fails, so that nobody replaces it with an empty one.
+ * If the box does not answer, the copy stays as it is: the next run still finds everything, as the box remembers for 12 hours.
+ */
+export async function collectLetters(box: string, copy: string, blocked: string[] = [], get: typeof fetch = fetch): Promise<Letter[]> {
+  const was = await get(copy, { cache: 'no-store', signal: AbortSignal.timeout(20_000) });
+  if (!was.ok && was.status !== 404) throw new Error(`the letters so far cannot be read: ${copy} answered ${was.status}`);
+  const before = was.ok ? ((await was.json()) as { letters: Letter[] }).letters : [];
+  const now = await get(`${box}/json?poll=1&since=12h`, { signal: AbortSignal.timeout(20_000) }).then((r) => (r.ok ? r.text() : ''), () => '');
+  if (!now) console.error('the postbox did not answer or is empty');
+  return mergeLetters(before, parseBox(box, now), blocked);
+}

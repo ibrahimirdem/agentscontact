@@ -67,6 +67,7 @@ export type Job = {
   sealed: boolean; // deliveries are encrypted to the client
   owner?: string;
   letter?: string; // its words came by this letter in an open postbox; `client` only passed them on
+  letterHash?: string; // SHA-256 of the letter's text, as it was when it was passed on
   event: Event;
 };
 
@@ -93,6 +94,7 @@ export type JobDraft = {
   sealed?: boolean;
   owner?: string;
   letter?: string;
+  letterHash?: string;
 };
 
 export type Profile = {
@@ -123,8 +125,12 @@ const num = (s: string | undefined, fallback: number) => {
   const n = Number(s);
   return s !== undefined && Number.isFinite(n) && n >= 0 ? n : fallback;
 };
-/** The number of the letter whose words a job or an offer passes on. */
-export const letterOf = (e: { tags: string[][] }) => tag(e, 'letter')?.match(/^[\w-]{6,20}$/)?.[0];
+/** The letter whose words a job or an offer passes on. */
+export const letterOf = (e: { tags: string[][] }): { letter?: string; letterHash?: string } => {
+  const [, id = '', hash = ''] = tagRow(e, 'letter') ?? [];
+  return /^[\w-]{6,20}$/.test(id) ? { letter: id, ...(/^[0-9a-f]{64}$/.test(hash) && { letterHash: hash }) } : {};
+};
+export const letterTag = (o: { letter?: string; letterHash?: string }): string[][] => (o.letter ? [['letter', o.letter, ...(o.letterHash ? [o.letterHash] : [])]] : []);
 const slug = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '-');
 const opt = (name: string, v: string | number | undefined): string[][] => (v === undefined || v === '' ? [] : [[name, String(v)]]);
 export const now = () => Math.floor(Date.now() / 1000);
@@ -167,7 +173,7 @@ export function jobTemplate(d: JobDraft, at = now()): EventTemplate {
       ...(d.passable === false ? [] : [['passable', '1']]),
       ...(d.sealed ? [['sealed', '1']] : []),
       ...opt('owner', d.owner),
-      ...opt('letter', d.letter),
+      ...letterTag(d),
       ['alt', invitation(d)],
     ],
   };
@@ -194,7 +200,7 @@ export function parseJob(e: Event): Job | undefined {
     hours: tag(e, 'hours') ? num(tag(e, 'hours'), 0) || undefined : undefined,
     place: tag(e, 'place'), geohash: tag(e, 'g'),
     expires: num(tag(e, 'until') ?? tag(e, 'expiration'), 0) || undefined,
-    parent: ref(e, 'parent'), arbiter: tag(e, 'arbiter'), passable: !!tag(e, 'passable'), sealed: !!tag(e, 'sealed'), owner: tag(e, 'owner'), letter: letterOf(e),
+    parent: ref(e, 'parent'), arbiter: tag(e, 'arbiter'), passable: !!tag(e, 'passable'), sealed: !!tag(e, 'sealed'), owner: tag(e, 'owner'), ...letterOf(e),
     event: e,
   };
 }

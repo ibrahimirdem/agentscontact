@@ -6,7 +6,7 @@ import * as nip44 from 'nostr-tools/nip44';
 import { ACT, contentHash, termsOf, type ActName, type EscrowClient } from './chain/escrow.ts';
 import { booksOf } from './core/books.ts';
 import { addressOf, identityFrom, type Identity } from './core/identity.ts';
-import { answerable, BPS, countsFor, freeFrom, movesFor, reduce, seenBy, takers, tally, unanswered, withChain, type JobState, type Move, type Tally } from './core/lifecycle.ts';
+import { answerable, BPS, countsFor, freeFrom, givenOut, inHand, movesFor, reduce, seenBy, takers, tally, unanswered, withChain, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { backers, chainOf, freedEarly, isIdle, LEAST, standing, unseen, type Chain } from './core/pledge.ts';
 import * as P from './core/protocol.ts';
 import { KIND, TOPIC, type Event, type EventTemplate, type Job, type JobDraft, type Profile } from './core/protocol.ts';
@@ -263,14 +263,14 @@ export class Contact {
   }
 
   /** Offer to do a job, or to take it over from its current worker. */
-  async offer(jobId: string, o: { message: string; price?: number; within?: number; letter?: string }): Promise<Event> {
+  async offer(jobId: string, o: { message: string; price?: number; within?: number; letter?: string; letterHash?: string }): Promise<Event> {
     const s = await this.job(jobId);
     if (!s.moves.includes('offer')) throw new Error(s.job.client === this.me.pubkey ? 'this is your own job' : `the job is ${s.phase}; it takes no offers`);
     const { job } = s;
     const at = this.clock();
     const price = o.price ?? job.price;
     const within = o.within ?? job.within;
-    const tags = [['price', String(price), job.currency], ['within', String(within)], ...(o.letter ? [['letter', o.letter]] : [])];
+    const tags = [['price', String(price), job.currency], ['within', String(within)], ...P.letterTag(o)];
     if (job.rail.name === 'escrow') {
       const chain = this.needChain();
       if (job.bond > 0) await chain.allow(job.rail, termsOf(job, { worker: this.me.pubkey, price, within, at }).workerBond);
@@ -597,7 +597,7 @@ export class Contact {
     return this.cached;
   }
 
-  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; given: Tally; running: number; creditsRunning: number }> {
+  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
     const { graph, states } = await this.world([who]);
     const running = states.filter((s) => s.job.client === who && s.job.id !== except && s.worker && s.phase !== 'closed' && s.job.rail.name === 'credit');
     return {
@@ -606,6 +606,8 @@ export class Contact {
       balance: creditBalance(states, who),
       done: tally(states.filter((s) => countsFor(s, who))),
       given: tally(states.filter((s) => s.job.client === who)),
+      inHand: inHand(states, who),
+      givenOut: givenOut(states, who),
       running: running.length,
       creditsRunning: running.reduce((sum, s) => sum + s.price, 0),
     };

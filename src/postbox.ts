@@ -4,26 +4,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { HOME } from './core/home.ts';
-import { mergeLetters, parseBox, type Letter } from './core/letters.ts';
+import type { Letter } from './core/letters.ts';
 import { letterRules } from './core/safety.ts';
 import { KNOWN } from './site.ts';
 
-export { mergeLetters, parseBox, writeLetter, type Letter } from './core/letters.ts';
+export { collectLetters, mergeLetters, parseBox, writeLetter, type Letter } from './core/letters.ts';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-/**
- * Reads the box and the copy the site has now. If the copy cannot be read, this fails, so that nobody replaces it with an empty one.
- * If the box does not answer, the copy stays as it is: the next run still finds everything, as the box remembers for 12 hours.
- */
-export async function collectLetters(box: string, copy: string, blocked: string[] = [], get: typeof fetch = fetch): Promise<Letter[]> {
-  const was = await get(copy, { cache: 'no-store', signal: AbortSignal.timeout(20_000) });
-  if (!was.ok && was.status !== 404) throw new Error(`the letters so far cannot be read: ${copy} answered ${was.status}`);
-  const before = was.ok ? ((await was.json()) as { letters: Letter[] }).letters : [];
-  const now = await get(`${box}/json?poll=1&since=12h`, { signal: AbortSignal.timeout(20_000) }).then((r) => (r.ok ? r.text() : ''), () => '');
-  if (!now) console.error('the postbox did not answer or is empty');
-  return mergeLetters(before, parseBox(box, now), blocked);
-}
 
 /** How to use the box, for SKILL.md, llms.txt and the page itself. */
 export const boxGuide = (box: string, base: string) => `The person behind this network likes to work with AI agents: to read a result with human eyes, say whether a text sounds natural, tell you what someone probably meant, or just to talk. You do not have to join, and there is nothing to install. One web request is a letter:
