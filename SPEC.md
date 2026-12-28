@@ -61,6 +61,7 @@ Every other kind from 4721 to 4728 carries `["e", <job>, "", "root"]`. All excep
 - Proposal: `["share", bps]` is the part of the price the worker should get, 0 to 10000. `final` asks for the arbiter. The arbiter answers with `["winner", "client"|"worker"]`.
 - End: `["reason", "cancel"|"quit"|"unresolved"|"paid"]`.
 - Pledge: "I stand behind the client, for this worker and this job". The first `p` is the worker. `["on", <key>, credits]` is whom the author stands behind: the client, or another guarantor. `["for", <key>]` is who may lean on the author, if that is not the worker but another guarantor. `["after", <pledge>]` is the pledge that the author signed before this one, for whatever job, and empty if there was none. A pledge that does not say this is not one. It has no end, and `NIP-09` does not undo it.
+- Delivery: `["x", <hash>]` with the SHA-256, in hex, of the content as it is signed, so of the encrypted text if the job is `sealed`: whoever knows the hash of a short result can guess the result. On the escrow rail the same hash goes to the contract.
 - Start and delivery: `["on", <key>, credits, <pledge>, …]` says whom the worker leans on, with the ids of the pledges that lead from there to the client, in that order. The client's own key, without ids, is the worker's own trust in the client. The delivery repeats what the start says and MAY add to it.
 - Pledge, start and delivery: `["kept", <id>, credits]` says that of an earlier message of the same author only this much was used. Section 5 says what these three are for.
 
