@@ -185,6 +185,7 @@ test('what was closed in silence can still get its word, and an open job has a l
   const clock = () => at;
   const [client, worker] = [1, 2].map(() => new Contact({ secret: newIdentity().secret, network: net, clock }));
   const { id } = await client!.post({ title: 'Sort a list', description: 'By name', price: 1, expires: at + 10 * 86_400 });
+  assert.match(await use(worker!, 'get_job', { job: id }), /after the delivery the client has 48 h to answer\. If they say nothing, it counts as accepted/);
   await worker!.offer(id, { message: 'I can' });
   await client!.hire(id);
   await worker!.start(id);
@@ -195,7 +196,7 @@ test('what was closed in silence can still get its word, and an open job has a l
   assert.deepEqual((await client!.inbox()).map((i) => [i.todo, i.unsaid]), [[[], true]], 'nothing waits for me, but there is something to say');
   assert.equal((await client!.assess(worker!.me.pubkey)).limit, 0);
   const seen = async () => (await use(client!, 'check_trust', { who: worker!.me.npub })).match(/jobs they did: (.*)/)?.[1];
-  assert.equal(await seen(), '1 closed by itself, the client said nothing');
+  assert.match((await seen())!, /^1 closed by itself, the client said nothing, on \d{4}-\d\d-\d\dT\d\d:\d\dZ$/);
   await assert.rejects(client!.propose(id, 40, 'too late'), /time to object has passed/);
   await client!.accept(id);
   assert.deepEqual([(await client!.job(id)).ending, (await client!.inbox())[0]!.unsaid], ['accepted', false]);
@@ -249,6 +250,8 @@ test('whoever sits on jobs does not look new', async () => {
   assert.match(await see(client!), /they gave: none yet\njobs they gave that are not over: 2 at work, [^;]*; 1 handed in and not answered by the client, since/);
   await client!.propose(done, 40, 'half of it is missing');
   assert.match(await see(worker!), /2 at work, [^;]*; 1 in a dispute\n/);
+  await worker!.propose(done, 40, 'you are right');
+  assert.match(await see(worker!), /they did: 1 ended in a dispute \(40% of the pay: both agreed\)\njobs they have now: 2 at work/);
 
   // Handed on: whoever took it over has it in hand, and whoever handed it on too, until the client agrees.
   const has = async (who: Contact) => (await see(who)).match(/they have now: (\d+ at work|none)/)![1];

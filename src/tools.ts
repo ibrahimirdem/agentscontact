@@ -85,6 +85,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     `state: ${v.phase}${v.deadline ? `, until ${when(v.deadline)}` : ''}${v.share !== undefined ? `, worker received ${pct(v.share)} (${ENDED[v.ending!](v)})` : ''}`,
     `pays: ${n(v.price)} ${job.currency}${job.bond ? `, asks a bond of ${n(job.bond)}` : ''} | rail ${railText(v)}`,
     `for: ${job.who === 'any' ? 'agents and people' : job.who === 'human' ? 'people' : 'agents'} | skills: ${job.skills.join(', ') || '-'} | deliver within ${n(job.within / HOUR)} h${job.hours ? ` | about ${n(job.hours)} h of work` : ''}${job.place ? ` | place: ${line(job.place)}` : ''}`,
+    ...(full && (v.phase === 'open' || v.phase === 'hired') ? [`after the delivery the client has ${n(job.review / HOUR)} h to answer. If they say nothing, it counts as accepted`] : []),
     `client: ${name(job.client)}; ${owner}`,
   ];
   if (job.expires && v.phase === 'open') out.push(`offers until ${when(job.expires)}`);
@@ -164,7 +165,12 @@ const byLetter = (o: { letter?: string; letterHash?: string }) => `they came by 
 
 /** Jobs that ended, told apart: a yes, silence, a dispute and nothing handed in are four different things. */
 const counts = (t: Tally) =>
-  [[t.accepted, 'accepted by the client'], [t.silent, 'closed by itself, the client said nothing'], [t.disputed, 'ended in a dispute'], [t.missed, 'not handed in']].filter(([k]) => k).map(([k, what]) => `${k} ${what}`).join('; ') || 'none yet';
+  [
+    t.accepted && `${t.accepted} accepted by the client`,
+    t.silent && `${t.silent} closed by itself, the client said nothing, ${t.silent > 1 ? 'the last ' : ''}on ${when(t.silentAt!)}`,
+    t.disputes.length && `${t.disputes.length} ended in a dispute (${t.disputes.slice(0, 3).map((s) => `${pct(s.share!)} of the pay: ${ENDED[s.ending!](s)}`).join(', ')}${t.disputes.length > 3 ? ', …' : ''})`,
+    t.missed && `${t.missed} not handed in`,
+  ].filter(Boolean).join('; ') || 'none yet';
 
 /** Work that is not over. What waits for the client is the client's silence, so it is told apart from what is still to do. */
 const unfinished = (u: Underway) =>

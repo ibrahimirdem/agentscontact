@@ -142,7 +142,9 @@ test('silence settles a job, but only the client\'s own word is trust', () => {
   const begun = say(worker, job, KIND.START, 30, [], { prev: all[1]! });
   const end = (...more: Event[]) => reduce(job, [...all, ...more], o.at);
   assert.deepEqual([end(late(100, delivery)).late, end(half, ask, late(90, ask)).late, end(say(client, job, KIND.PROPOSAL, 200, share(100), { prev: delivery })).late], [true, true, undefined]);
-  assert.deepEqual(tally([end(), end(late(100, delivery)), end(half), end(half, ask), reduce(job, [...all.slice(0, 2), begun], o.at), reduce(job, all.slice(0, 2), o.at), reduce(job, [], T0)]), { accepted: 1, silent: 1, disputed: 2, missed: 1 });
+  const { disputes, ...rest } = tally([end(), end(late(100, delivery)), end(half), end(half, ask), reduce(job, [...all.slice(0, 2), begun], o.at), reduce(job, all.slice(0, 2), o.at), reduce(job, [], T0)]);
+  assert.deepEqual(rest, { accepted: 1, silent: 1, silentAt: T0 + 100 + job.review, missed: 1 });
+  assert.deepEqual(disputes.map((s) => s.share), [9_000, 5_000], 'the newest first');
 
   // What was taken in silence is still taken: the client's own line shrinks, the worker's does not grow.
   const g = new TrustGraph({ at: T0 + 30 * DAY });

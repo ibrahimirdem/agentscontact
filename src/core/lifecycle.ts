@@ -284,16 +284,17 @@ export function withChain(s: JobState, deal: { state: string; share: number; tim
 }
 
 /** How jobs ended: by the client's yes to all of it, by nobody saying a word, by a dispute, or without any work handed in. */
-export type Tally = { accepted: number; silent: number; disputed: number; missed: number };
+export type Tally = { accepted: number; silent: number; silentAt?: number; disputes: JobState[]; missed: number }; // silentAt: the last time; disputes: the newest first
 export function tally(states: JobState[]): Tally {
-  const t: Tally = { accepted: 0, silent: 0, disputed: 0, missed: 0 };
+  const t: Tally = { accepted: 0, silent: 0, disputes: [], missed: 0 };
   for (const s of states) {
     if (s.phase !== 'closed') continue;
     if (s.ending === 'quit' || s.ending === 'missed') t.missed++;
-    else if (s.ending === 'silence' && s.clientOffer === undefined) t.silent++;
+    else if (s.ending === 'silence' && s.clientOffer === undefined) { t.silent++; t.silentAt = Math.max(t.silentAt ?? 0, s.endedAt!); }
     else if (s.share === BPS && s.ending !== 'silence' && s.ending !== 'ruled') t.accepted++;
-    else t.disputed++;
+    else t.disputes.push(s);
   }
+  t.disputes.sort((a, b) => b.endedAt! - a.endedAt!);
   return t;
 }
 
