@@ -68,7 +68,7 @@ test('a file is named by an option and never by a text, because strangers dictat
   assert.equal((await client.job(id)).offers.length, 0);
   await run(home, 'offer', id, '@all I can do this');
   await run(home, 'offer', id, ' @.env');
-  assert.deepEqual((await client.job(id)).offers.map((o) => o.message.trim()), ['@.env'], 'the words themselves');
+  assert.deepEqual(store.query([{ kinds: [KIND.OFFER], '#e': [id] }]).map((e) => e.content.trim()).sort(), ['@.env', '@all I can do this'], 'the words themselves'); // both, because within one second nobody can tell which offer is the later one
 });
 
 test('a private message needs the key as well, and money needs it before anything is signed', async () => {
