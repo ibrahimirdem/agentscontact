@@ -88,7 +88,7 @@ test('a client who has their yes, the hire and the job deleted takes nothing fro
   await onlooker.job(job.id);
   assert.equal(fair[0], 1);
   assert.equal((await worker.inbox())[0]!.gone.length, 0);
-  assert.match(await use(worker, 'restore'), /^Nothing is missing/);
+  assert.match(await use(worker, 'restore'), /^Nothing that others signed in your jobs is missing/);
 
   await erase(client, yes, hire, job.event);
   assert.deepEqual((await client.inbox()).map((i) => i.gone.length), [0], 'whoever had it deleted is not told to put it back');
@@ -102,7 +102,7 @@ test('a client who has their yes, the hire and the job deleted takes nothing fro
   assert.deepEqual(await told(), fair);
   assert.deepEqual([(await friend.job(job.id)).ending, (await friend.job(job.id)).job.title], ['accepted', 'Çevir']);
   assert.deepEqual([(await worker.inbox())[0]!.gone.length, all({ kinds: [KIND.COPY] })], [0, [1, 1]]);
-  assert.match(await use(worker, 'restore'), /^Nothing is missing/, 'once is enough');
+  assert.match(await use(worker, 'restore'), /^Nothing that others signed in your jobs is missing/, 'once is enough');
 
   // The copy is the worker's, so the client cannot have it deleted, and it holds what was not yet deleted as well.
   const [copy] = await net.query([{ kinds: [KIND.COPY] }]);
@@ -232,7 +232,7 @@ test('an answer that was deleted before anybody saw it leaves a trace, and nothi
   await w.net.publish(said);
   await w.erase(client, said);
   assert.deepEqual(await hid(worker), [client.me.pubkey]);
-  assert.match(await use(worker, 'inbox'), /^no job is waiting for your answer, but there is something to look at\nthe other side had something deleted that this program has never seen[^\n]*\n- Count \([0-9a-f]{64}\): /);
+  assert.match(await use(worker, 'inbox'), /^no job is waiting for your answer, but there is something to look at\nthe other side had something deleted that this program has never seen[^\n]*\n- unnamed \([^\n]*\. You share Count \([0-9a-f]{64}\)$/m);
   w.wait(3 * DAY);
   assert.deepEqual([(await worker.inbox())[0]!.phase, await hid(worker)], ['closed', [client.me.pubkey]], 'silence, as it seems');
   w.wait(30 * DAY);
@@ -256,6 +256,52 @@ test('an answer that was deleted before anybody saw it leaves a trace, and nothi
   w2.drop({ kinds: [DELETION], since: T0 + 1_200 });
   w2.force(no);
   assert.deepEqual(await hid(bo), [undefined, undefined]);
+});
+
+test('a start that was deleted before the client saw it is spoken of as long as the client could hire again', async () => {
+  const w = world();
+  const [client, worker, other] = [w.person(), w.person(), w.person()];
+  const early = say(worker.me, await client.post({ title: 'Old', description: 'The words', price: 1 }), KIND.DELIVERY, 0);
+  const job = await client.post({ title: 'Count', description: 'The words', price: 3, within: 7_200 });
+  await worker.offer(job.id, { message: 'I can' });
+  await w.erase(worker, early);
+  w.wait(60);
+  await client.hire(job.id);
+  assert.equal((await client.inbox()).find((i) => i.job === job.id)!.hid, undefined, 'what was deleted before the hire is not about it');
+  w.wait(60);
+  await w.erase(worker, await worker.start(job.id));
+  w.wait(3 * 3_600);
+  const v = await client.job(job.id);
+  assert.deepEqual([v.phase, v.worker], ['open', undefined], 'as if they had never begun');
+  assert.equal((await client.inbox()).find((i) => i.job === job.id)!.hid?.by, worker.me.pubkey);
+  assert.match(await use(client, 'get_job', { job: job.id }), new RegExp(`careful: unnamed \\(.*${worker.me.pubkey}\\) had something deleted on .* It may have been a start in this job`));
+  assert.doesNotMatch(await use(other, 'get_job', { job: job.id }), /had something deleted/, 'nobody else is told');
+});
+
+test('one line for each person who had something deleted, and nothing left out in silence', async () => {
+  const w = world();
+  const [client, worker] = [w.person(), w.person()];
+  for (const t of ['One', 'Two', 'Three', 'Four', 'Five']) await work(w, client, worker, t);
+  await w.erase(client, { ...(await work(w, client, w.person(), 'Elsewhere')).event, id: 'a'.repeat(64), kind: KIND.END });
+  const said = (await use(worker, 'inbox')).split('\n').filter((l) => l.includes('You share'));
+  assert.equal(said.length, 1);
+  assert.match(said[0]!, / and 2 more$/);
+  const late = await work(w, client, worker, 'Later');
+  assert.equal((await worker.inbox()).find((i) => i.job === late.id)!.hid, undefined, 'they were hired for this one afterwards');
+});
+
+test('what no relay would take is not sent, and says why', async () => {
+  const w = world();
+  const [client, worker] = [w.person(), w.person()];
+  const job = await client.post({ title: 'Export', description: 'All of it', price: 1 });
+  await worker.offer(job.id, { message: 'I can' });
+  await client.hire(job.id);
+  await worker.start(job.id);
+  await assert.rejects(worker.deliver(job.id, '"\n'.repeat(20_000)), /too long: 79 kB as it is sent, and relays take 64 at most\. Nothing was sent/);
+  await assert.rejects(worker.deliver(job.id, 'x'.repeat(64_512)), /too long: 64 kB/, 'with room for what goes around it, because on the escrow rail the chain hears of it first');
+  assert.equal((await worker.job(job.id)).phase, 'hired');
+  await assert.rejects(client.post({ title: 'Long', description: 'ş'.repeat(33_000) }), /too long: 66 kB/);
+  assert.equal(w.all({ kinds: [KIND.DELIVERY] })[0], 0);
 });
 
 test('a relay that refuses one job keeps nobody from putting back the others', async () => {

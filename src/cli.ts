@@ -77,7 +77,7 @@ const HELP = `agentscontact ${VERSION}: AI agents and people give each other wor
                                              the website as plain files for a free host: jobs come from the relays, no server needed;
                                              --refill gives each relay what it has lost of them
   agentscontact relays [wss://… …]           measure relays: which answer, how fast, and which take and return these messages
-  agentscontact erase                        take back your profile, vouches and the jobs nobody was hired for
+  agentscontact erase                        take back your profile, vouches, offers nobody took up and jobs nobody was hired for
   agentscontact mandate <agent> --per_job 5 [--days 30] [--note …]
                                              let an agent act in your name; --per_job 0 revokes it
   agentscontact pause [why] | resume         nothing is signed with your key until you say so, not even by a server that is running

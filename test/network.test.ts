@@ -11,7 +11,7 @@ import { Relay } from 'nostr-tools/relay';
 import { WebSocketServer } from 'ws';
 import { Contact, type News } from '../src/client.ts';
 import { newIdentity } from '../src/core/identity.ts';
-import { jobTemplate, KIND, tag, threadTemplate, type Event } from '../src/core/protocol.ts';
+import { deletionTemplate, jobTemplate, KIND, tag, threadTemplate, type Event } from '../src/core/protocol.ts';
 import { LocalNetwork, RelayNetwork, type Network } from '../src/net/network.ts';
 import { SqliteStore } from '../src/net/sqlite.ts';
 import { MemoryStore } from '../src/net/store.ts';
@@ -690,6 +690,12 @@ test('the operator can remove a job, and people can take back their own words', 
   assert.equal(store.query([{ kinds: [1984], '#e': [loose.id] }]).length, 1);
   await assert.rejects(new Contact({ secret: b.me.secret, network: b.network }).erase().then(() => a.job(loose.id)).then((v) => { assert.equal(v.job.id, loose.id); throw new Error('still there'); }), /still there/); // others cannot erase it
 
+  const taken = store.query([{ kinds: [KIND.OFFER], authors: [b.me.pubkey] }]);
+  await b.offer(loose.id, { message: 'me too' });
+  assert.equal(await b.erase(), 1);
+  assert.deepEqual(store.query([{ kinds: [KIND.OFFER], authors: [b.me.pubkey] }]).map((e) => e.id), taken.map((e) => e.id), 'an offer that nobody took up goes, the other one is part of the job');
+  await b.network.publish(finalizeEvent(deletionTemplate(taken), b.me.secret));
+  assert.equal((await b.job(kept.id)).phase, 'hired');
   assert.equal(await a.erase(), 2);
   await assert.rejects(b.job(loose.id), /not found/);
   assert.equal((await a.profiles([a.me.pubkey])).size, 0);

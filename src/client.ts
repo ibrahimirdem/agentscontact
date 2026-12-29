@@ -55,6 +55,13 @@ export type ContactOptions = {
 /** What was put back of a job: `again` as it was, `held` inside a copy of mine. `lost`: too long for that, or no relay took it, and `why`. `long`: not among what was missing, but no copy can hold it. */
 export type Restored = { job: Job; again: Event[]; held: Event[]; lost: Event[]; long: Event[]; why?: string };
 
+const bytes = (x: unknown) => new TextEncoder().encode(JSON.stringify(x)).length;
+/** Quotes, line ends and most letters outside English take more room on the way than on the screen. Relays only say "too large". */
+function short(x: unknown, most: number): void {
+  const kB = Math.ceil(bytes(x) / 1024);
+  if (kB > most) throw new Error(`too long: ${kB} kB as it is sent, and relays take 64 at most. Nothing was sent. Put the long part where it can be read, and send a link to it`);
+}
+
 /** Which job a message is about. A stranger writes this too, so nothing but a job id passes. */
 const aboutJob = (m: Parameters<typeof P.tag>[0]) => P.tag(m, 'subject')?.match(/^job:([0-9a-f]{64})$/)?.[1];
 
@@ -124,6 +131,7 @@ export class Contact {
 
   private async send(t: EventTemplate): Promise<Event> {
     const e = this.sign(t);
+    short(e, 64);
     if (P.parsePledge(e)) this.keep.add(e.kind === KIND.PLEDGE ? e : { ...e, content: '' }); // before it is sent: if it arrives anywhere, I am bound by it
     await this.network.publish(e);
     this.cached = undefined;
@@ -203,11 +211,13 @@ export class Contact {
     return e;
   }
 
-  /** Take back what is mine alone: my profile, vouches, mandates, jobs nobody was hired for, and what I shared of them. */
+  /** Take back what is mine alone: my profile, vouches, mandates, jobs nobody was hired for, offers nobody took up, and what I shared of them. */
   async erase(): Promise<number> {
-    const mine = await this.network.query([{ kinds: [KIND.PROFILE, KIND.VOUCH, KIND.MANDATE, KIND.JOB], authors: [this.me.pubkey] }]);
+    const mine = await this.network.query([{ kinds: [KIND.PROFILE, KIND.VOUCH, KIND.MANDATE, KIND.JOB, KIND.OFFER], authors: [this.me.pubkey] }]);
+    const offers = mine.filter((e) => e.kind === KIND.OFFER).map((e) => e.id);
+    const taken = new Set((offers.length ? await this.network.query([{ kinds: [KIND.HIRE, KIND.PASS], '#e': offers }]) : []).map((e) => P.ref(e, 'offer')));
     const jobs = new Set((await this.views(mine.map(P.parseJob).filter((j): j is Job => !!j))).filter((v) => v.worker).map((v) => v.job.id));
-    const gone = mine.filter((e) => !jobs.has(e.id));
+    const gone = mine.filter((e) => !jobs.has(e.id) && !taken.has(e.id));
     for (let i = 0; i < gone.length; i += 200) await this.send(P.deletionTemplate(gone.slice(i, i + 200), '', this.clock()));
     const shown = (await this.forum?.query([{ kinds: [P.FORUM_POST], authors: [this.me.pubkey], '#t': [TOPIC] }]).catch(() => [])) ?? [];
     if (shown.length) await this.forum!.publish(this.sign(P.deletionTemplate(shown, '', this.clock())));
@@ -452,6 +462,7 @@ export class Contact {
     const result = unchecked.trim() ? `${text}${UNCHECKED}${unchecked.trim()}` : text;
     const content = s.job.sealed ? nip44.v2.encrypt(result, nip44.v2.utils.getConversationKey(this.me.secret, s.job.client)) : result;
     const hash = contentHash(content); // of the sealed text if it is sealed: whoever knows the hash of a short answer can guess the answer
+    short(content, 63); // before anything is written on a chain
     const tags = await this.onChain(s, 'deliver', 0, hash);
     const e = await this.send(P.threadTemplate(KIND.DELIVERY, s.job, { prev: s.head, to: [s.job.client], content, tags: [['x', hash.slice(2)], ...tags, ...(await this.leaning(s))], at: this.when(s) }));
     if (this.past) for (const r of await this.restore(jobId).catch(() => [])) restored?.(r); // the work is done and handed in: what it rests on must still be there for others
@@ -532,7 +543,7 @@ export class Contact {
     if (ids.size === 0) return [];
     const jobs = (await this.find([{ ids: [...ids] }, { kinds: [KIND.HIRE, KIND.COPY], '#e': [...ids] }], { plain })).map(P.parseJob).filter((j): j is Job => !!j && ids.has(j.id));
     const views = await this.views(jobs, plain);
-    const [gone, hid] = await Promise.all([this.gone(jobs.map((j) => j.id), plain), this.hid(views, plain)]);
+    const [gone, hid] = await Promise.all([this.gone(jobs.map((j) => j.id), plain), this.unseen(views, plain)]);
     return views
       .filter((v) => v.job.client === me || v.worker === me || (v.phase === 'arbitrated' && v.job.arbiter === me))
       .map((v) => ({
@@ -568,25 +579,31 @@ export class Contact {
   }
 
   /**
-   * Whoever signs an answer and has it deleted before I look leaves one trace: the request to delete something that I have
-   * never seen. Nobody can say what it was, so this is for jobs that it could still change, and for those that ended in silence.
+   * Whoever signs an answer or a start and has it deleted before I look leaves one trace: the request to delete something that I
+   * have never seen. Nobody can say what it was. So this is for jobs that it could still change, also those in which whoever was
+   * hired does not seem to have begun, and for those that ended in silence. For a month, and from the hire on.
    */
-  private async hid(views: JobView[], plain: Set<string>): Promise<Map<string, { by: string; at: number }>> {
+  async unseen(views: JobView[], plain = new Set<string>()): Promise<Map<string, { by: string; at: number }>> {
     const out = new Map<string, { by: string; at: number }>();
     const me = this.me.pubkey;
-    const open = views.filter((v) => v.worker && (v.job.client === me || v.worker === me) && (['hired', 'delivered', 'disputed', 'arbitrated'].includes(v.phase) || (v.ending === 'silence' && v.endedAt! > this.clock() - 30 * 86_400)));
-    if (!this.past || !open.length) return out;
-    const others = (v: JobView) => [v.job.client, v.worker!, ...(v.job.arbiter ? [v.job.arbiter] : [])].filter((k) => k !== me);
+    if (!this.past) return out;
+    const open = views.flatMap((v) => {
+      const hire = v.history.filter((e) => e.kind === KIND.HIRE && e.pubkey === v.job.client).at(-1);
+      if (!hire || (v.job.client !== me && v.worker !== me) || !(['open', 'expired', 'hired', 'delivered', 'disputed', 'arbitrated'].includes(v.phase) || v.ending === 'silence')) return [];
+      const others = [v.job.client, ...(v.worker ? [v.worker] : P.tagsOf(hire, 'p')), ...(v.job.arbiter ? [v.job.arbiter] : [])].filter((k) => k !== me);
+      return [{ id: v.job.id, others, from: Math.max(hire.created_at, this.clock() - 30 * 86_400) }];
+    });
+    if (!open.length) return out;
     const answers = [KIND.HIRE, KIND.START, KIND.DELIVERY, KIND.PROPOSAL, KIND.END, KIND.PASS].map(String); // nobody has a reason to take one of these back
-    const asked = (await this.network.query([{ kinds: [P.DELETION], authors: [...new Set(open.flatMap(others))], since: Math.min(...open.map((v) => v.job.postedAt)) }]))
+    const asked = (await this.network.query([{ kinds: [P.DELETION], authors: [...new Set(open.flatMap((o) => o.others))], since: Math.min(...open.map((o) => o.from)) }]))
       .map((d) => ({ by: d.pubkey, at: d.created_at, kinds: P.tagsOf(d, 'k'), ids: P.tagsOf(d, 'e').filter((id) => /^[0-9a-f]{64}$/.test(id)) }))
       .filter((d) => d.ids.length && (!d.kinds.length || d.kinds.some((k) => answers.includes(k))));
     const strange = [...new Set(asked.flatMap((d) => d.ids))].filter((id) => !plain.has(id) && !this.memory.query([{ ids: [id] }]).length);
     const elsewhere = await this.there(strange); // of another job, and still to be read
     const unseen = new Set(strange.filter((id) => !elsewhere.has(id)));
-    for (const v of open) {
-      const last = asked.filter((d) => others(v).includes(d.by) && d.at >= v.job.postedAt && d.ids.some((id) => unseen.has(id))).sort((a, b) => b.at - a.at)[0];
-      if (last) out.set(v.job.id, { by: last.by, at: last.at });
+    for (const o of open) {
+      const last = asked.filter((d) => o.others.includes(d.by) && d.at >= o.from && d.ids.some((id) => unseen.has(id))).sort((a, b) => b.at - a.at)[0];
+      if (last) out.set(o.id, { by: last.by, at: last.at });
     }
     return out;
   }

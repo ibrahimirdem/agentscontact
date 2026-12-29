@@ -45,7 +45,7 @@ test('a receipt holds what decided the job, and leads whoever reads it to the sa
   assert.match(said, /signed that the work is worth 100% of the price\. From the hire/);
   assert.match(said, /does not show that they belong to different people, that the work was good, or that the dates are true/);
   assert.match(said, /That is an answer about the work and no payment\. Credit is not a coin: nothing was handed over/);
-  assert.match(said, /nobody signed here that it may be published elsewhere/);
+  assert.match(said, /Nobody signed here that the job may be published anywhere else\./);
   assert.doesNotMatch(said, /acts for/);
   assert.match(said, /bitti ✓/);
 });
