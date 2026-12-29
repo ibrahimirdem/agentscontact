@@ -24,7 +24,10 @@
     {"text":"\ud801\uddc9","mark":"v1:02b5a1261f6b6947de33a0bb77a13879172d74ce6fdc4957b9b221f0962c7db4","unicode":16},
     {"text":"at noon\u0378","mark":null},
     {"text":"at noon\ufffe","mark":null},
-    {"text":"at noon\ud800","mark":null}
+    {"text":"at noon\ud800","mark":null},
+    {"text":"Tagalog \u1734, Ahom \ud805\udf1e","mark":"v1:c42eac5a25cbcb4b0f2137e7819ce73e1082f879ec0901651d1668d9db03e9f2"},
+    {"text":"a \u2028b \u2028\nc","mark":"v1:fd52dfdf344188115dfef0fa0344927e77914cc7226dd1686171f48201390ad2"},
+    {"text":"a\u180eb\u180e\nc","mark":"v1:24b366cf6891c1a7ba83804c7632b71c9d86cf530908a052bf08d0e128602da8"}
   ],
   "reads": [
     {"text":"at noon","mark":"v1:2cfd0b710d1cb2259a25dab3428d69223ecf9b7748384d4d4f070f39b244e0c7","says":"same"},
