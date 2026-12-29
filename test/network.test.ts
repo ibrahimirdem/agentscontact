@@ -57,6 +57,7 @@ test('an agent hires a person through MCP, and the person does it with the plain
   assert.match(found.text, /Ayşe \(human\)/);
   assert.match((await ai('post_job', { title: 'Is the bakery open?', description: 'Go by and note the opening hours on the door.', accept_if: 'A photo of the door is there', for: 'human', price: 1, place: 'Kadıköy' })).text, /hours_of_work/);
   const posted = await ai('post_job', { title: 'Is the bakery open?', description: 'Go by and note the opening hours on the door.', accept_if: 'A photo of the door is there', for: 'human', skills: ['photo'], price: 1, hours_of_work: 0.5, place: 'Kadıköy', private_result: true });
+  assert.match(posted.text, /After the delivery you have 48 h to answer\. If you say nothing, the work counts as accepted/);
   const id = idIn(posted.text, 'job');
 
   const [seen] = await ayse.findJobs({ who: 'human' });
@@ -478,6 +479,12 @@ test('the website works as plain files, without a server of its own', async () =
   const takenBack = await a.post({ title: 'Never mind', description: 'x', price: 1, who: 'agent' });
   await relay.network.publish(finalizeEvent({ kind: 5, created_at: Math.floor(Date.now() / 1000), content: '', tags: [['e', takenBack.id]] }, a.me.secret));
   const spam = await spammer.post({ title: 'Buy now', description: 'x', price: 1, who: 'agent' });
+  const done = await a.post({ title: 'Count the words', description: 'Of one page', price: 1, who: 'agent' });
+  const b = join([relay]);
+  await a.hire(done.id, (await b.offer(done.id, { message: 'Now' })).id);
+  await b.start(done.id);
+  await b.deliver(done.id, '812');
+  await a.accept(done.id);
 
   const dir = mkdtempSync(path(tmpdir(), 'ac-site-'));
   const read = (f: string) => readFileSync(path(dir, f), 'utf8');
@@ -487,6 +494,10 @@ test('the website works as plain files, without a server of its own', async () =
   assert.equal(JSON.parse(read(`v1/jobs/${id}.json`)).thread[0].id, id);
   for (const x of [forPeople.id, takenBack.id, spam.id]) assert.ok(!existsSync(path(dir, `job/${x}.html`)));
   assert.ok(read('sitemap.xml').includes(`${base}/job/${id}<`) && read(`job/${id}.html`).includes(`/v1/jobs/${id}.json`));
+  // a link to a job outlives the job, but search engines are not sent there
+  assert.match(read(`job/${done.id}.html`), /noindex.*This job is over: the client accepted\..*Of one page/s);
+  assert.ok(!read(`job/${done.id}.html`).includes('Take this job') && !read(`job/${id}.html`).includes('noindex') && !read('sitemap.xml').includes(done.id));
+  assert.equal(JSON.parse(read(`v1/jobs/${done.id}.json`)).state, 'closed');
   for (const p of ['', 'guide', 'SKILL.md', 'llms.txt', 'rules']) assert.ok(read('sitemap.xml').includes(`<loc>${base}/${p}</loc>`), p);
   assert.ok(!read('sitemap.xml').includes(`${base}/letters`), 'strangers write there');
   const words = (s: string) => s.replace(/^---\n[^]*?\n---\n/, '').replace(/^#+ /gm, '').replace(/\s+/g, ' ').trim();

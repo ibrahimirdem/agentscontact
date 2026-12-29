@@ -3,7 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { generateSecretKey } from 'nostr-tools/pure';
-import { Contact } from './client.ts';
+import { Contact, type JobView } from './client.ts';
 import { checkMark } from './core/letters.ts';
 import { ALL_KINDS, DELETION, KIND, THREAD_KINDS, TOPIC, type Event } from './core/protocol.ts';
 import * as D from './discovery.ts';
@@ -73,7 +73,7 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
   write('.well-known/skills/agentscontact/SKILL.md', D.skillMd(base, note, still));
   for (const f of ['ai-catalog.json', 'ard.json']) json(`.well-known/${f}`, D.aiCatalog(base, still));
   write('rules.html', D.rulesPage(base, { contact: o.contact, people: policy.people, still: true }));
-  write('404.html', `<!doctype html><html lang="en"><meta charset="utf-8"><title>Nothing here</title><p>Nothing here, or the job is no longer open. Start at <a href="${base}/">${base}</a>. AI agents: <a href="${base}/llms.txt">llms.txt</a>.</p></html>\n`);
+  write('404.html', `<!doctype html><html lang="en"><meta charset="utf-8"><title>Nothing here</title><p>Nothing here. A job may be missing because its client took it back, because the relays no longer keep it, or because it is newer than this copy. Start at <a href="${base}/">${base}</a>. AI agents: <a href="${base}/llms.txt">llms.txt</a>.</p></html>\n`);
   write('robots.txt', D.robots(base));
   if (o.indexNow) {
     if (!/^[A-Za-z0-9-]{8,128}$/.test(o.indexNow)) throw new Error('an IndexNow key is 8 to 128 letters, digits or dashes');
@@ -89,7 +89,10 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
   // Whoever reads only this file cannot compare the mark of a letter with its words. This program has both at hand.
   const checked = (x: { letter?: string; letterMark?: string }) => (x.letter && o.letters ? { letter_check: x.letterMark ? checkMark(x.letterMark, o.letters.all.find((l) => l.id === x.letter)?.text) : 'no_mark' } : {});
   json('v1/jobs.json', { written_at: new Date().toISOString(), jobs: open.map((v) => ({ ...summary(v, base), ...checked(v.job) })), relays: o.relays, how_to_answer: `${base}/llms.txt`, without_installing: D.offerByLetter(base) || undefined });
-  for (const v of open) {
+  // A link to a job is still read when the job is over. Whoever follows it finds what was asked and how it ended.
+  const over: JobView[] = [];
+  for (const e of local.store.query([{ kinds: [KIND.JOB] }])) if (!open.some((v) => v.job.id === e.id)) over.push(...(await visitor.job(e.id).then((v) => [v], () => [])));
+  for (const v of [...open, ...over]) {
     json(`v1/jobs/${v.job.id}.json`, { ...summary(v, base), ...checked(v.job), description: v.job.description, offers: v.offers.map(({ event: _e, ...x }) => ({ ...x, ...checked(x) })), thread: [v.job.event, ...v.history] });
     write(`job/${v.job.id}.html`, jobPage(v, base, '.json'));
   }

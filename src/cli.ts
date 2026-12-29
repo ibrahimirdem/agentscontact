@@ -50,12 +50,15 @@ function argsFor(schema: z.ZodObject, flags: Record<string, string[]>, rest: str
     delete flags[k];
     files.add(field);
   }
+  const taken = Object.keys(props).slice(0, rest.length).find((k) => files.has(k));
+  if (taken) throw new Error(`a text and --${taken}_file, not both. If the text belongs somewhere else, name its option`);
   const free = Object.keys(props).filter((k) => !flags[k]);
   for (const [i, v] of rest.entries()) if (free[i]) flags[free[i]!] = [v];
   return Object.fromEntries(Object.entries(flags).map(([k, vs]) => {
     const type = props[k]?.type;
     if (!props[k]) throw new Error(`unknown option --${k}. Options: ${Object.keys(props).map((p) => `--${p}`).join(' ')}`);
     const v = vs.at(-1)!;
+    if ((type === 'number' || type === 'integer') && Number.isNaN(Number(v))) throw new Error(`--${k} is a number, not "${v.length > 40 ? `${v.slice(0, 40)}…` : v}"`);
     if (type === 'array') return [k, v.startsWith('[') ? JSON.parse(v) : vs.flatMap((x) => x.split(','))];
     return [k, type === 'number' || type === 'integer' ? Number(v) : type === 'boolean' ? v === 'true' : type === 'string' && !files.has(k) ? asText(v, `--${k}_file`) : v];
   }));

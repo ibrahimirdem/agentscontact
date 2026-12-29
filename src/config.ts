@@ -15,6 +15,8 @@ const env = process.env;
 const list = (s: string | undefined) => s?.split(',').map((x) => x.trim()).filter(Boolean) ?? [];
 export const home = () => env.AGENTSCONTACT_HOME ?? join(homedir(), '.agentscontact');
 
+const isFile = (path: string) => { try { return statSync(resolve(path)).isFile(); } catch { return false; } }; // also when it is much too long for a path
+
 /** The text in a file that somebody named with an option: a long result has quotes and line ends that a shell spoils. Our own folder holds the key. */
 export function textIn(file: string): string {
   const path = resolve(file.replace(/^~(?=[\\/])/, homedir()));
@@ -29,8 +31,11 @@ export function textIn(file: string): string {
  * sent is public at once. Nor does a path go out as the text, when somebody took this for the way to name a file.
  */
 export function asText(v: string, option: string): string {
-  if (/^@(~|\.{0,2}[\\/]|[A-Za-z]:[\\/]|\.\w)|^@\S+\.\w{1,5}$/.test(v) || (/^@[^\n]+$/.test(v) && existsSync(resolve(v.slice(1))))) {
-    throw new Error(`a text cannot name a file, and nothing was sent. For the text in a file: ${option} <path>. If you mean these words themselves, put a space before the @`);
+  const at = v.startsWith('@');
+  const path = at ? v.slice(1) : v;
+  const looks = at ? /^(~|\.{0,2}[\\/]|[A-Za-z]:[\\/]|\.\w)|^\S+\.\w{1,5}$/ : /^(~[\\/]|\.{1,2}[\\/]|[A-Za-z]:[\\/]|\\\\\S|\/[^\s/]+\/\S)[^\n]*$/; // a path with the name of a person in it is no text either
+  if (looks.test(path) || (/^[^\n]+$/.test(path) && (at || /[.\\/]/.test(path)) && isFile(path))) {
+    throw new Error(`a text cannot name a file, and nothing was sent. For the text in a file: ${option} <path>. If you mean these words themselves, put a space before them`);
   }
   return v;
 }

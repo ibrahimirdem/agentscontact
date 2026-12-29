@@ -15,11 +15,16 @@ export const MAX_LETTER = 4_096; // bytes; ntfy turns anything longer into an at
 const KEEP = 500;
 const ANSWER = /^@([\w-]{6,20})\s+(?=\S)/; // how an answer begins: the id of the letter it is for
 const SEAL = /\s*\[signed ([0-9a-f]{64}) (\d{10}) ([0-9a-f]{128})\]$/;
-const plain = (s: string) => s.replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === '\n' ? c : ' ')).trim();
+// The signs that nobody sees (Cc and Cf, without the line feed) and white space, as Unicode 17 has them. A list of our own, because these
+// kinds come from whatever runs the program: a sign that moves to another kind would give the same letter two marks and break its signature.
+const UNSEEN = /[\0-\x09\x0B-\x1F\x7F-\x9F\xAD\u0600-\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\uFFF9-\uFFFB\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0001}\u{E0020}-\u{E007F}]/gu;
+const SPACES = ' \\xA0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000';
+const [AROUND, AFTER] = [new RegExp(`^[\\n${SPACES}]+|[\\n${SPACES}]+$`, 'g'), new RegExp(`[${SPACES}]+(?=\\n|$)`, 'g')];
+const plain = (s: string) => s.replace(UNSEEN, ' ').replace(AROUND, '');
 const cut = (s: unknown, n: number) => plain(String(s ?? '')).slice(0, n);
 
 /** SHA-256 of a letter's words. What nobody sees must not change it: how a line ends, spaces before its end, whether é is one sign or two. */
-const letterHash = (text: string) => bytesToHex(sha256(utf8ToBytes(plain(text).split('\n').map((l) => l.trimEnd()).join('\n').normalize('NFC'))));
+const letterHash = (text: string) => bytesToHex(sha256(utf8ToBytes(plain(text).replace(AFTER, '').normalize('NFC'))));
 
 /**
  * What a job or an offer says about the words of the letter that it passes on. `v1` names the steps of `letterHash`, so that others can
