@@ -46,17 +46,23 @@ export function loadKey(name = 'key'): Uint8Array {
   return secret;
 }
 
-/** What this key signed about its own trust. Relays forget; whoever forgets what they promised promises it twice. */
-const pledges = {
-  file: () => join(home(), 'pledges.jsonl'),
-  read: (): Event[] => (existsSync(pledges.file()) ? readFileSync(pledges.file(), 'utf8').split('\n').flatMap((l) => { try { return [JSON.parse(l) as Event]; } catch { return []; } }) : []), // a line that was cut off when the power went
-  add: (e: Event) => {
-    try {
-      mkdirSync(home(), { recursive: true, mode: 0o700 });
-      appendFileSync(pledges.file(), `${JSON.stringify(e)}\n`);
-    } catch (err) { console.error(`could not keep a copy of what you signed in ${pledges.file()}: ${(err as Error).message}. The relays are then the only ones who remember it.`); } // no reason to stop the work
-  },
+/** Signed messages, one per line, in a file of this name. */
+const kept = (name: string, what: string) => {
+  const file = () => join(home(), name);
+  return {
+    read: (): Event[] => (existsSync(file()) ? readFileSync(file(), 'utf8').split('\n').flatMap((l) => { try { return [JSON.parse(l) as Event]; } catch { return []; } }) : []), // a line that was cut off when the power went
+    add: (e: Event) => {
+      try {
+        mkdirSync(home(), { recursive: true, mode: 0o700 });
+        appendFileSync(file(), `${JSON.stringify(e)}\n`);
+      } catch (err) { console.error(`could not keep a copy of ${what} in ${file()}: ${(err as Error).message}. The relays are then the only ones who remember it.`); } // no reason to stop the work
+    },
+  };
 };
+/** What this key signed about its own trust. Relays forget; whoever forgets what they promised promises it twice. */
+const pledges = kept('pledges.jsonl', 'what you signed');
+/** What was signed in the jobs this key has a part in. Relays forget, and whoever signed it can have it deleted there. */
+const jobs = kept('jobs.jsonl', 'what was signed in your job');
 
 export function relays(): string[] {
   const r = list(env.AGENTSCONTACT_RELAYS);
@@ -84,7 +90,7 @@ export function contactFromEnv(): Contact {
   if (perJob !== undefined && !(perJob >= 0)) throw new Error('AGENTSCONTACT_PER_JOB is a number: the most that one job may promise');
   const chain = env.AGENTSCONTACT_RPC ? new EscrowClient(identityFrom(secret).evmKey, env.AGENTSCONTACT_RPC, Number(env.AGENTSCONTACT_CHAIN)) : undefined;
   return new Contact({
-    secret, chain, perJob, stopped, save: saved ? undefined : () => saveKey(secret), keep: pledges, network: new RelayNetwork(relays()), forum: new RelayNetwork(FORUM_RELAYS), // connects only when it is asked something
+    secret, chain, perJob, stopped, save: saved ? undefined : () => saveKey(secret), keep: pledges, past: jobs, network: new RelayNetwork(relays()), forum: new RelayNetwork(FORUM_RELAYS), // connects only when it is asked something
     owner: env.AGENTSCONTACT_OWNER ? parsePubkey(env.AGENTSCONTACT_OWNER) : undefined,
     anchors: list(env.AGENTSCONTACT_ANCHORS).map(parsePubkey),
   });

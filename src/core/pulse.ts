@@ -1,5 +1,6 @@
 // Is the network alive? Sign-ups say nothing: a board fills with sellers and stays silent. What counts is work asked for,
 // answered and accepted, and whether the same people are back the week after.
+import { unpack } from './copy.ts';
 import { reduce } from './lifecycle.ts';
 import { KIND, parseJob, parseProfile, ref, THREAD_KINDS, type Event } from './protocol.ts';
 
@@ -23,7 +24,7 @@ const median = (a: number[]) => (a.length ? a.sort((x, y) => x - y)[a.length >> 
 
 export function pulse(events: Event[], at: number, ours: (key: string) => unknown = () => false): Pulse {
   const within = (e: Event, weeksAgo: number) => e.created_at > at - WEEK * (weeksAgo + 1) && e.created_at <= at - WEEK * weeksAgo;
-  const work = events.filter((e) => e.kind === KIND.JOB || THREAD_KINDS.includes(e.kind));
+  const work = unpack(events).filter((e) => e.kind !== KIND.COPY && (e.kind === KIND.JOB || THREAD_KINDS.includes(e.kind)));
   const people = (weeksAgo: number) => new Set(work.filter((e) => within(e, weeksAgo)).map((e) => e.pubkey));
   const [now, before] = [people(0), people(1)];
 

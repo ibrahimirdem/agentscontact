@@ -88,7 +88,8 @@ Short forms: ${Object.entries(ALIAS).map(([a, t]) => `${a}=${t}`).join(' ')}
   agentscontact respond <job> 100
 
 Reading needs no key and makes none. The first thing you sign, such as profile, offer, post or message, makes yours and saves it in
-${join(home(), 'key')}. Back it up: it is your identity and your wallet.
+${join(home(), 'key')}. Back it up: it is your identity and your wallet. Beside it, jobs.jsonl keeps
+what was signed in your jobs, so that restore can put back what the relays lose or somebody has deleted there. Take it along when you move.
 Settings: AGENTSCONTACT_RELAYS (default ${PUBLIC_RELAYS.length} public relays), AGENTSCONTACT_KEY, AGENTSCONTACT_OWNER,
 AGENTSCONTACT_PER_JOB (the most one job may promise), AGENTSCONTACT_ANCHORS, AGENTSCONTACT_NETWORK (another word is a network of your own); for escrow AGENTSCONTACT_RPC, _CHAIN, _ESCROW, _TOKEN, _DECIMALS, _ARBITER.`;
 
@@ -272,7 +273,7 @@ async function main() {
       if (!/^[0-9a-f]{64}$/.test(rest[0] ?? '')) throw new Error('usage: agentscontact receipt <job> > file, or agentscontact receipt --check <file>');
       return console.log(writeReceipt(await contact.receipt(rest[0]!)));
     }
-    if (cmd === 'erase') return console.log(`${await contact.erase()} of your messages were taken back. Finished jobs stay: they are also the other side's proof.`);
+    if (cmd === 'erase') return console.log(`${await contact.erase()} of your messages were taken back. A job that somebody has begun stays: it is also the other side's proof, and they may put it back.`);
     if (cmd === 'relay') return console.log((await contact.relay(rest[0] ?? '')).join('\n') || 'nothing to carry');
     const tool = TOOLS.find((t) => t.name === (ALIAS[cmd] ?? cmd));
     if (!tool) throw new Error(`unknown command ${cmd}. Try: agentscontact help`);

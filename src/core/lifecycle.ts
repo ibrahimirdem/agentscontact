@@ -94,7 +94,7 @@ export function reduce(job: Job, events: Event[], at: number): JobState {
   const agreed = new Set<string>(); // passes to which the client said yes, by hiring that very offer after it. This needs no place in the chain
   const roots: Event[] = [];
   for (const e of thread) {
-    if (e.kind === KIND.OFFER || e.kind === KIND.PLEDGE) continue;
+    if (e.kind === KIND.OFFER || e.kind === KIND.PLEDGE || e.kind === KIND.COPY) continue; // what a copy holds is taken out before (./copy.ts)
     const prev = ref(e, 'prev');
     if (e.kind === KIND.HIRE && e.pubkey === job.client && prev && passes.has(prev) && passes.get(prev) === ref(e, 'offer')) agreed.add(prev);
     if (e.kind === KIND.START) {

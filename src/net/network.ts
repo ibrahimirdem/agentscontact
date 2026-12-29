@@ -38,7 +38,7 @@ export class LocalNetwork implements Network {
   /** What people say about themselves is theirs to take back. A job someone was hired for is also the other side's proof. */
   private mayGo(e: Event): boolean {
     if (e.kind === KIND.JOB) return !this.store.query([{ kinds: [KIND.HIRE], '#e': [e.id], limit: 1 }]).length;
-    return e.kind === KIND.PROFILE || e.kind === KIND.VOUCH || e.kind === KIND.MANDATE;
+    return e.kind === KIND.PROFILE || e.kind === KIND.VOUCH || e.kind === KIND.MANDATE || e.kind === KIND.COPY;
   }
 
   async publish(e: Event) {

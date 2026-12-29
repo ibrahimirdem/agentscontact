@@ -1,0 +1,288 @@
+// Whoever signed something can have it deleted by the relays. What somebody else's record hangs on must not be lost with it.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { promisify } from 'node:util';
+import { finalizeEvent } from 'nostr-tools/pure';
+import { Contact } from '../src/client.ts';
+import { inside, pack, unpack } from '../src/core/copy.ts';
+import { newIdentity } from '../src/core/identity.ts';
+import { reduce } from '../src/core/lifecycle.ts';
+import { DELETION, deletionTemplate, jobTemplate, KIND, parseJob, threadTemplate, type Event, type Job, type JobDraft } from '../src/core/protocol.ts';
+import { pulse } from '../src/core/pulse.ts';
+import type { Filter } from '../src/net/filter.ts';
+import type { Network } from '../src/net/network.ts';
+import { admit, DEFAULT_POLICY } from '../src/net/relay.ts';
+import { LocalNetwork } from '../src/net/network.ts';
+import { MemoryStore } from '../src/net/store.ts';
+import { startNode } from '../src/node.ts';
+import { TOOLS } from '../src/tools.ts';
+
+const DAY = 86_400;
+const T0 = 1_800_000_000;
+const use = (c: Contact, name: string, args: object = {}) => TOOLS.find((t) => t.name === name)!.run({ contact: c, defaults: {} } as never, args as never);
+
+/** As six of the seven default relays behaved on 29 December 2026: what its author wants deleted is gone at once and not taken again. Four of them say so, two say yes. */
+class PublicRelay implements Network {
+  readonly store = new MemoryStore();
+  readonly lies: boolean;
+  constructor(lies = false) { this.lies = lies; }
+  async publish(e: Event) {
+    if (this.store.query([{ kinds: [DELETION], authors: [e.pubkey], '#e': [e.id] }]).length) {
+      if (this.lies) return ['yes'];
+      throw new Error('deleted: user requested deletion');
+    }
+    this.store.put(e);
+    if (e.kind === DELETION) this.store.remove(this.store.query([{ ids: e.tags.filter((t) => t[0] === 'e').map((t) => t[1]!), authors: [e.pubkey] }]).map((x) => x.id));
+    return ['yes'];
+  }
+  async query(f: Filter[]) { return this.store.query(f); }
+  subscribe() { return () => {}; }
+  close() {}
+}
+/** Two such relays, one of each kind. */
+const relays = () => {
+  const both = [new PublicRelay(), new PublicRelay(true)];
+  const net: Network = {
+    publish: async (e) => { const r = await Promise.allSettled(both.map((x) => x.publish(e))); if (r.every((x) => x.status === 'rejected')) throw new Error('refused'); return ['yes']; },
+    query: async (f) => [...new Map((await Promise.all(both.map((x) => x.query(f)))).flat().map((e) => [e.id, e])).values()],
+    subscribe: () => () => {}, close: () => {},
+  };
+  const all = (f: Filter = {}) => both.map((x) => x.store.query([f]).length);
+  const drop = (f: Filter) => { for (const x of both) x.store.remove(x.store.query([f]).map((e) => e.id)); };
+  return { net, all, drop };
+};
+/** Someone whose program keeps what is signed in their jobs. */
+const world = () => {
+  const r = relays();
+  let clock = T0;
+  const person = () => {
+    const kept: Event[] = [];
+    return Object.assign(new Contact({ secret: newIdentity().secret, network: r.net, clock: () => clock, past: { read: () => kept, add: (e) => kept.push(e) } }), { kept });
+  };
+  const stranger = () => new Contact({ secret: newIdentity().secret, network: r.net, clock: () => clock });
+  const erase = async (who: Contact, ...events: Event[]) => { await r.net.publish(finalizeEvent(deletionTemplate(events, '', clock), who.me.secret)); };
+  return { ...r, person, stranger, erase, wait: (s: number) => { clock += s; } };
+};
+
+test('a client who has their yes, the hire and the job deleted takes nothing from whoever did the work', async () => {
+  const { net, all, person, stranger, erase, wait } = world();
+  const [client, worker, friend, onlooker] = [person(), person(), stranger(), person()];
+  await friend.vouch(client.me.pubkey, 10);
+  const job = await client.post({ title: 'Çevir', description: 'Ne diyor?', price: 3 });
+  wait(60); await worker.offer(job.id, { message: 'I can' });
+  wait(60); const hire = await client.hire(job.id);
+  await worker.job(job.id);
+  assert.equal(worker.kept.length, 0, 'nobody has begun, so nothing is kept');
+  wait(60); await worker.start(job.id);
+  assert.deepEqual(worker.kept.map((e) => e.kind).sort(), [KIND.JOB, KIND.OFFER, KIND.HIRE, KIND.START]);
+  wait(60); await worker.deliver(job.id, '“tamam”\nbitti');
+  wait(60); const yes = await client.accept(job.id);
+  const told = async () => { friend.forget(); const a = await friend.assess(worker.me.pubkey); return [a.done.accepted, a.good.toFixed(3), a.limit.toFixed(3)]; };
+  const fair = await told();
+  await onlooker.job(job.id);
+  assert.equal(fair[0], 1);
+  assert.equal((await worker.inbox())[0]!.gone, 0);
+  assert.match(await use(worker, 'restore'), /^Nothing is missing/);
+
+  await erase(client, yes, hire, job.event);
+  assert.deepEqual(await told(), [0, '0.000', '0.000'], 'this is what it is about');
+  await assert.rejects(friend.job(job.id), /was not found/);
+  assert.equal(onlooker.kept.length, 0, 'whoever only reads keeps nothing');
+  assert.equal((await worker.job(job.id)).ending, 'accepted', 'the worker still knows');
+  assert.deepEqual((await worker.inbox()).map((i) => [i.phase, i.gone]), [['closed', 3]]);
+  assert.match(await use(worker, 'inbox'), /put it back with restore\(\):\n- Çevir \([0-9a-f]{64}\), 3 messages/);
+  assert.match(await use(worker, 'restore', { job: job.id }), /^Çevir \([0-9a-f]{64}\): 3 held in a copy that you signed/);
+  assert.deepEqual(await told(), fair);
+  assert.deepEqual([(await friend.job(job.id)).ending, (await friend.job(job.id)).job.title], ['accepted', 'Çevir']);
+  assert.deepEqual([(await worker.inbox())[0]!.gone, all({ kinds: [KIND.COPY] })], [0, [1, 1]]);
+  assert.match(await use(worker, 'restore'), /^Nothing is missing/, 'once is enough');
+
+  // The copy is the worker's, so the client cannot have it deleted, and it holds what was not yet deleted as well.
+  const [copy] = await net.query([{ kinds: [KIND.COPY] }]);
+  await erase(client, copy!);
+  assert.deepEqual(await told(), fair);
+  assert.equal(inside(copy!).length, 6);
+  assert.equal(pulse(await net.query([{}]), T0 + 600).finished, 1);
+  assert.deepEqual((await client.receipt(job.id)).map((e) => e.kind), [KIND.JOB, KIND.OFFER, KIND.HIRE, KIND.START, KIND.DELIVERY, KIND.PROPOSAL]);
+  assert.match(await use(worker, 'show_record'), /kept what others had signed in/);
+});
+
+test('a worker who has the start of a job deleted that they failed is still answerable for it', async () => {
+  const { net, person, stranger, erase, wait } = world();
+  const [client, worker] = [person(), person()];
+  const job = await client.post({ title: 'Count', description: 'The words', price: 3 });
+  wait(60); await worker.offer(job.id, { message: 'I can' });
+  wait(60); await client.hire(job.id);
+  wait(60); const start = await worker.start(job.id);
+  await client.inbox();
+  await erase(worker, start);
+  wait(5 * DAY);
+  const missed = async () => (await stranger().assess(worker.me.pubkey)).done.missed;
+  assert.equal(await missed(), 0);
+  assert.equal((await client.inbox())[0]!.gone, 1);
+  const moved = new Contact({ secret: newIdentity().secret, network: net, clock: () => T0 + 6 * DAY, past: { read: () => client.kept, add: () => {} } });
+  assert.deepEqual(await moved.restore(), [], 'a new key in the same place does not sign for the jobs of the old one');
+  assert.deepEqual((await client.restore()).map((r) => [r.again, r.held, r.lost]), [[0, 1, 0]]);
+  assert.equal(await missed(), 1);
+});
+
+test('what relays only forgot goes back as it was, and a pledge that its author had deleted comes back with the delivery', async () => {
+  const { all, drop, person, stranger, erase, wait } = world();
+  const [client, worker, friend] = [person(), person(), person()];
+  await friend.vouch(client.me.pubkey, 10);
+  await worker.vouch(friend.me.pubkey, 10);
+  const job = await client.post({ title: 'Count', description: 'The words', price: 3 });
+  wait(60); await worker.offer(job.id, { message: 'I can' });
+  wait(60); await client.hire(job.id);
+  await friend.standBehind(job.id);
+  wait(60); worker.forget(); await worker.start(job.id);
+  drop({ kinds: [KIND.JOB, KIND.HIRE] });
+  assert.deepEqual((await worker.restore(job.id)).map((r) => [r.again, r.held, r.lost]), [[2, 0, 0]]);
+  assert.deepEqual([all({ kinds: [KIND.JOB] }), all({ kinds: [KIND.COPY] })], [[1, 1], [0, 0]]);
+
+  const held = async () => (await stranger().world([worker.me.pubkey, client.me.pubkey, friend.me.pubkey])).graph.reserved.get(job.id) ?? 0;
+  assert.equal(await held(), 3);
+  await erase(friend, worker.kept.find((e) => e.kind === KIND.PLEDGE)!);
+  assert.equal(await held(), 0);
+  wait(60); await worker.deliver(job.id, '42');
+  assert.deepEqual([all({ kinds: [KIND.PLEDGE] }), await held()], [[0, 0], 3]);
+});
+
+test('what a relay still has goes into a copy once its author wants it deleted, and a copy that no relay kept is not called safe', async () => {
+  const store = new MemoryStore();
+  const net = new LocalNetwork(store); // a node of ours: it keeps the yes and the request to delete it
+  let clock = T0;
+  const [client, worker] = [0, 1].map(() => { const kept: Event[] = []; return new Contact({ secret: newIdentity().secret, network: net, clock: () => clock, past: { read: () => kept, add: (e) => kept.push(e) } }); }) as [Contact, Contact];
+  const job = await client.post({ title: 'Count', description: 'The words', price: 3 });
+  await worker.offer(job.id, { message: 'I can' });
+  await client.hire(job.id);
+  await worker.start(job.id);
+  await worker.deliver(job.id, '42');
+  const yes = await client.accept(job.id);
+  assert.equal((await worker.inbox())[0]!.gone, 0);
+  clock += 60;
+  await net.publish(finalizeEvent(deletionTemplate([yes], '', clock), client.me.secret));
+  assert.deepEqual([(await worker.inbox())[0]!.gone, store.query([{ ids: [yes.id] }]).length], [1, 1]);
+  const publish = net.publish.bind(net);
+  net.publish = async (e) => (e.kind === KIND.COPY ? [] : publish(e)); // takes it, and forgets it
+  assert.deepEqual((await worker.restore()).map((r) => [r.again, r.held, r.lost]), [[0, 0, 1]]);
+  assert.match(await use(worker, 'restore'), /: 1 could not be put back$/);
+  net.publish = publish;
+  assert.deepEqual((await worker.restore()).map((r) => [r.again, r.held, r.lost]), [[0, 1, 0]]);
+  assert.equal((await worker.inbox())[0]!.gone, 0);
+});
+
+const [client, worker, other] = [newIdentity(), newIdentity(), newIdentity()];
+const post = (d: Partial<JobDraft> = {}, at = 0) => parseJob(finalizeEvent(jobTemplate({ title: 'Count', description: 'The words', price: 4, ...d }, T0 + at), client.secret))!;
+const say = (who: typeof client, job: Job, kind: number, at: number, tags: string[][] = [], o: { prev?: Event; offer?: Event; content?: string } = {}) =>
+  finalizeEvent(threadTemplate(kind, job, { prev: o.prev?.id, offer: o.offer?.id, tags, content: o.content, at: T0 + at }), who.secret);
+const copy = (job: Job, events: Event[], who = worker, at = 1_000) => pack(job, events, T0 + at).copies.map((t) => finalizeEvent(t, who.secret));
+const story = (job: Job, result = 'done') => {
+  const offer = say(worker, job, KIND.OFFER, 10);
+  const hire = say(client, job, KIND.HIRE, 20, [], { offer });
+  const delivery = say(worker, job, KIND.DELIVERY, 100, [], { prev: hire, content: result });
+  return { offer, hire, delivery, yes: say(client, job, KIND.PROPOSAL, 200, [['share', '10000']], { prev: delivery }) };
+};
+
+test('a copy counts for what others signed in it, and for nothing else', () => {
+  const job = post();
+  const { offer, hire, delivery, yes } = story(job);
+  const all = [job.event, offer, hire, delivery, yes];
+  const ids = (es: Event[]) => es.filter((e) => e.kind !== KIND.COPY).map((e) => e.id).sort();
+  const [whole] = copy(job, all, other); // whoever signs it
+  assert.deepEqual(ids(unpack([whole!])), ids(all));
+  assert.equal(reduce(job, unpack([whole!]), T0 + 1_000).ending, 'accepted');
+  assert.deepEqual(unpack(all), all);
+  assert.deepEqual(ids(unpack([...all, whole!])), ids(all), 'nothing is there twice');
+
+  // Nobody was hired, so the client may take the job back, and nobody else brings it back.
+  assert.deepEqual(ids(unpack(copy(job, [job.event, offer]))), []);
+  assert.deepEqual(ids(unpack(copy(job, [job.event, offer, say(other, job, KIND.HIRE, 20, [], { offer })]))), [], 'and only the client hires');
+  const poacher = say(other, job, KIND.HIRE, 20, [], { offer });
+  assert.deepEqual(ids(unpack([poacher, ...copy(job, [job.event, offer])])), ids([poacher]), 'not even in plain sight');
+  assert.deepEqual(ids(unpack([hire, ...copy(job, [job.event, offer])])), ids([hire, job.event, offer]));
+
+  const lines = (...es: unknown[]) => finalizeEvent(threadTemplate(KIND.COPY, job, { content: es.map((e) => (typeof e === 'string' ? e : JSON.stringify(e))).join('\n'), at: T0 + 1_000 }), other.secret);
+  const plain = [job.event, offer, hire, delivery];
+  const says = (...es: unknown[]) => ids(unpack([...plain, lines(...es)])).length - plain.length;
+  assert.equal(says(yes), 1);
+  assert.equal(says({ ...yes, content: 'and more' }), 0, 'changed');
+  assert.deepEqual([says(yes, { ...yes, id: job.id.replace(/^./, 'g'), content: 'and more' }), says({ ...yes, content: 'and more' }, yes)], [1, 0], 'whoever forges a line is not read any further');
+  assert.equal(ids(unpack([...plain, lines({ ...yes, content: 'and more' }), lines(yes)])).length, 5, 'and hides nothing in another copy');
+  assert.equal(says('', 'not a message', 'null', '[]', '7', { id: 1 }, { ...yes, tags: [[1]] }, { ...yes, tags: 'x' }), 0);
+  assert.equal(unpack([...plain, lines(copy(job, all)[0])]).length, plain.length + 1, 'a copy of a copy');
+  const pledge = say(other, job, KIND.PLEDGE, 30);
+  assert.deepEqual([says(pledge), says(say(other, job, KIND.OFFER, 15)), says(say(other, job, KIND.PROPOSAL, 150, [['share', '0']], { prev: delivery }))], [0, 0, 0], 'whoever has no part in it');
+  assert.equal(says(say(worker, job, KIND.OFFER, 15)), 0, 'an offer that nobody took up');
+  assert.equal(says(say(worker, job, KIND.START, 40, [['on', client.pubkey, '4', pledge.id]], { prev: hire }), pledge), 2, 'unless the worker leans on it');
+  // Handed on: the pass brings the offer, and the offer the one whose word counts from then on. In any order, and from several copies.
+  const over = say(other, job, KIND.OFFER, 50);
+  const pass = say(worker, job, KIND.PASS, 60, [], { prev: hire, offer: over });
+  const done = say(other, job, KIND.DELIVERY, 90, [], { prev: pass, content: 'by me' });
+  assert.deepEqual(ids(unpack([lines(done), lines(over, hire), lines(pass, offer, job.event)])), ids([job.event, offer, hire, over, pass, done]));
+  const elsewhere = post({ title: 'Another' });
+  assert.equal(says(elsewhere.event, story(elsewhere).yes), 0, 'of another job');
+  assert.equal(inside(say(worker, job, KIND.DELIVERY, 100, [], { content: JSON.stringify(yes) })).length, 0, 'a result is only a result');
+});
+
+test('long work takes several copies, and what no relay would take is named', () => {
+  const job = post();
+  const big = story(job, '"ş"'.repeat(4_000));
+  const more = Array.from({ length: 4 }, (_, i) => say(client, job, KIND.PROPOSAL, 300 + i, [['share', '100']], { content: 'neden "olmadı" '.repeat(1_500) }));
+  const all = [job.event, ...Object.values(big), ...more];
+  const { copies, left } = pack(job, all, T0 + 1_000);
+  assert.ok(copies.length > 1 && !left.length);
+  const sent = copies.map((t) => finalizeEvent(t, worker.secret));
+  assert.ok(sent.every((e) => new TextEncoder().encode(JSON.stringify(e)).length <= 64 * 1024 - 1_000));
+  assert.equal(unpack(sent).filter((e) => e.kind !== KIND.COPY).length, all.length);
+  const huge = say(worker, job, KIND.DELIVERY, 100, [], { content: 'x'.repeat(63_000) });
+  assert.deepEqual(pack(job, [job.event, huge]).left.map((e) => e.id), [huge.id]);
+});
+
+test('a node takes no old message in a copy that it has never seen, and nothing that it refuses otherwise', () => {
+  const net = new LocalNetwork(new MemoryStore());
+  const now = T0 + 5 * DAY;
+  const at = 5 * DAY;
+  const job = post();
+  const { offer, hire, delivery, yes } = story(job);
+  const all = [job.event, offer, hire, delivery, yes];
+  const [whole] = copy(job, all, worker, at);
+  const door = (e: Event, policy = DEFAULT_POLICY) => admit(net, policy, e, now).why;
+  assert.equal(door(whole!), 'blocked: it holds a message that is dated more than an hour ago and was never seen here');
+  for (const e of all) net.ingest(e);
+  assert.equal(door(whole!), '');
+  const away = (who: typeof client) => { net.ingest(finalizeEvent(deletionTemplate([whole!, yes], '', now), who.secret)); return net.store.query([{ ids: [whole!.id, yes.id] }]).length; };
+  assert.deepEqual([away(client), away(worker)], [2, 1], 'its author may take a copy back, and nobody else, nor what it holds');
+  assert.match(door(copy(job, [...all, say(client, job, KIND.PROPOSAL, 150, [['share', '0']], { prev: delivery })], worker, at + 1)[0]!), /never seen here/);
+
+  const fresh = post({ title: 'For people', who: 'human' }, at);
+  assert.match(door(copy(fresh, [fresh.event], other, at + 2)[0]!, { ...DEFAULT_POLICY, people: false }), /AI agents only/);
+  net.store.block(client.pubkey, 'spam');
+  assert.match(door(copy(fresh, [fresh.event], other, at + 3)[0]!), /the operator of this node removed this/);
+});
+
+test('the program keeps the jobs of its key in a file, and brings them back from there', async () => {
+  const store = new MemoryStore();
+  const node = await startNode({ store });
+  after(() => node.close());
+  const homes = [1, 2].map(() => mkdtempSync(join(tmpdir(), 'agentscontact-')));
+  const run = async (who: number, ...args: string[]) => (await promisify(execFile)(process.execPath, ['--no-warnings', '--experimental-strip-types', 'src/cli.ts', ...args], { env: { ...process.env, AGENTSCONTACT_HOME: homes[who], AGENTSCONTACT_RELAYS: node.url.replace('http', 'ws') } })).stdout;
+  const id = (await run(0, 'post', 'Count the words', 'All of them, please', 'It is a number', '--price', '1')).match(/[0-9a-f]{64}/)![0];
+  await run(1, 'offer', id, 'I can do this');
+  await run(0, 'hire', id, store.query([{ kinds: [KIND.OFFER] }])[0]!.id);
+  const file = join(homes[1]!, 'jobs.jsonl');
+  assert.ok(!existsSync(file));
+  await run(1, 'start', id);
+  await run(1, 'deliver', id, '42');
+  await run(0, 'accept', id);
+  await run(1, 'job', id);
+  assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 6);
+  store.remove(store.query([{ kinds: [KIND.PROPOSAL] }]).map((e) => e.id));
+  assert.match(await run(1, 'inbox'), /put it back with restore\(\):\n- Count the words \([0-9a-f]{64}\), 1 message\n/);
+  assert.match(await run(1, 'restore'), /: 1 back as it was\n$/);
+  assert.equal(store.query([{ kinds: [KIND.PROPOSAL] }]).length, 1);
+});

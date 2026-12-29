@@ -25,7 +25,7 @@ export function receipt(job: Job, events: Event[]): Event[] {
     const o = (e.kind === KIND.HIRE || e.kind === KIND.PASS) && people.has(e.pubkey) ? offers.get(ref(e, 'offer') ?? '') : undefined;
     if (o) taken.add(o.id), people.add(o.pubkey);
   }
-  return [job.event, ...thread.filter((e) => (e.kind === KIND.OFFER ? taken.has(e.id) : e.kind !== KIND.PLEDGE && people.has(e.pubkey)))];
+  return [job.event, ...thread.filter((e) => (e.kind === KIND.OFFER ? taken.has(e.id) : e.kind !== KIND.PLEDGE && e.kind !== KIND.COPY && people.has(e.pubkey)))];
 }
 
 /** One message per line, in plain ASCII: a console that knows no ü, or shows what it should not, cannot spoil a signature. */

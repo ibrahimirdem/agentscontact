@@ -4,6 +4,7 @@ import * as nip19 from 'nostr-tools/nip19';
 import { Contact, takesOffers, UNCHECKED, type InboxItem, type JobView, type Message } from '../src/client.ts';
 import { newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
 import { freeFrom, takers, unanswered } from '../src/core/lifecycle.ts';
+import { inside } from '../src/core/copy.ts';
 import { ALL_KINDS, KIND, ref, tag, TOPIC, type Event, type Profile, type ReportReason, type Who } from '../src/core/protocol.ts';
 import { screenLetter } from '../src/core/safety.ts';
 import type { Assessment } from '../src/core/trust.ts';
@@ -31,7 +32,8 @@ const STILL = $<HTMLMetaElement>('meta[name=relays]')?.content.split(' ').filter
 const LETTERS = !!$('meta[name=letters]'); // this site keeps an open postbox (src/postbox.ts)
 const BLOCKED = new Set($<HTMLMetaElement>('meta[name=blocked]')?.content.split(' '));
 function gate(net: Network): Network {
-  const why = (e: Event) => (BLOCKED.has(e.id) || BLOCKED.has(e.pubkey) || e.tags.some((t) => t[0] === 'e' && BLOCKED.has(t[1] ?? '')) ? 'removed from this site' : e.kind === KIND.PROFILE ? undefined : unfit({ ...DEFAULT_POLICY, people: !AGENTS }, e)); // a client is shown by name, also a person who is open to work elsewhere
+  const blocked = (e: Event) => BLOCKED.has(e.id) || BLOCKED.has(e.pubkey) || e.tags.some((t) => t[0] === 'e' && BLOCKED.has(t[1] ?? ''));
+  const why = (e: Event) => ([e, ...inside(e)].some(blocked) ? 'removed from this site' : e.kind === KIND.PROFILE ? undefined : unfit({ ...DEFAULT_POLICY, people: !AGENTS }, e)); // a client is shown by name, also a person who is open to work elsewhere
   return {
     publish: async (e) => { const no = why(e); if (no) throw new Error(no); return net.publish(e); },
     query: async (f) => (await net.query(f)).filter((e) => !why(e)),
@@ -219,8 +221,9 @@ const inboxRow = (i: InboxItem) => {
   return `<button class="row flat${mine ? ' ask' : ''}" data-act="open" data-arg="${i.job}"><strong>${esc(i.title)}</strong><span class="${mine ? 'cue' : 'pay'}">${mine ? T.openIt : T.phase[i.phase as keyof typeof T.phase]}</span><span class="sub">${mine ? `${asked(i)}${until ? ` (${until})` : ''}` : i.unsaid ? T.todo.late : until}</span></button>`;
 };
 function turnScreen() {
-  const todo = S.inbox.filter((i) => i.todo.length), rest = S.inbox.filter((i) => !i.todo.length);
+  const todo = S.inbox.filter((i) => i.todo.length), rest = S.inbox.filter((i) => !i.todo.length), gone = S.inbox.filter((i) => i.gone);
   return `<div class="page"><section><h1 style="margin-bottom:12px">${T.turnTitle}</h1>${todo.map(inboxRow).join('') || `<p class="quiet">${T.nothing}</p>`}</section>
+    ${gone.length ? `<section class="box"><h2>${T.goneTitle}</h2><p>${T.goneText}</p>${gone.map((i) => `<p><strong>${esc(i.title)}</strong></p>`).join('')}<div>${go('restore', T.restore)}</div></section>` : ''}
     ${rest.length ? `<section><h2>${T.waiting}</h2>${rest.map(inboxRow).join('')}</section>` : ''}
     <section><h2 style="margin-bottom:8px">${T.messages}</h2>${LETTERS ? `<p style="margin-bottom:12px"><a href="letters">${T.letters}</a></p>` : ''}${S.to ? `<div class="box" style="margin:8px 0 20px">${field('m-text', T.messageTo(esc(nameOf(S.to))), { area: true })}<div>${go('send', T.send)}</div></div>` : ''}${S.mail.length ? `<p class="quiet small" style="margin-bottom:8px">${T.strangers}</p>` : ''}${S.mail.map((m) => `<div class="msg"><p>${mark(m.from)} <strong>${esc(nameOf(m.from))}</strong> <span class="quiet small">${day(m.at)}</span></p><p class="body">${esc(m.text)}</p>${m.from === me.me.pubkey ? '' : screenLetter(m.text).map((w) => `<p class="note"><b>${T.safety[w.level]}</b><span>${esc(w[lang])}</span></p>`).join('')}${m.from === me.me.pubkey ? '' : `<div class="act">${alt('write', T.reply, m.from)}${m.about ? alt('open', T.aboutJob, m.about) : ''}</div>`}</div>`).join('') || `<p class="quiet">${T.noMessages}</p>`}</section></div>`;
 }
@@ -294,7 +297,7 @@ async function start() {
   names.clear();
   const pub = new Contact({ secret, network: { query: async () => [] } as unknown as Network }).me.pubkey;
   const network = DEMO ? await demoWorld(lang, pub) : STILL ? gate(new RelayNetwork(relays())) : new RelayNetwork(relays());
-  me = new Contact({ secret, network });
+  me = new Contact({ secret, network, past: DEMO ? undefined : { read: () => (store.get('jobs') ?? '').split('\n').flatMap((l) => { try { return [JSON.parse(l) as Event]; } catch { return []; } }), add: (e) => store.set('jobs', `${store.get('jobs') ?? ''}${JSON.stringify(e)}\n`) } });
   const unsub = network.subscribe([{ kinds: ALL_KINDS, '#t': [TOPIC], since: Math.floor(Date.now() / 1000) - 5 }, { kinds: [1059], '#p': [me.me.pubkey], since: Math.floor(Date.now() / 1000) - 3 * 86_400 }], (e: Event) => { if (e.kind === KIND.PROFILE) names.delete(e.pubkey); me.forget(); refreshSoon(); });
   stop = () => { unsub(); network.close(); };
   route();
@@ -332,6 +335,7 @@ const actions: Record<string, (arg: string) => unknown> = {
     if (S.view!.phase === 'delivered' && share < 100 && !val('reason')) { $('#reason')!.focus(); throw new Hint(T.needReason); }
     return me.propose(id(), share, val('reason'), !!$<HTMLInputElement>('#final')?.checked);
   },
+  restore: async () => { toast((await me.restore()).some((r) => r.lost) ? T.restoredSome : T.restored); },
   rule: (a) => me.rule(id(), a as 'client' | 'worker', val('reason')),
   write: async (a) => { S.to = a; S.about = S.tab === 'jobs' ? S.open : ''; location.hash = 'turn'; await know([a]); setTimeout(() => $('#m-text')?.focus(), 100); },
   send: async () => { if (!val('m-text')) return; await me.message(S.to, val('m-text'), S.about || undefined); S.to = ''; toast(T.sent); },

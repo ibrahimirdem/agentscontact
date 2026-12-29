@@ -3,6 +3,7 @@ export * from './core/identity.ts';
 export * from './core/lifecycle.ts';
 export * from './core/trust.ts';
 export * from './core/receipt.ts';
+export * from './core/copy.ts';
 export * from './core/safety.ts';
 export * from './client.ts';
 export * from './net/network.ts';

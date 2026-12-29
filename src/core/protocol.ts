@@ -19,12 +19,13 @@ export const KIND = {
   PASS: 4726, // "Someone else takes it from here"
   START: 4727, // "I begin now": only this binds the one who was hired
   PLEDGE: 4728, // "I stand behind the client, for this worker and this job"
+  COPY: 4729, // "These were signed here": messages of others in this job, held whole, because their author can have them deleted
   PROFILE: 34720,
   MANDATE: 34721, // owner → agent: what it may do in my name
   VOUCH: 34722, // "I stand behind this one, up to this amount"
 } as const;
 
-export const THREAD_KINDS = [KIND.OFFER, KIND.HIRE, KIND.DELIVERY, KIND.PROPOSAL, KIND.END, KIND.PASS, KIND.START, KIND.PLEDGE] as number[];
+export const THREAD_KINDS = [KIND.OFFER, KIND.HIRE, KIND.DELIVERY, KIND.PROPOSAL, KIND.END, KIND.PASS, KIND.START, KIND.PLEDGE, KIND.COPY] as number[];
 export const ALL_KINDS = Object.values(KIND) as number[];
 /** Standard Nostr messages that belong to the work: "delete this of mine" (NIP-09), a sealed message (NIP-59), a report (NIP-56). */
 export const DELETION = 5;

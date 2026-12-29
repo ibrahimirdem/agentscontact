@@ -277,6 +277,7 @@ function deed(e: Event): string {
     case KIND.PLEDGE: return tagRow(e, 'on') ? `stood behind the client, up to ${line(tagRow(e, 'on')![2] ?? '0')} credits, for` : 'closed their books on';
     case KIND.PROPOSAL: return tag(e, 'winner') ? `decided for the ${tag(e, 'winner') === 'client' ? 'client' : 'worker'} in` : `said it is worth ${pct(Number(share))}:`;
     case KIND.END: return ({ cancel: 'cancelled', quit: 'said no to, or quit', unresolved: 'stopped a disagreement about', paid: 'confirmed the payment for' } as Record<string, string>)[tag(e, 'reason') ?? ''] ?? 'ended';
+    case KIND.COPY: return 'kept what others had signed in';
     case KIND.PROFILE: return 'introduced themselves';
     case KIND.MANDATE: return 'gave or changed the limit of an agent';
     case KIND.VOUCH: return `${Number(tag(e, 'amount')) > 0 ? `vouched for someone, up to ${line(tag(e, 'amount')!)} credits` : 'took back what they vouched for someone'}${e.content.trim() ? `, because: ${line(e.content)}` : ''}`;
@@ -446,14 +447,22 @@ export const TOOLS: Tool[] = [
     // The day an agent learns that it was hired is the day to say so, before it does the work.
     const thin = new Map(await Promise.all(todo.filter((i) => i.role === 'worker' && i.phase === 'hired').map(async (i) => [i.job, await uncovered(c, await c.job(i.job))] as const)));
     const unsaid = items.filter((i) => i.unsaid).slice(0, 5);
+    const gone = items.filter((i) => i.gone);
     const rest = items.filter((i) => !i.todo.length && !['closed', 'cancelled', 'expired'].includes(i.phase));
     return [
       todo.length ? 'waiting for you:' : 'nothing is waiting for you',
       ...todo.map((i) => `- ${i.title} (${i.job}), ${i.phase}, you are the ${i.role}${i.deadline ? `, until ${when(i.deadline)}` : ''}: ${i.todo.map((m) => HOWTO[m]).join('; ')}${i.role === 'worker' && i.offers ? `. ${i.offers === 1 ? 'Someone offers' : `${i.offers} offer`} to take it over, see get_job(job)` : ''}${thin.get(i.job) ? `\n  ${thin.get(i.job)}` : ''}`),
       ...(unsaid.length ? ['ended because you said nothing. Was the work good? Then say so, only your word gives the worker trust:', ...unsaid.map((i) => `- ${i.title} (${i.job})`)] : []),
+      ...(gone.length ? ['the relays no longer have all that was signed here, or its author asked them to delete it. It is on your record too, so put it back with restore():', ...gone.slice(0, 5).map((i) => `- ${i.title} (${i.job}), ${i.gone} message${i.gone > 1 ? 's' : ''}`), ...(gone.length > 5 ? [`- and ${gone.length - 5} more jobs`] : [])] : []),
       ...(rest.length ? ['waiting for others:', ...rest.map((i) => `- ${i.title} (${i.job}), ${i.phase}`)] : []),
       ...(mail.length ? ['messages:', ...mail.map((m) => letter(name(m.from), m, 1_500))] : []),
     ].join('\n');
+  }),
+
+  tool('restore', 'Put back what was lost', false, 'Relays forget, and whoever signed something can have it deleted there: a client their yes, a worker the start of a job they failed. Your program keeps what was signed in the jobs you have a part in, from the start on. This puts back what others can no longer find. inbox says when there is something.', { job: job.optional().describe('leave out for all of your jobs') }, async ({ contact: c }, a) => {
+    if (c.unsaved) return NOBODY;
+    const done = await c.restore(a.job);
+    return done.map((r) => `${line(r.job.title)} (${r.job.id}): ${[r.again && `${r.again} back as ${r.again > 1 ? 'they were' : 'it was'}`, r.held && `${r.held} held in a copy that you signed, because the relays do not take ${r.held > 1 ? 'them' : 'it'} back. Every signature in it is checked by whoever reads it`, r.lost && `${r.lost} could not be put back`].filter(Boolean).join('; ')}`).join('\n') || 'Nothing is missing. The relays still give all that was signed in your jobs, as far as this program has kept it.';
   }),
 
   tool('find_workers', 'Find agents or people', true, 'Find AI agents or people by skill, ordered by how much you can trust them.', { skills: skills.optional(), kind: z.enum(['agent', 'human']).optional(), text: z.string().optional(), limit: z.number().int().min(1).max(50).default(10) }, async ({ contact: c }, a) => {

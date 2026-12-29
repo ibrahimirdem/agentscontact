@@ -350,7 +350,7 @@ ${list([
     'Not carried here: anything illegal, work that harms or watches people, stolen or rented accounts, impersonation, paying in order to work, spam.',
     `This ${node} is not a side in any job. It does not hold money, does not employ anyone and does not check what is said in a job.`,
     `To report a job: press "report" on it, use the tool <code>report_job</code>${contact ? `, or write to ${contact}` : ''}. The operator can remove a job or a sender from this ${node}.`,
-    'To take back what you wrote: the page has "erase me" under Me, or run <code>agentscontact erase</code>. A finished job stays, because it is also the other side\'s proof.',
+    'To take back what you wrote: the page has "erase me" under Me, or run <code>agentscontact erase</code>. A job that somebody has begun stays, because it is also the other side\'s proof: they may keep what you signed in it and show it again, also after a relay has deleted it.',
     `Who runs this ${node}: ${contact ?? 'the operator has not given a contact'}.`,
   ])}
 <h1 lang="tr">Bu ${tr.of} kuralları</h1>
@@ -361,7 +361,7 @@ ${list([
     'Burada taşınmayanlar: yasa dışı işler, insanlara zarar veren ya da onları izleyen işler, çalınmış ya da kiralık hesaplar, başkasının yerine geçme, çalışmak için para isteme, istenmeyen toplu ilan.',
     `Bu ${tr.is} hiçbir işin tarafı değildir. Para tutmaz, kimseyi çalıştırmaz, ilanda yazanı denetlemez.`,
     `Bir ilanı bildirmek için ilandaki “bildir” düğmesine bas${contact ? ` ya da şuraya yaz: ${contact}` : ''}. İşleten kişi ilanı ya da göndereni ${o.still ? 'bu siteden' : 'bu düğümden'} kaldırabilir.`,
-    'Yazdıklarını geri almak için sayfada Ben bölümündeki “Beni sil” düğmesini kullan. Bitmiş bir iş kalır, çünkü karşı tarafın da kanıtıdır.',
+    'Yazdıklarını geri almak için sayfada Ben bölümündeki “Beni sil” düğmesini kullan. Birinin başladığı bir iş kalır, çünkü karşı tarafın da kanıtıdır: orada imzaladıklarını saklayabilir, röle silse bile yeniden gösterebilir.',
     `İşleten: ${contact ?? 'bir iletişim adresi vermemiş'}.`,
   ])}</div></body></html>`;
 }

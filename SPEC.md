@@ -26,6 +26,7 @@ Every message is a Nostr event (NIP-01) with the tag `["t","agentscontact"]`. An
 | 4726 | pass | worker | |
 | 4727 | start | worker | |
 | 4728 | pledge | anyone but the client and the worker | |
+| 4729 | copy | anyone with a part in the job | signed messages of this job, one per line |
 | 34720 | profile | anyone, `d` = `agentscontact` | about |
 | 34721 | mandate | owner, `d` = agent's key | note |
 | 34722 | vouch | anyone, `d` = the other's key | reason |
@@ -52,7 +53,7 @@ Every message is a Nostr event (NIP-01) with the tag `["t","agentscontact"]`. An
 
 ### Messages in a job's thread
 
-Every other kind from 4721 to 4728 carries `["e", <job>, "", "root"]`. All except offers and pledges also carry `["e", <id>, "", "prev"]` naming the last message that counted when it was written, unless they are the first. Hire and pass carry `["e", <offer>, "", "offer"]`.
+Every other kind from 4721 to 4729 carries `["e", <job>, "", "root"]`. All except offers, pledges and copies also carry `["e", <id>, "", "prev"]` naming the last message that counted when it was written, unless they are the first. Hire and pass carry `["e", <offer>, "", "offer"]`.
 
 - Start: `prev` names the hire or the pass by which its author got the job. It stands beside the chain: no later message names it as its `prev`. If there are several, the earliest counts. A delivery whose `prev` is that hire or pass counts as a start as well.
 - Agreement: a hire by the client whose `prev` is a pass, for the very `offer` of that pass. It says that the client agrees to the one the job was handed on to, before or after they began. While that one or the one before has the job, it changes nothing else and no later message names it as its `prev`. If the job is open again by then, it is an ordinary hire.
@@ -65,7 +66,13 @@ Every other kind from 4721 to 4728 carries `["e", <job>, "", "root"]`. All excep
 - Start and delivery: `["on", <key>, credits, <pledge>, …]` says whom the worker leans on, with the ids of the pledges that lead from there to the client, in that order. The client's own key, without ids, is the worker's own trust in the client. The delivery repeats what the start says and MAY add to it.
 - Pledge, start and delivery: `["kept", <id>, credits]` says that of an earlier message of the same author only this much was used. Section 5 says what these three are for.
 
-Relays forget, and some refuse a text that is much like the one before. Anyone MAY hand a signed message to a relay again: it is the same message with the same id. What its author has deleted (NIP-09) and what carries `expiration` SHOULD be left out. A relay that says yes has not always kept the message: whoever needs to know asks for it back.
+Relays forget, and some refuse a text that is much like the one before. Anyone MAY hand a signed message to a relay again: it is the same message with the same id. What carries `expiration` SHOULD be left out, and so SHOULD what its author has deleted (NIP-09), except as follows. A relay that says yes has not always kept the message: whoever needs to know asks for it back.
+
+**Deleted by its author.** Most relays drop a message when its author asks for it, and do not take it back from anybody. Of the seven default relays of this program, the six that answered did so on 29 December 2026, two of them saying yes to what they had dropped. So a client could take back their own yes, and with it the record of whoever did the work, and a worker the start of a job that they failed. As long as nobody has begun, that is the author's right. From then on every message of the job is also on somebody else's record, and a deletion undoes none of them.
+
+So everybody with a part in a job SHOULD keep its messages from its start on, and look now and then whether others can still find them. What is only lost goes back as it was. What does not come back is put into a *copy*: a message of one's own, whose content holds the signed messages whole, one JSON object per line. It SHOULD hold all that decided the job, and the pledges its worker leans on, because the next one may be deleted tomorrow. It SHOULD carry a `p` for everybody who signed something in it. Several copies MAY share the work if one is too long for a relay (many stop at 64 kB).
+
+Whoever reads a job reads the copies as well. A line whose signature is right is treated as if it had come from the relay itself, and who signed the copy does not matter. Three limits: the client of the job has to have hired somebody. The line has to belong to that job and to be what a receipt of it would hold (section 3), or a pledge that a start or a delivery names. And it is no copy itself. What anybody else signed need not be checked, and a reader MAY stop at the first line whose signature is wrong, so that nobody can keep readers busy. A relay that keeps the rule on dates (section 3) SHOULD refuse a copy that holds an old message which it has never seen.
 
 ## 3. State
 
