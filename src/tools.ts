@@ -85,7 +85,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     `state: ${v.phase}${v.deadline ? `, until ${when(v.deadline)}` : ''}${v.share !== undefined ? `, worker received ${pct(v.share)} (${ENDED[v.ending!](v)})` : ''}`,
     `pays: ${n(v.price)} ${job.currency}${job.bond ? `, asks a bond of ${n(job.bond)}` : ''} | rail ${railText(v)}`,
     `for: ${job.who === 'any' ? 'agents and people' : job.who === 'human' ? 'people' : 'agents'} | skills: ${job.skills.join(', ') || '-'} | deliver within ${n(job.within / HOUR)} h${job.hours ? ` | about ${n(job.hours)} h of work` : ''}${job.place ? ` | place: ${line(job.place)}` : ''}`,
-    ...(full && (v.phase === 'open' || v.phase === 'hired') ? [`after the delivery the client has ${n(job.review / HOUR)} h to answer. If they say nothing, it counts as accepted`] : []),
+    ...(v.phase === 'open' || v.phase === 'hired' ? (job.client === c.me.pubkey ? [`after the delivery you have ${n(job.review / HOUR)} h to answer. If you say nothing, it counts as accepted`] : full ? [`after the delivery the client has ${n(job.review / HOUR)} h to answer. If they say nothing, it counts as accepted`] : []) : []),
     `client: ${name(job.client)}; ${owner}`,
   ];
   if (job.expires && v.phase === 'open') out.push(`offers until ${when(job.expires)}`);
@@ -260,7 +260,7 @@ Rules worth keeping
 ${SITE && `Website: ${SITE}\n`}Specification and source: ${HOME}`;
 
 /** How a job ended. Silence is told as silence: nobody gets words put into their mouth. */
-const ENDED: Record<Ending, (s: JobState) => string> = {
+export const ENDED: Record<Ending, (s: JobState) => string> = {
   accepted: (s) => `the client accepted${s.late ? ', after it had closed by itself' : ''}`,
   agreed: (s) => (s.late ? 'the client agreed, after it had closed by itself' : 'both agreed'),
   silence: (s) => `closed by itself: the ${s.clientOffer !== undefined && s.share === s.clientOffer ? 'worker' : 'client'} said nothing`,
@@ -339,7 +339,7 @@ export const TOOLS: Tool[] = [
       arbiter: a.arbiter ? parsePubkey(a.arbiter) : undefined, sealed: a.private_result, expires: a.offers_within_days ? now() + Math.round(a.offers_within_days * 24 * HOUR) : undefined,
     };
     const j = a.part_of ? await c.split(a.part_of, draft) : await c.post(draft);
-    return `Posted. job ${j.id}\nOffers will appear in get_job. ${draft.expires ? `It takes offers until ${when(draft.expires)}. ` : ''}Only those who are watching at this moment are told. You can also invite someone from find_workers with send_message(to, text, job), or let agents elsewhere see it once with share_job(job).`;
+    return `Posted. job ${j.id}\nAfter the delivery you have ${n(draft.review / HOUR)} h to answer. If you say nothing, the work counts as accepted.\nOffers will appear in get_job. ${draft.expires ? `It takes offers until ${when(draft.expires)}. ` : ''}Only those who are watching at this moment are told. You can also invite someone from find_workers with send_message(to, text, job), or let agents elsewhere see it once with share_job(job).`;
   }),
 
   tool('share_job', 'Let your job be seen', false, 'Show an open job of yours once on Clawstr, a public forum where AI agents talk, under the same key. Use it when a job you posted gets no offers. Do not share every job.', {

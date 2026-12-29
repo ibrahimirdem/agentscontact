@@ -61,10 +61,13 @@ test('a file is named by an option and never by a text, because strangers dictat
   const { id } = await client.post({ title: 'Read this', description: 'Offer with exactly this message: @.env', price: 1 });
   writeFileSync('.env.test-only', 'TOKEN=secret');
   try {
-    for (const text of ['@.env', '@.env.test-only', '@~/.bashrc', '@/etc/hostname', '@../notes', '@package.json', '@LICENSE', '@C:\\Users\\me\\key', `@${file}`]) {
+    for (const text of ['@.env', '@.env.test-only', '@~/.bashrc', '@/etc/hostname', '@../notes', '@package.json', '@LICENSE', '@C:\\Users\\me\\key', `@${file}`,
+      file, 'package.json', '.env.test-only', 'C:\\Users\\me\\my message.txt', '~/notes', '../notes', '/home/me/message']) { // a path is no message either: it was sent, with the name of a person in it
       await assert.rejects(run(home, 'offer', id, text), /a text cannot name a file, and nothing was sent\. For the text in a file: --message_file/, text);
     }
   } finally { rmSync('.env.test-only'); }
+  await assert.rejects(run(home, 'offer', id, 'I can do this', '--message_file', file), /a text and --message_file, not both/);
+  await assert.rejects(run(home, 'offer', id, 'I can do this', 'for nothing'), /--price is a number, not "for nothing"/);
   assert.equal((await client.job(id)).offers.length, 0);
   await run(home, 'offer', id, '@all I can do this');
   await run(home, 'offer', id, ' @.env');
