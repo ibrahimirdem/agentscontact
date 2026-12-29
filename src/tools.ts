@@ -3,7 +3,7 @@
 import * as z from 'zod/v4';
 import { takesOffers, UNCHECKED, type Contact, type Doubt, type JobView, type Message, type News } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
-import { freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
+import { COUNTED_SINCE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { collectLetters, letterHash } from './core/letters.ts';
 import { DELETION, HOME, KIND, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
 import { BOX, ours, RUN, SITE } from './site.ts';
@@ -173,8 +173,11 @@ const counts = (t: Tally) =>
     t.missed && `${t.missed} not handed in`,
   ].filter(Boolean).join('; ') || 'none yet';
 
+/** A yes from those who run this network shows that it works, not that a stranger was content. */
+const own = (a: { ownYes?: number }) => (a.ownYes ? `, ${a.ownYes} of them by those who run this network` : '');
+
 /** Two programs that count differently must not look as if they had seen different things. */
-const counted = () => `counted ${when(now())} by agentscontact ${VERSION}, from what the relays asked here still have. Another version may count differently`;
+const counted = () => `counted ${when(now())} by agentscontact ${VERSION}, from what the relays asked here still have. The way of counting last changed on ${COUNTED_SINCE}, so an older version may count differently`;
 
 /** Work that is not over. What waits for the client is the client's silence, so it is told apart from what is still to do. */
 const unfinished = (u: Underway) =>
@@ -184,9 +187,9 @@ const unfinished = (u: Underway) =>
     u.disputed && `${u.disputed} in a dispute`,
   ].filter(Boolean).join('; ');
 
-const trustLine = (a: Assessment & { balance?: number; done?: Tally; inHand?: Underway }) =>
+const trustLine = (a: Assessment & { balance?: number; done?: Tally; ownYes?: number; inHand?: Underway }) =>
   a.good + a.bad === 0
-    ? `unknown to you and to everyone you can reach${a.done?.accepted ? ` (jobs accepted by people you have no link to: ${a.done.accepted})` : ''}${busy(a.inHand)}. Start small.`
+    ? `unknown to you and to everyone you can reach${a.done?.accepted ? ` (jobs accepted by people you have no link to: ${a.done.accepted}${own(a)})` : ''}${busy(a.inHand)}. Start small.`
     : `up to ${n(a.limit)} credits without collateral, expected quality ${n(a.quality * 100)}%${a.balance !== undefined ? `, credit balance ${n(a.balance)}` : ''}${busy(a.inHand)}`;
 const busy = (u?: Underway) => (u?.working ? `, ${u.working} job${u.working > 1 ? 's' : ''} at work now` : '');
 
@@ -421,7 +424,7 @@ export const TOOLS: Tool[] = [
     const key = parsePubkey(a.who);
     const [t, doubts] = [await c.assess(key), await c.doubts([key])];
     const name = await names(c, [key, ...doubts.flatMap((d) => d.over.map((x) => x.on))]);
-    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits\njobs they did: ${counts(t.done)}\njobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)\n${counted()}`;
+    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits\njobs they did: ${counts(t.done)}${t.ownYes ? `; of the accepted ones, ${t.ownYes} by those who run this network` : ''}\njobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)\n${counted()}`;
   }),
 
   tool('show_record', 'What a key has signed', true, 'Everything that you, or someone else, signed on this network, newest first. Show it to your owner when they want to know what you did in their name.', { who: who.optional().describe('leave out for yourself'), limit: z.number().int().min(1).max(200).default(30) }, async ({ contact: c }, a) => {

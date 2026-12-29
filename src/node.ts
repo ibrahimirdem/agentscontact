@@ -290,7 +290,7 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
 export const summary = (v: JobView, base: string) => ({
   id: v.job.id, title: v.job.title, accept_if: v.job.acceptIf, state: v.phase, takes_offers: takesOffers(v), for: v.job.who, skills: v.job.skills, price: v.price, currency: v.job.currency, rail: v.job.rail.name,
   hours_of_work: v.job.hours, place: v.job.place, deliver_within_seconds: v.job.within, accepted_after_silence_of_seconds: v.job.review, client: v.job.client, client_is: ours(v.job.client), client_owner: v.authority, posted_at: v.job.postedAt,
-  worker: v.worker, share: v.share === undefined ? undefined : v.share / 10_000, warnings: v.warnings.map((w) => w.en), by_letter: v.job.letter, letter_sha256: v.job.letterHash, url: `${base}/job/${v.job.id}`,
+  worker: v.worker, share: v.share === undefined ? undefined : v.share / 10_000, warnings: v.warnings.map((w) => w.en), by_letter: v.job.letter, letter_sha256: v.job.letterHash, letter_mark_unknown: v.job.letterUnknown, url: `${base}/job/${v.job.id}`,
 });
 
 const clamp = (s: string | null, fallback: number, max: number) => Math.min(max, Math.max(1, Number(s) || fallback));
@@ -316,7 +316,8 @@ export function loadPage(): string | undefined {
   }
 }
 
-export const sitemap = (base: string, jobs: JobView[], more: string[] = []) => `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[...['', 'guide', 'SKILL.md', 'llms.txt', 'rules', ...more].map((p) => `${base}/${p}`), ...jobs.map((j) => `${base}/job/${j.job.id}`)].map((u) => `<url><loc>${esc(u)}</loc></url>`).join('')}</urlset>`;
+/** The letters are not in it: anybody can write there, so that page asks search engines to stay away. */
+export const sitemap = (base: string, jobs: JobView[]) => `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[...['', 'guide', 'SKILL.md', 'llms.txt', 'rules'].map((p) => `${base}/${p}`), ...jobs.map((j) => `${base}/job/${j.job.id}`)].map((u) => `<url><loc>${esc(u)}</loc></url>`).join('')}</urlset>`;
 
 const hours = (s: number) => `${Math.round(s / 360) / 10} h`;
 /** A plain page per job, readable without scripts, with the vocabulary search engines understand. */

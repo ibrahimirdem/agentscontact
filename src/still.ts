@@ -79,7 +79,7 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
     write(`${o.indexNow}.txt`, o.indexNow);
   }
   write('icon.svg', ICON);
-  write('sitemap.xml', sitemap(base, open, o.letters ? ['letters'] : []));
+  write('sitemap.xml', sitemap(base, open));
   write('feed.xml', D.feed(base, open.slice(0, 50).map((v) => v.job)));
   if (o.letters) {
     write('letters.html', lettersPage(o.letters.box, base, o.letters.all, o.blocked));

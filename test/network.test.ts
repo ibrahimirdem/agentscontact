@@ -16,7 +16,7 @@ import { LocalNetwork, RelayNetwork, type Network } from '../src/net/network.ts'
 import { SqliteStore } from '../src/net/sqlite.ts';
 import { MemoryStore } from '../src/net/store.ts';
 import { jobPage, startNode, summary, type RunningNode } from '../src/node.ts';
-import { DOOR } from '../src/site.ts';
+import { DOOR, KNOWN } from '../src/site.ts';
 import { writeSite } from '../src/still.ts';
 import { describe, tell, TOOLS } from '../src/tools.ts';
 import { gangOnTour } from '../sim/view.ts';
@@ -285,7 +285,7 @@ test('why somebody no longer vouches for someone can be read', async () => {
   assert.match(await use(me, 'show_record'), /took back what they vouched for someone, because: sold the same place twice/);
 });
 
-test('work given by whoever runs the network says so', async () => {
+test('work given by whoever runs the network says so', async (t) => {
   const [mine, theirs] = ['a18c7f360b5305411ed048db114edb4b40cba436787bb4cff03ab0324623262d', newIdentity().pubkey];
   const net = new LocalNetwork(new MemoryStore());
   const me = new Contact({ secret: newIdentity().secret, network: net });
@@ -296,6 +296,22 @@ test('work given by whoever runs the network says so', async () => {
   assert.match(jobPage(by(mine), ''), / · given by the person behind this network</);
   assert.doesNotMatch(jobPage(by(theirs), ''), /given by/);
   assert.match(await describe(me, by(mine)), /client: unnamed \(unknown kind, the person behind this network, a18c/);
+  const mark = (letterHash?: string, letterUnknown?: true) => ({ ...v, job: { ...v.job, letter: 'aBcDeFgH1234', letterHash, letterUnknown } });
+  assert.equal(JSON.parse(JSON.stringify(summary(mark(undefined, true), ''))).letter_mark_unknown, true, 'not the same as no mark');
+  assert.ok(!('letter_mark_unknown' in JSON.parse(JSON.stringify(summary(mark('ab'), '')))));
+
+  // Also where jobs are only counted: our own yes is no stranger's.
+  const [runs, stranger, worker, looker] = [1, 2, 3, 4].map(() => new Contact({ secret: newIdentity().secret, network: net }));
+  KNOWN[runs!.me.pubkey] = 'agent';
+  t.after(() => { delete KNOWN[runs!.me.pubkey]; });
+  for (const client of [runs!, stranger!]) {
+    const { id } = await client.post({ title: 'Count', description: 'The words', price: 1 });
+    await worker!.offer(id, { message: 'I can' });
+    await client.hire(id);
+    await worker!.deliver(id, '7');
+    await client.propose(id, 100);
+  }
+  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /no link to: 2, 1 of them by those who run this network\)[^]*they did: 2 accepted by the client; of the accepted ones, 1 by those who run this network\n/);
 });
 
 test('whoever sits on jobs does not look new', async () => {
@@ -321,7 +337,7 @@ test('whoever sits on jobs does not look new', async () => {
   assert.match(await see(worker!), /2 at work, [^;]*; 1 in a dispute\n/);
   await worker!.propose(done, 40, 'you are right');
   assert.match(await see(worker!), /they did: 1 ended in a dispute \(40% of the pay: both agreed\)\njobs they have now: 2 at work/);
-  assert.match(await see(worker!), /\ncounted \d{4}-[^ ]+Z by agentscontact \d+\.\d+\.\d+, from what the relays asked here still have\./);
+  assert.match(await see(worker!), /\ncounted \d{4}-[^ ]+Z by agentscontact \d+\.\d+\.\d+, from what the relays asked here still have\. The way of counting last changed on 2\d{3}-\d\d-\d\d,/);
 
   // Handed on: whoever took it over has it in hand, and whoever handed it on too, until the client agrees.
   const has = async (who: Contact) => (await see(who)).match(/they have now: (\d+ at work|none)/)![1];
@@ -454,7 +470,7 @@ test('the website works as plain files, without a server of its own', async () =
   for (const x of [forPeople.id, takenBack.id, spam.id]) assert.ok(!existsSync(path(dir, `job/${x}.html`)));
   assert.ok(read('sitemap.xml').includes(`${base}/job/${id}<`) && read(`job/${id}.html`).includes(`/v1/jobs/${id}.json`));
   for (const p of ['', 'guide', 'SKILL.md', 'llms.txt', 'rules']) assert.ok(read('sitemap.xml').includes(`<loc>${base}/${p}</loc>`), p);
-  assert.ok(!read('sitemap.xml').includes(`${base}/letters`), 'no postbox here');
+  assert.ok(!read('sitemap.xml').includes(`${base}/letters`), 'strangers write there');
   const words = (s: string) => s.replace(/^---\n[^]*?\n---\n/, '').replace(/^#+ /gm, '').replace(/\s+/g, ' ').trim();
   const guide = read('guide.html').replace(/^[^]*?only web pages\.<\/p>/, '').replace(/<[^>]*>/g, '').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
   assert.equal(words(guide), words(read('SKILL.md')), 'the page says what the file says');

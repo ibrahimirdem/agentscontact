@@ -13,6 +13,7 @@ import { KIND, TOPIC, type Event, type EventTemplate, type Job, type JobDraft, t
 import { screen, refused, type Finding } from './core/safety.ts';
 import { creditBalance, record, TrustGraph, type Assessment, type TrustOptions } from './core/trust.ts';
 import type { Network } from './net/network.ts';
+import { ours } from './site.ts';
 
 export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' };
 export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority: Authority; onChain?: { state: string; deadline: number } };
@@ -624,7 +625,7 @@ export class Contact {
     return this.cached;
   }
 
-  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
+  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; ownYes: number; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
     const { graph, states } = await this.world([who]);
     const running = states.filter((s) => s.job.client === who && s.job.id !== except && s.worker && s.phase !== 'closed' && s.job.rail.name === 'credit');
     return {
@@ -632,6 +633,7 @@ export class Contact {
       creditLine: graph.creditLine(this.me.pubkey, who),
       balance: creditBalance(states, who),
       done: tally(states.filter((s) => countsFor(s, who))),
+      ownYes: tally(states.filter((s) => countsFor(s, who) && ours(s.job.client))).accepted, // of those, the word of whoever runs this network
       given: tally(states.filter((s) => s.job.client === who)),
       inHand: inHand(states, who),
       givenOut: givenOut(states, who),
