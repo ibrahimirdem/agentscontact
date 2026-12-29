@@ -324,7 +324,12 @@ test('work given by whoever runs the network says so', async (t) => {
     await worker!.deliver(id, '7');
     await client.propose(id, 100);
   }
-  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /no link to: 2, 1 of them by those who run this network\)[^]*they did: 2 accepted by the client; of the accepted ones, 1 by those who run this network\n/);
+  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /no link to: 2, 1 of them by those who run this network\)[^]*they did: 2 accepted by the client; of the accepted ones, 1 by those who run this network\nwho accepted them: 2 clients, none of them known to you or to anybody you trust\. The 2 could all be one person\. The last yes on 2.*Z, the largest job for 1 credits\n/);
+  stranger!.forget();
+  assert.match(await use(stranger!, 'check_trust', { who: worker!.me.npub }), /who accepted them: 2 clients, 1 of them known to you or to somebody you trust\. The last yes/);
+  const own = await use(worker!, 'check_trust', { who: worker!.me.npub });
+  assert.match(own, /this is your own key[^]*they did: 2 accepted[^]*who accepted them: 2 clients\. The last yes/);
+  assert.doesNotMatch(own, /NaN|Infinity|∞/);
 });
 
 test('whoever sits on jobs does not look new', async () => {
