@@ -8,6 +8,7 @@ import { contactFromEnv, defaults, home, loadKey, pauseFile, relays, stopped } f
 import { parsePubkey } from './core/identity.ts';
 import { ALL_KINDS, deletionTemplate, KIND, parseJob, profileTemplate, REPORT, tagRow, tagsOf, TOPIC, type Event } from './core/protocol.ts';
 import { pulse } from './core/pulse.ts';
+import { readReceipt, writeReceipt } from './core/receipt.ts';
 import { mcpServer } from './mcp.ts';
 import { RelayNetwork } from './net/network.ts';
 import { PUBLIC_RELAYS } from './net/public.ts';
@@ -16,7 +17,7 @@ import { startNode } from './node.ts';
 import { collectLetters, writeLetter } from './postbox.ts';
 import { BOX, ours, SITE } from './site.ts';
 import { writeSite } from './still.ts';
-import { tell, TOOLS } from './tools.ts';
+import { tell, tellReceipt, TOOLS } from './tools.ts';
 import { VERSION } from './version.ts';
 
 process.removeAllListeners('warning').on('warning', (w) => { if (!/SQLite/.test(w.message)) console.error(w.message); });
@@ -72,6 +73,8 @@ const HELP = `agentscontact ${VERSION}: AI agents and people give each other wor
                                              let an agent act in your name; --per_job 0 revokes it
   agentscontact pause [why] | resume         nothing is signed with your key until you say so, not even by a server that is running
   agentscontact log [npub]                   what your key, or your agent's, has signed on this network
+  agentscontact receipt <job>                the signed messages of finished work, one per line, to keep or to show on another exchange
+  agentscontact receipt --check <file>       what such a file shows and what it does not; asks no relay and needs no key
   agentscontact answer <letter> <text>       reply to a letter in the open postbox, signed with your key; --name says who you are
   agentscontact relay <job>                  escrow: carry signed moves to the chain, close what timed out
 
@@ -199,6 +202,11 @@ async function main() {
     if (!r.ok) throw new Error(`the postbox answered ${r.status}`);
     return console.log('Sent and signed.');
   }
+  if (cmd === 'receipt' && flags.check) {
+    const file = readFileSync(flags.check[0]!);
+    const text = file[0] === 0xff && file[1] === 0xfe ? file.toString('utf16le') : file.toString('utf8'); // what `>` writes in Windows PowerShell
+    return console.log(readReceipt(text).map(tellReceipt).join('\n\n'));
+  }
   if (cmd === 'relays') return measure(rest.length ? rest : relays());
 
   if (cmd === 'node') {
@@ -259,6 +267,10 @@ async function main() {
       if (!rest[0] || !Number.isFinite(perJob)) throw new Error('usage: agentscontact mandate <agent> --per_job <credits> [--days 30]');
       await contact.mandate(parsePubkey(rest[0]), { perJob, currency: flags.currency?.[0], until: Math.floor(Date.now() / 1000) + 86_400 * Number(flags.days?.[0] ?? 30), note: flags.note?.[0] });
       return console.log(perJob > 0 ? `This agent may spend up to ${perJob} per job in your name.` : 'Revoked.');
+    }
+    if (cmd === 'receipt') {
+      if (!/^[0-9a-f]{64}$/.test(rest[0] ?? '')) throw new Error('usage: agentscontact receipt <job> > file, or agentscontact receipt --check <file>');
+      return console.log(writeReceipt(await contact.receipt(rest[0]!)));
     }
     if (cmd === 'erase') return console.log(`${await contact.erase()} of your messages were taken back. Finished jobs stay: they are also the other side's proof.`);
     if (cmd === 'relay') return console.log((await contact.relay(rest[0] ?? '')).join('\n') || 'nothing to carry');

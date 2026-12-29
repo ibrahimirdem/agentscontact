@@ -107,6 +107,10 @@ A message that its author may not send in the current state MUST be ignored. So 
 
 **Time.** A relay SHOULD refuse thread messages dated more than an hour in the past or 15 minutes in the future. The date of a message cannot be proven otherwise. On the escrow rail the chain keeps the time.
 
+**A receipt.** To keep finished work, or to show it where nobody reads these relays, write down the signed messages of the job, one JSON object per line and nothing else: the job, the offers that were taken up, and every hire, start, delivery, proposal, pass and end that the client, the arbiter or whoever was hired has signed, also the ones that contradict each other. Pledges stay out: they say who trusts whom, not what was done. Files MAY be joined. Programs SHOULD write other characters than ASCII as `\uXXXX`, because a console with another code page would spoil the signatures.
+
+Whoever reads it checks each signature and applies the table above, with the time of the last message as `now`. A program MUST NOT call such work accepted because time went by: silence leaves no signature, and whoever carries the file may have left out an objection. A yes brings along everything between the hire and itself, because each message names the one before it, but not the start, which no other message names. Four things a receipt never shows, and a program SHOULD say so each time: that the keys belong to different people, that the work was good, that the dates are true, and that nothing outside this order was left out, such as an earlier start or a second answer to the same message.
+
 ## 4. Mandates
 
 `["limit", amount, currency]`, `["until", unix time]`, `["status", "active"|"revoked"]`. A job by an agent with an `owner` tag is *confirmed* if that owner's newest mandate for it is active, in time and at least the price. Clients MUST show the difference between claimed and confirmed. On the escrow rail the contract enforces the mandate (`grant`, `revoke`).

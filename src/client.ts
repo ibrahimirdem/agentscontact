@@ -10,6 +10,7 @@ import { answerable, BPS, countsFor, freeFrom, givenOut, inHand, movesFor, reduc
 import { backers, chainOf, freedEarly, isIdle, LEAST, standing, unseen, type Chain } from './core/pledge.ts';
 import * as P from './core/protocol.ts';
 import { KIND, TOPIC, type Event, type EventTemplate, type Job, type JobDraft, type Profile } from './core/protocol.ts';
+import { receipt } from './core/receipt.ts';
 import { screen, refused, type Finding } from './core/safety.ts';
 import { creditBalance, record, TrustGraph, type Assessment, type TrustOptions } from './core/trust.ts';
 import type { Network } from './net/network.ts';
@@ -244,6 +245,16 @@ export class Contact {
     const d = await this.chain.deal(job.rail, this.termsFor(s));
     if (d.state === 'none') return this.toView(s);
     return { ...(await this.toView(withChain(s, d))), onChain: { state: d.state, deadline: d.timer } };
+  }
+
+  /** The signed messages of a job in which there is something to show, to keep them or to carry them elsewhere. */
+  async receipt(id: string): Promise<Event[]> {
+    const events = await this.network.query([{ ids: [id] }, { kinds: P.THREAD_KINDS, '#e': [id] }]);
+    const job = events.map(P.parseJob).find((j) => j?.id === id);
+    if (!job) throw new Error(`job ${id} was not found on the connected relays`);
+    const all = receipt(job, events);
+    if (!all.some((e) => e.kind === KIND.DELIVERY || e.kind === KIND.PROPOSAL)) throw new Error('nothing was handed in for this job, so there is nothing to show');
+    return all;
   }
 
   /** Decrypt a delivery if it was sealed for me (or by me). */
