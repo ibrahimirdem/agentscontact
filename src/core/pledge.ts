@@ -4,7 +4,7 @@
 // vouch it went through. No rule that reads messages can prevent that, because nobody can prove what they were not shown.
 // But a pipe has an owner. Whoever trusts B says themselves how much of that trust is taken, and for which job. Then each
 // has only their own books to keep in order, and what others hide, date back or take back changes nothing in them.
-import { BPS, type JobState } from './lifecycle.ts';
+import { BPS, seenBy, type JobState } from './lifecycle.ts';
 import { KIND, tag, type Lean, type Pledge } from './protocol.ts';
 
 const EPS = 1e-9;
@@ -145,17 +145,19 @@ export function wordFor(me: string, s: JobState, value: number, now: Pledge[], r
 
 /**
  * How much of a pledge is really used, once that is certain, or undefined while it is not. Only what the worker signed can
- * lower it: that they quit, that they agreed to less, or that nothing came from them in time. A client who shows one thing
+ * lower it: that they quit, that they agreed to less, or that nothing came from them in time. Whoever handed the job on may
+ * still get it back, so that is no end before their time is over. A client who shows one thing
  * to the worker and another to the guarantor could otherwise free the same trust twice.
  */
-export function usedOf(p: Pledge, s: JobState | undefined, value: number, pledges: Pledge[]): number | undefined {
-  if (!s) return;
+export function usedOf(p: Pledge, state: JobState | undefined, value: number, pledges: Pledge[]): number | undefined {
+  if (!state) return;
+  const s = seenBy(state, p.worker);
   const theirs = pledges.filter((q) => q.job === p.job && q.by === p.worker && (q.id === p.id || q.on.some((x) => x.through.includes(p.id))));
   const at = s.worker === p.worker;
   if (at && s.phase !== 'closed') return;
   if (!theirs.length) return 0; // they never leaned on it, and it is too late to begin
   if (theirs.some((q) => q.kind === KIND.DELIVERY && q.id !== s.delivery?.id)) return;
-  if (!at) return s.passedBy.includes(p.worker) ? 0 : undefined;
+  if (!at) return s.passed.some((x) => x.who === p.worker && s.asOf > x.until) ? 0 : undefined;
   if (!s.delivery) return 0;
   const said = s.history.filter((e) => e.kind === KIND.PROPOSAL && e.pubkey === p.worker).map((e) => Number(tag(e, 'share'))).at(-1) ?? BPS;
   let left = (value * Math.max(s.share!, said)) / BPS;

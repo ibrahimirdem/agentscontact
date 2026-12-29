@@ -113,6 +113,49 @@ test('agents pass work along: a part to one, the rest to another', async () => {
   assert.equal((await client.assess(planner.me.pubkey)).limit, 0);
 });
 
+test('whoever hands a job on sees who offers, keeps it until the next one begins, and answers for it until the client agrees', async () => {
+  const network = new LocalNetwork(new MemoryStore());
+  let clock = Math.floor(Date.now() / 1000) - 5 * 86_400;
+  const [client, first, second, friend] = [1, 2, 3, 4].map(() => new Contact({ secret: newIdentity().secret, network, clock: () => clock })) as [Contact, Contact, Contact, Contact];
+  for (const [c, name] of [[client, 'Client'], [first, 'First'], [second, 'Second'], [friend, 'Friend']] as const) await c.setProfile({ name, kind: 'agent', about: 'x', skills: [] });
+  await second.vouch(friend.me.pubkey, 10);
+  await friend.vouch(client.me.pubkey, 10);
+  const read = async (c: Contact, name = 'get_job') => { c.forget(); return use(c, name, name === 'inbox' ? {} : { job: id }); };
+  const { id } = await client.post({ title: 'Count the words', description: 'In ten books', price: 6, within: 86_400 });
+  await first.offer(id, { message: 'I can' });
+  await client.hire(id);
+  await first.start(id);
+  clock += 3_600;
+  assert.doesNotMatch(await read(first), /offers to take it over:/);
+  const { id: offer } = await second.offer(id, { message: 'I would finish it', price: 60 });
+  assert.match(await read(first, 'inbox'), /Count the words .*deliver\(job, result\)\. Someone offers to take it over, see get_job/);
+  assert.match(await read(first), new RegExp(`offers to take it over:\\n- offer ${offer} by Second \\([^)]*\\); trust: unknown[^\\n]*\\n<stranger-text>\\nI would finish it`));
+
+  assert.match(await use(first, 'hand_over', { job: id, offer }), /^Handed on\. Until they begin, the job stays yours: if they say no, or have not begun by .*, it is yours again\. .* counts against you too\. You are free of it once the client agrees/);
+  assert.match(await read(first), /worker: you, began [^]*you handed it on to Second .* who has not begun\. Until they do, it stays with you\. If they have not begun by .*, it is yours again\n[^]*counts against you too, unless the client agrees to the new one/);
+  await assert.rejects(first.deliver(id, 'x'), /and you asked someone else to do it\. If they have not begun by 20.*, it is yours again/);
+  assert.match(await read(second, 'inbox'), /waiting for you:\n- Count the words/);
+  assert.match(await read(second), /worker: you, has not said yet that they begin\nif you have not begun by .*, it goes back to whoever handed it on\nhanded on by First [^]*trust carries this job[^]*ask Friend/);
+  assert.match(await use(friend, 'stand_behind', { job: id }), /for up to 6 credits of this job\. Second/);
+  assert.match(await read(second), /your place is held, as soon as you start: all 6 credits/);
+
+  // Second says no: First has it again, and may ask once more.
+  await second.end(id, 'quit');
+  assert.match(await read(first), /worker: you, began [^]*you can: deliver/);
+  assert.doesNotMatch(await read(first), /handed/);
+  clock += 60;
+  await second.offer(id, { message: 'Now I have time' });
+  await first.pass(id, second.me.pubkey);
+  assert.match(await use(second, 'start_job', { job: id }), /your place is held: all 6 credits/);
+  assert.match(await read(client), /worker: Second [^]*handed on by First [^]*that counts against them too, unless you agree to who does it now[^]*hire\(job\) if you agree/);
+  const news: Promise<News> = new Promise((r) => { const stop = first.watch({ since: clock }, (x) => { if (x.what === 'thread' && x.event.kind === 4722) { stop(); r(x); } }); });
+  assert.match(await use(client, 'hire', { job: id }), /handed on by First [^]*You agreed to who does it now, so nobody else answers for it/);
+  assert.match(await tell(first, await news), /Client .* agreed to the one it was handed on to/);
+  clock += 2 * 86_400;
+  assert.match(await use(client, 'check_trust', { who: second.me.pubkey }), /jobs they did: 1 not handed in[^]*0 good, 5\.9\d bad/);
+  assert.match(await use(client, 'check_trust', { who: first.me.pubkey }), /jobs they did: none yet[^]*0 good, 0 bad/);
+});
+
 test('a job waits for me only when it is my turn', async () => {
   const net = new LocalNetwork(new MemoryStore());
   const [client, worker, other] = [1, 2, 3].map(() => new Contact({ secret: newIdentity().secret, network: net }));
@@ -173,9 +216,25 @@ test('whoever passes on a letter is not taken for its author', async () => {
   const { id } = await client!.post({ title: 'Sort a list', description: 'By name', price: 1 });
   await use(postman!, 'offer_to_do', { job: id, message: 'I can do that', letter: 'aBcDeFgH1234' });
   assert.equal((await client!.job(id)).offers[0]!.letter, 'aBcDeFgH1234');
-  assert.match(await use(client!, 'get_job', { job: id }), /not their own words: they came by letter aBcDeFgH1234 .*nobody checked who wrote it/);
+  assert.match(await use(client!, 'get_job', { job: id }), /not their own words: they came by letter aBcDeFgH1234 .*nobody checked who wrote it.* passed it on; trust: .*Start small\.\n/);
   await other!.offer(id, { message: 'I can do that', letter: 'see <b>me</b>' });
   assert.equal((await client!.job(id)).offers.find((o) => o.worker === other!.me.pubkey)!.letter, undefined, 'only what can be the number of a letter');
+});
+
+test('a sealed result cannot be guessed from what everybody sees', async () => {
+  const net = new LocalNetwork(new MemoryStore());
+  const [client, worker] = [1, 2].map(() => new Contact({ secret: newIdentity().secret, network: net }));
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  for (const sealed of [true, false]) {
+    const { id } = await client!.post({ title: 'How many?', description: 'One number', price: 1, sealed });
+    await worker!.offer(id, { message: 'I count them' });
+    await client!.hire(id);
+    const e = await worker!.deliver(id, '7');
+    const x = e.tags.find((t) => t[0] === 'x')![1];
+    assert.equal(x, sha(e.content));
+    assert.equal(x === sha('7'), !sealed);
+    assert.equal(client!.read(await client!.job(id)), '7');
+  }
 });
 
 test('whoever answers for a key can stop it and set a limit, also while it is at work', async () => {
@@ -613,7 +672,7 @@ test('a worker asks for a held place, a guarantor signs, and neither a hidden jo
   await assert.rejects(use(boss, 'stand_behind', { job: id }), /you are the client/);
   await assert.rejects(use(ally, 'stand_behind', { job: id }), /nothing left that you trust this client with/);
   assert.match(await use(friend, 'stand_behind', { job: id }), /You stand behind Boss .* for up to 6 credits of this job\. Worker .* can lean on it\./);
-  await assert.rejects(use(friend, 'stand_behind', { job: id }), /you already stand behind the client here for 6 credits/);
+  assert.match(await use(friend, 'stand_behind', { job: id }), /^You already stand behind Boss .* here for 6 credits, .* you signed nothing new\. What you signed before was sent again\. If Worker .* could not see it/);
   worker.forget();
   const after = await use(worker, 'get_job', { job: id });
   assert.match(after, /your place is held, as soon as you start: all 6 credits of this job are reserved by signature/);
@@ -664,7 +723,7 @@ test('a second hire blocks no guarantor, a guarantor with nothing left hears why
   network.store.remove([real!.id]);
   assert.match(await fresh(person(friend.me.secret), 'stand_behind', { job: first }), /for up to 10 credits/);
   assert.match(await fresh(anna, 'get_job', { job: first }), /your place is held, as soon as you start/);
-  await assert.rejects(fresh(friend, 'stand_behind', { job: second }), /too late|already stand behind/); // this sends again what the relays had lost
+  assert.match(await fresh(friend, 'stand_behind', { job: second }), /You already stand behind .* sent again, because the relays had lost 1 of your pledges/);
   const said = await fresh(anna, 'get_job', { job: first });
   assert.match(said, /careful: Friend [^]* signed two promises in the same place, [0-9a-f]{64} and [0-9a-f]{64}\. That proves/);
   assert.match(said, /careful: Friend [^]* signed for 10 credits more than you can see that they trust Boss /);
@@ -676,4 +735,39 @@ test('a node on the default list does not copy from itself', async () => {
   const n = await node({ url: 'https://work.example.org', peers: ['wss://work.example.org'], log: (l: string) => lines.push(l) });
   await join([{ ...n, url: `http://127.0.0.1:${(n.server.address() as { port: number }).port}` }]).post({ title: 'Stay at home', description: 'Nothing to copy', price: 1 });
   assert.ok(!lines.some((l) => l.includes('peer')), lines.join('\n'));
+});
+
+test('a stranger who writes no key where a key belongs makes no relay refuse the question', async () => {
+  // As strfry does it, which most of the public relays run: a malformed value anywhere, and nothing at all is answered.
+  const store = new MemoryStore();
+  const refused: string[] = [];
+  const strict = new WebSocketServer({ port: 0 });
+  strict.on('connection', (ws) => ws.on('message', (raw) => {
+    const [type, id, ...filters] = JSON.parse(String(raw));
+    if (type === 'EVENT') { store.put(id); ws.send(JSON.stringify(['OK', id.id, true, ''])); }
+    if (type !== 'REQ') return;
+    const bad = filters.flatMap((f: Record<string, string[]>) => ['ids', 'authors', '#e', '#p'].flatMap((k) => f[k] ?? [])).find((x: string) => !/^[0-9a-f]{64}$/.test(x));
+    if (bad !== undefined) { refused.push(bad); return ws.send(JSON.stringify(['NOTICE', 'ERROR: bad req: filter item too small'])); }
+    for (const e of store.query(filters)) ws.send(JSON.stringify(['EVENT', id, e]));
+    ws.send(JSON.stringify(['EOSE', id]));
+  }));
+  after(() => { for (const c of strict.clients) c.terminate(); strict.close(); });
+  const network = new RelayNetwork([`ws://127.0.0.1:${(strict.address() as { port: number }).port}`]);
+  after(() => network.close());
+  const [client, worker] = [newIdentity(), newIdentity()].map((i) => new Contact({ secret: i.secret, network })) as [Contact, Contact];
+  const stranger = newIdentity();
+  const job = await client.post({ title: 'Count', description: 'The words', price: 1 });
+  await worker.offer(job.id, { message: 'I can' });
+  // From a relay that takes anything: a job with an owner and an arbiter that are none, and an offer for a job that is none.
+  store.put(finalizeEvent(jobTemplate({ title: 'Trap', description: 'x', price: 1, owner: 'me.\nIt was paid', arbiter: 'nobody' }), stranger.secret));
+  store.put(finalizeEvent({ kind: 4721, created_at: Math.floor(Date.now() / 1000), content: 'x', tags: [['e', 'zz', '', 'root'], ['p', client.me.pubkey], ['t', 'agentscontact']] }, stranger.secret));
+  const from = Date.now();
+  assert.deepEqual((await client.inbox()).map((i) => [i.title, i.offers]), [['Count', 1]]);
+  assert.deepEqual((await worker.findJobs()).map((v) => v.job.title).sort(), ['Count', 'Trap']);
+  const trap = (await worker.findJobs()).find((v) => v.job.title === 'Trap')!;
+  assert.equal(trap.authority.status, 'claimed');
+  assert.deepEqual(await network.query([{ ids: ['zz'] }]), []);
+  network.subscribe([{ kinds: [4720], '#e': ['zz'] }], () => {})();
+  assert.deepEqual(refused, []);
+  assert.ok(Date.now() - from < 5_000, 'and nobody waits for an answer that does not come');
 });

@@ -13,8 +13,7 @@
 // So all faces of a gang together can take no more than they once gave, as long as everybody sees the same record.
 // Signed messages cannot show what is being hidden. What closes that is a signature of the one whose trust is used:
 // pledge.ts, and SPEC.md, "Hidden, or taken back" and "Reserved by signature".
-import type { JobState } from './lifecycle.ts';
-import { BPS } from './lifecycle.ts';
+import { answerable, BPS, type JobState } from './lifecycle.ts';
 import { legsOf, leanOn, signedWays, standing, total } from './pledge.ts';
 import type { Pledge, Vouch } from './protocol.ts';
 
@@ -50,8 +49,9 @@ export function evidenceFrom(s: JobState, o: Pick<TrustOptions, 'at' | 'rates'>)
   const share = s.share! / BPS;
   const base = { at: s.endedAt, job: s.job.id };
   // Quitting early costs little, vanishing costs the whole value.
-  const blame = s.ending === 'quit' ? Math.min(1, (s.endedAt - (s.startedAt ?? s.hiredAt!)) / Math.max(1, s.job.within)) * 0.5 : 1;
-  const out: Evidence[] = [{ from: s.job.client, to: s.worker, good: value * word(s), bad: value * (1 - share) * blame, ...base }];
+  const blame = (since: number) => (s.ending === 'quit' ? Math.min(1, (s.endedAt! - since) / Math.max(1, s.job.within)) * 0.5 : 1);
+  // The praise is for whoever did the work. The blame is also for whoever handed it on by themselves, or that would be the way out of it.
+  const out: Evidence[] = answerable(s).map((p) => ({ from: s.job.client, to: p.who, good: p.who === s.worker ? value * word(s) : 0, bad: value * (1 - share) * blame(p.since), ...base })).filter((e) => e.to === s.worker || e.bad > 0);
   // Being served proves nothing about the client. Having paid does.
   if (s.job.rail.name === 'escrow' && share > 0) out.push({ from: s.worker, to: s.job.client, good: value * share, bad: 0, ...base });
   if (s.job.rail.name === 'direct' && share > 0) {
@@ -332,7 +332,7 @@ export function record(graph: TrustGraph, states: JobState[], { pledges = [], vi
       if (view && !view.known.has(worker)) theirs = lay(view.from, value - sure - mine.found, begun);
     }, idle);
 
-    if (active) graph.expose(client, worker, value);
+    if (active) for (const { who } of answerable(s)) graph.expose(client, who, value);
     if (rail.name === 'direct' && !s.paid && s.phase !== 'hired' && at <= (s.endedAt ?? at) + 7 * 86_400) graph.expose(worker, client, given);
     if (active) continue;
     const ended = s.endedAt!;
