@@ -303,6 +303,9 @@ export function tally(states: JobState[]): Tally {
   return t;
 }
 
+/** The day on which `tally` or `countsFor` last began to count differently. Move it with every such change: a version number moves without one. */
+export const COUNTED_SINCE = '2026-12-29';
+
 /** What is begun and not over: at work, handed in and waiting for the client's word, or in a dispute. `since` and `due` are those of the one that comes first. */
 export type Underway = { working: number; since?: number; due?: number; waiting: number; waitingSince?: number; disputed: number };
 /** `since` says when it began for the one who is looked at, or nothing if it is none of theirs. A hire that nobody took up is only the client's word, and counts for nobody. */

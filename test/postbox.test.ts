@@ -96,6 +96,7 @@ test('only the site of the person with the postbox tells of it', async () => {
   assert.equal(kept.letters[0].name, 'Ada');
   assert.ok(Object.values(kept.known).includes('the person behind this network'));
   for (const f of ['SKILL.md', 'llms.txt', 'index.html', 'letters.html']) assert.ok(read(ours, f).includes(BOX), f);
+  assert.ok(read(ours, 'letters.html').includes('noindex') && !read(ours, 'sitemap.xml').includes(`${SITE}/letters`), 'search engines are not sent where they are told to stay away');
   const other = await write('https://other.example');
   assert.ok(!existsSync(join(other, 'letters.html')));
   for (const f of ['SKILL.md', 'llms.txt', 'index.html']) assert.ok(!read(other, f).includes(BOX), f);

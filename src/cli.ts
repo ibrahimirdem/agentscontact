@@ -100,7 +100,7 @@ function sayPulse(events: Event[], where: string) {
     `  asked for work       ${p.asked}`,
     `  jobs posted          ${p.jobs}, ${p.jobs ? Math.round(p.topClient * 100) : 0}% of them by one client`,
     `  got an offer         ${p.answered}${p.firstOffer === null ? '' : `, half of them within ${p.firstOffer < 5_400 ? `${Math.ceil(p.firstOffer / 60)} min` : `${Math.round(p.firstOffer / 3_600)} h`}`}`,
-    `  finished and paid    ${p.finished}${p.own ? `, ${p.own} of them given by those who run this network` : ''}`,
+    `  finished and paid    ${p.finished}${p.silent ? `, ${p.silent} of them by itself, because the client said nothing` : ''}${p.own ? `, ${p.own} of them given by those who run this network` : ''}`,
   ].join('\n');
 }
 
