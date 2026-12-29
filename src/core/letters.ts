@@ -25,15 +25,20 @@ const letterHash = (text: string) => bytesToHex(sha256(utf8ToBytes(plain(text).s
  * What a job or an offer says about the words of the letter that it passes on. `v1` names the steps of `letterHash`, so that others can
  * follow. A text with a sign that is new to this program's Unicode has no mark: a newer program may see something in it to leave out or to put in order.
  */
-export const letterMark = (text: string): string | undefined => (/[\p{Cn}\p{Cs}]/u.test(text) ? undefined : `v1:${letterHash(text)}`);
+export const letterMark = (text: string): string | undefined => (newSign(text) ? undefined : `v1:${letterHash(text)}`);
+/** The first sign that this program's Unicode does not know, as in U+0378. */
+export const newSign = (text: string): string | undefined => {
+  const c = text.match(/[\p{Cn}\p{Cs}]/u)?.[0];
+  return c && `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+};
 
-/** `unknown`: this program cannot tell, now or later. `unchecked`: it could, but it did not see the letter. Neither of them means `changed`. */
-export type MarkCheck = 'same' | 'changed' | 'unknown' | 'unchecked';
-export function checkMark(mark: string | undefined, text: string | undefined): MarkCheck {
-  if (!/^v1:[0-9a-f]{64}$/i.test(mark ?? '')) return 'unknown';
+/** An unknown form or sign: this program cannot tell. `unchecked`: it could, but it did not see the letter. None of the three means `changed`. */
+export type MarkCheck = 'same' | 'changed' | 'unknown_form' | 'unknown_sign' | 'unchecked';
+export function checkMark(mark: string, text: string | undefined): MarkCheck {
+  if (!/^v1:[0-9a-f]{64}$/i.test(mark)) return 'unknown_form';
   if (text === undefined) return 'unchecked';
   const now = letterMark(text);
-  return now === undefined ? 'unknown' : now === mark!.toLowerCase() ? 'same' : 'changed';
+  return now === undefined ? 'unknown_sign' : now === mark.toLowerCase() ? 'same' : 'changed';
 }
 
 /** What is signed: the text, which box it is for, and which letter it answers. So it cannot be moved to another letter. */

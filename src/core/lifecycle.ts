@@ -303,9 +303,11 @@ export function tally(states: JobState[]): Tally {
   return t;
 }
 
-/** The last day on which `tally` or `countsFor` changed so that a number can differ, and what was counted before. Move both with every such change: a version number moves without one. */
-export const COUNTED_SINCE = '2026-12-27';
-export const COUNTED_BEFORE = 'silence counted like a yes, and a job that was handed on and not paid in full counted only for whoever had it last';
+/** What older programs count otherwise, the newest change first. Add a line whenever `tally` or `countsFor` changes so that a number can differ: the version alone moves with every release. */
+export const COUNTED_BEFORE = [
+  'up to 0.1.12, a job that was handed on and not paid in full counted only for whoever had it last',
+  'up to 0.1.10 (27 December 2026), silence counted like a yes',
+];
 
 /** What is begun and not over: at work, handed in and waiting for the client's word, or in a dispute. `since` and `due` are those of the one that comes first. */
 export type Underway = { working: number; since?: number; due?: number; waiting: number; waitingSince?: number; disputed: number };
