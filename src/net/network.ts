@@ -71,6 +71,23 @@ export function split(f: Filter): Filter[] {
   return [f];
 }
 
+const HEX = /^[0-9a-f]{64}$/;
+/**
+ * Keys and ids also come out of tags that strangers wrote. One that is none makes a strict relay refuse the whole question, and
+ * with it the answers about everything else. Nothing can match it, so it is not asked for.
+ */
+export function askable(filters: Filter[]): Filter[] {
+  return filters.flatMap((f) => {
+    const out: Filter = { ...f };
+    for (const k of ['ids', 'authors', '#e', '#p'] as const) {
+      if (!f[k]) continue;
+      out[k] = f[k].filter((x) => HEX.test(x));
+      if (!out[k].length) return [];
+    }
+    return [out];
+  });
+}
+
 /** What happened when a relay was given what it lacked. `took`: what it has now. `said`: why it did not want some of it. */
 export type Refill = { url: string; lacked: number; took: number; said: string[] };
 
@@ -157,7 +174,7 @@ class RelayLink {
       for (const e of fresh) all.set(e.id, e);
       return { es, fresh: fresh.length };
     };
-    const parts = filters.flatMap(split);
+    const parts = askable(filters).flatMap(split);
     for (let i = 0; i < parts.length; i += FILTERS) {
       const some = parts.slice(i, i + FILTERS);
       const first = await read(some.map((f) => ({ limit: PAGE, ...f })));
@@ -222,7 +239,9 @@ class RelayLink {
     return { url: this.url, lacked: lacks.length, took, said: [...said] };
   }
 
-  subscribe(filters: Filter[], on: (e: Event) => void): () => void {
+  subscribe(all: Filter[], on: (e: Event) => void): () => void {
+    const filters = askable(all);
+    if (!filters.length) return () => {};
     const id = `s${++this.n}`;
     this.subs.set(id, { filters, events: [], done: () => {}, on });
     const live = this.ws?.readyState === WebSocket.OPEN;
