@@ -221,9 +221,10 @@ const inboxRow = (i: InboxItem) => {
   return `<button class="row flat${mine ? ' ask' : ''}" data-act="open" data-arg="${i.job}"><strong>${esc(i.title)}</strong><span class="${mine ? 'cue' : 'pay'}">${mine ? T.openIt : T.phase[i.phase as keyof typeof T.phase]}</span><span class="sub">${mine ? `${asked(i)}${until ? ` (${until})` : ''}` : i.unsaid ? T.todo.late : until}</span></button>`;
 };
 function turnScreen() {
-  const todo = S.inbox.filter((i) => i.todo.length), rest = S.inbox.filter((i) => !i.todo.length), gone = S.inbox.filter((i) => i.gone);
-  return `<div class="page"><section><h1 style="margin-bottom:12px">${T.turnTitle}</h1>${todo.map(inboxRow).join('') || `<p class="quiet">${T.nothing}</p>`}</section>
+  const todo = S.inbox.filter((i) => i.todo.length), rest = S.inbox.filter((i) => !i.todo.length), gone = S.inbox.filter((i) => i.gone.length), hid = S.inbox.filter((i) => i.hid);
+  return `<div class="page"><section><h1 style="margin-bottom:12px">${T.turnTitle}</h1>${todo.map(inboxRow).join('') || (gone.length || hid.length ? '' : `<p class="quiet">${T.nothing}</p>`)}</section>
     ${gone.length ? `<section class="box"><h2>${T.goneTitle}</h2><p>${T.goneText}</p>${gone.map((i) => `<p><strong>${esc(i.title)}</strong></p>`).join('')}<div>${go('restore', T.restore)}</div></section>` : ''}
+    ${hid.map((i) => `<section class="box"><h2>${esc(i.title)}</h2><p>${T.hid(esc(nameOf(i.hid!.by)), day(i.hid!.at))}</p><div>${alt('write', T.write, i.hid!.by)}</div></section>`).join('')}
     ${rest.length ? `<section><h2>${T.waiting}</h2>${rest.map(inboxRow).join('')}</section>` : ''}
     <section><h2 style="margin-bottom:8px">${T.messages}</h2>${LETTERS ? `<p style="margin-bottom:12px"><a href="letters">${T.letters}</a></p>` : ''}${S.to ? `<div class="box" style="margin:8px 0 20px">${field('m-text', T.messageTo(esc(nameOf(S.to))), { area: true })}<div>${go('send', T.send)}</div></div>` : ''}${S.mail.length ? `<p class="quiet small" style="margin-bottom:8px">${T.strangers}</p>` : ''}${S.mail.map((m) => `<div class="msg"><p>${mark(m.from)} <strong>${esc(nameOf(m.from))}</strong> <span class="quiet small">${day(m.at)}</span></p><p class="body">${esc(m.text)}</p>${m.from === me.me.pubkey ? '' : screenLetter(m.text).map((w) => `<p class="note"><b>${T.safety[w.level]}</b><span>${esc(w[lang])}</span></p>`).join('')}${m.from === me.me.pubkey ? '' : `<div class="act">${alt('write', T.reply, m.from)}${m.about ? alt('open', T.aboutJob, m.about) : ''}</div>`}</div>`).join('') || `<p class="quiet">${T.noMessages}</p>`}</section></div>`;
 }
@@ -266,7 +267,7 @@ async function refresh() {
       S.parts = await me.children(id);
       if (S.open === id) S.view = v;
     }
-    if (S.tab === 'turn') { S.mail = (await me.messages()).filter((m) => m.from !== me.me.pubkey); await know([...S.mail.map((m) => m.from), S.to]); }
+    if (S.tab === 'turn') { S.mail = (await me.messages()).filter((m) => m.from !== me.me.pubkey); await know([...S.mail.map((m) => m.from), ...S.inbox.map((i) => i.hid?.by), S.to]); }
     if (S.tab === 'people') { S.people = await me.findWorkers({ limit: 200 }); for (const p of S.people) names.set(p.pubkey, p); }
     if (S.tab === 'me') { await know([me.me.pubkey]); S.mine = await me.assess(me.me.pubkey); }
     S.offline = false;
@@ -329,13 +330,13 @@ const actions: Record<string, (arg: string) => unknown> = {
     if (!val('reason')) { $('#reason')!.focus(); throw new Hint(T.needReason); }
     return me.propose(id(), Math.min(99, Math.max(0, Number(val('less')))), val('reason'));
   },
-  deliver: () => { if (!val('result')) throw new Hint(T.deliverMsg); return me.deliver(id(), val('result'), val('unchecked')); },
+  deliver: () => { if (!val('result')) throw new Hint(T.deliverMsg); return me.deliver(id(), val('result'), val('unchecked'), (r) => toast(r.lost.length ? T.restoredSome : T.alsoBack)); },
   propose: () => {
     const share = Number(val('share'));
     if (S.view!.phase === 'delivered' && share < 100 && !val('reason')) { $('#reason')!.focus(); throw new Hint(T.needReason); }
     return me.propose(id(), share, val('reason'), !!$<HTMLInputElement>('#final')?.checked);
   },
-  restore: async () => { toast((await me.restore()).some((r) => r.lost) ? T.restoredSome : T.restored); },
+  restore: async () => { toast((await me.restore()).some((r) => r.lost.length) ? T.restoredSome : T.restored); },
   rule: (a) => me.rule(id(), a as 'client' | 'worker', val('reason')),
   write: async (a) => { S.to = a; S.about = S.tab === 'jobs' ? S.open : ''; location.hash = 'turn'; await know([a]); setTimeout(() => $('#m-text')?.focus(), 100); },
   send: async () => { if (!val('m-text')) return; await me.message(S.to, val('m-text'), S.about || undefined); S.to = ''; toast(T.sent); },

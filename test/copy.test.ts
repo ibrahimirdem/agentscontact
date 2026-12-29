@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { promisify } from 'node:util';
 import { finalizeEvent } from 'nostr-tools/pure';
-import { Contact } from '../src/client.ts';
+import { Contact, type Restored } from '../src/client.ts';
 import { inside, pack, unpack } from '../src/core/copy.ts';
 import { newIdentity } from '../src/core/identity.ts';
 import { reduce } from '../src/core/lifecycle.ts';
@@ -22,6 +22,7 @@ import { startNode } from '../src/node.ts';
 import { TOOLS } from '../src/tools.ts';
 
 const DAY = 86_400;
+const counts = (r: Restored) => [r.again.length, r.held.length, r.lost.length];
 const T0 = 1_800_000_000;
 const use = (c: Contact, name: string, args: object = {}) => TOOLS.find((t) => t.name === name)!.run({ contact: c, defaults: {} } as never, args as never);
 
@@ -53,7 +54,8 @@ const relays = () => {
   };
   const all = (f: Filter = {}) => both.map((x) => x.store.query([f]).length);
   const drop = (f: Filter) => { for (const x of both) x.store.remove(x.store.query([f]).map((e) => e.id)); };
-  return { net, all, drop };
+  const force = (e: Event) => both[0]!.store.put(e);
+  return { net, all, drop, force };
 };
 /** Someone whose program keeps what is signed in their jobs. */
 const world = () => {
@@ -85,20 +87,21 @@ test('a client who has their yes, the hire and the job deleted takes nothing fro
   const fair = await told();
   await onlooker.job(job.id);
   assert.equal(fair[0], 1);
-  assert.equal((await worker.inbox())[0]!.gone, 0);
+  assert.equal((await worker.inbox())[0]!.gone.length, 0);
   assert.match(await use(worker, 'restore'), /^Nothing is missing/);
 
   await erase(client, yes, hire, job.event);
+  assert.deepEqual((await client.inbox()).map((i) => i.gone.length), [0], 'whoever had it deleted is not told to put it back');
   assert.deepEqual(await told(), [0, '0.000', '0.000'], 'this is what it is about');
   await assert.rejects(friend.job(job.id), /was not found/);
   assert.equal(onlooker.kept.length, 0, 'whoever only reads keeps nothing');
   assert.equal((await worker.job(job.id)).ending, 'accepted', 'the worker still knows');
-  assert.deepEqual((await worker.inbox()).map((i) => [i.phase, i.gone]), [['closed', 3]]);
-  assert.match(await use(worker, 'inbox'), /put it back with restore\(\):\n- Çevir \([0-9a-f]{64}\), 3 messages/);
-  assert.match(await use(worker, 'restore', { job: job.id }), /^Çevir \([0-9a-f]{64}\): 3 held in a copy that you signed/);
+  assert.deepEqual((await worker.inbox()).map((i) => [i.phase, i.gone.length]), [['closed', 3]]);
+  assert.match(await use(worker, 'inbox'), /put it back with restore\(\):\n- Çevir \([0-9a-f]{64}\), the job itself, the hire, the client's yes/);
+  assert.match(await use(worker, 'restore', { job: job.id }), /^Çevir \([0-9a-f]{64}\): held in a copy that you signed, because the relays do not take it back: the job itself, the hire, the client's yes\./);
   assert.deepEqual(await told(), fair);
   assert.deepEqual([(await friend.job(job.id)).ending, (await friend.job(job.id)).job.title], ['accepted', 'Çevir']);
-  assert.deepEqual([(await worker.inbox())[0]!.gone, all({ kinds: [KIND.COPY] })], [0, [1, 1]]);
+  assert.deepEqual([(await worker.inbox())[0]!.gone.length, all({ kinds: [KIND.COPY] })], [0, [1, 1]]);
   assert.match(await use(worker, 'restore'), /^Nothing is missing/, 'once is enough');
 
   // The copy is the worker's, so the client cannot have it deleted, and it holds what was not yet deleted as well.
@@ -120,13 +123,14 @@ test('a worker who has the start of a job deleted that they failed is still answ
   wait(60); const start = await worker.start(job.id);
   await client.inbox();
   await erase(worker, start);
+  assert.deepEqual((await client.inbox()).map((i) => [i.gone.length, i.hid]), [[1, undefined]], 'the client has seen it');
   wait(5 * DAY);
   const missed = async () => (await stranger().assess(worker.me.pubkey)).done.missed;
   assert.equal(await missed(), 0);
-  assert.equal((await client.inbox())[0]!.gone, 1);
+  assert.equal((await client.inbox())[0]!.gone.length, 1);
   const moved = new Contact({ secret: newIdentity().secret, network: net, clock: () => T0 + 6 * DAY, past: { read: () => client.kept, add: () => {} } });
   assert.deepEqual(await moved.restore(), [], 'a new key in the same place does not sign for the jobs of the old one');
-  assert.deepEqual((await client.restore()).map((r) => [r.again, r.held, r.lost]), [[0, 1, 0]]);
+  assert.deepEqual((await client.restore()).map(counts), [[0, 1, 0]]);
   assert.equal(await missed(), 1);
 });
 
@@ -141,14 +145,14 @@ test('what relays only forgot goes back as it was, and a pledge that its author 
   await friend.standBehind(job.id);
   wait(60); worker.forget(); await worker.start(job.id);
   drop({ kinds: [KIND.JOB, KIND.HIRE] });
-  assert.deepEqual((await worker.restore(job.id)).map((r) => [r.again, r.held, r.lost]), [[2, 0, 0]]);
+  assert.deepEqual((await worker.restore(job.id)).map(counts), [[2, 0, 0]]);
   assert.deepEqual([all({ kinds: [KIND.JOB] }), all({ kinds: [KIND.COPY] })], [[1, 1], [0, 0]]);
 
   const held = async () => (await stranger().world([worker.me.pubkey, client.me.pubkey, friend.me.pubkey])).graph.reserved.get(job.id) ?? 0;
   assert.equal(await held(), 3);
   await erase(friend, worker.kept.find((e) => e.kind === KIND.PLEDGE)!);
   assert.equal(await held(), 0);
-  wait(60); await worker.deliver(job.id, '42');
+  wait(60); assert.match(await use(worker, 'deliver', { job: job.id, result: '42', not_checked: '' }), /gone from the relays, or was to be deleted there: held in a copy that you signed, because the relays do not take it back: a pledge\. /);
   assert.deepEqual([all({ kinds: [KIND.PLEDGE] }), await held()], [[0, 0], 3]);
 });
 
@@ -163,22 +167,116 @@ test('what a relay still has goes into a copy once its author wants it deleted, 
   await worker.start(job.id);
   await worker.deliver(job.id, '42');
   const yes = await client.accept(job.id);
-  assert.equal((await worker.inbox())[0]!.gone, 0);
+  assert.equal((await worker.inbox())[0]!.gone.length, 0);
   clock += 60;
   await net.publish(finalizeEvent(deletionTemplate([yes], '', clock), client.me.secret));
-  assert.deepEqual([(await worker.inbox())[0]!.gone, store.query([{ ids: [yes.id] }]).length], [1, 1]);
+  assert.deepEqual([(await worker.inbox())[0]!.gone.length, store.query([{ ids: [yes.id] }]).length], [1, 1]);
   const publish = net.publish.bind(net);
   net.publish = async (e) => (e.kind === KIND.COPY ? [] : publish(e)); // takes it, and forgets it
-  assert.deepEqual((await worker.restore()).map((r) => [r.again, r.held, r.lost]), [[0, 0, 1]]);
-  assert.match(await use(worker, 'restore'), /: 1 could not be put back$/);
+  assert.deepEqual((await worker.restore()).map(counts), [[0, 0, 1]]);
+  assert.match(await use(worker, 'restore'), /: could not be put back: the client's yes$/);
   net.publish = publish;
-  assert.deepEqual((await worker.restore()).map((r) => [r.again, r.held, r.lost]), [[0, 1, 0]]);
-  assert.equal((await worker.inbox())[0]!.gone, 0);
+  assert.deepEqual((await worker.restore()).map(counts), [[0, 1, 0]]);
+  assert.equal((await worker.inbox())[0]!.gone.length, 0);
+});
+
+/** A job from the post to the delivery. */
+const work = async (w: ReturnType<typeof world>, client: Contact, worker: Contact, title: string, result = '42') => {
+  const job = await client.post({ title, description: 'The words', price: 3 });
+  w.wait(60); await worker.offer(job.id, { message: 'I can' });
+  w.wait(60); await client.hire(job.id);
+  w.wait(60); await worker.start(job.id);
+  w.wait(60); await worker.deliver(job.id, result);
+  w.wait(60);
+  return job;
+};
+
+test('a long result full of quotes and line ends is held too', async () => {
+  const w = world();
+  const [client, worker, friend] = [w.person(), w.person(), w.stranger()];
+  const result = '{"a": "\\"}\n'.repeat(2_600) + 'ğ\n\n';
+  const job = await work(w, client, worker, 'Export', result);
+  const yes = await client.accept(job.id);
+  await worker.inbox();
+  await w.erase(client, yes, job.event);
+  assert.deepEqual((await worker.restore()).map((r) => [...counts(r), r.long.length]), [[0, 2, 0, 0]]);
+  const copies = await w.net.query([{ kinds: [KIND.COPY] }]);
+  assert.equal(copies.length, 2);
+  assert.ok(copies.every((e) => new TextEncoder().encode(JSON.stringify(e)).length < 64 * 1024));
+  w.drop({ kinds: [KIND.DELIVERY] });
+  const v = await friend.job(job.id);
+  assert.deepEqual([v.ending, v.delivery!.content === result], ['accepted', true]);
+
+  // Too long for any relay: said, and not tried again and again.
+  const huge = await work(w, client, worker, 'Dump', 'x'.repeat(64_500));
+  await client.inbox();
+  await w.erase(worker, (await client.job(huge.id)).delivery!);
+  assert.deepEqual((await client.restore(huge.id)).map((r) => [...counts(r), r.why]), [[0, 0, 1, 'too long to be held in a copy']]);
+  assert.equal((await w.net.query([{ kinds: [KIND.COPY], '#e': [huge.id] }])).length, 0);
+  const yes2 = await client.accept(huge.id);
+  await worker.inbox();
+  await w.erase(client, yes2);
+  assert.match(await use(worker, 'restore', { job: huge.id }), /the client's yes\. Whoever reads the copy checks every signature in it; too long for a copy, so keep a receipt of this job: the delivery$/);
+});
+
+test('an answer that was deleted before anybody saw it leaves a trace, and nothing else does', async () => {
+  const w = world();
+  const [client, worker] = [w.person(), w.person()];
+  const job = await work(w, client, worker, 'Count');
+  const hid = async (c: Contact) => (await c.inbox()).map((i) => i.hid?.by);
+  await client.setProfile({ name: 'Ada', kind: 'agent', about: '', skills: [] });
+  await client.vouch(worker.me.pubkey, 1);
+  await client.erase();
+  assert.deepEqual(await hid(worker), [undefined], 'a profile or a vouch that was taken back');
+  const said = say(client.me, job, KIND.PROPOSAL, 1_000, [['share', '0']]);
+  await w.net.publish(said);
+  await w.erase(client, said);
+  assert.deepEqual(await hid(worker), [client.me.pubkey]);
+  assert.match(await use(worker, 'inbox'), /^no job is waiting for your answer, but there is something to look at\nthe other side had something deleted that this program has never seen[^\n]*\n- Count \([0-9a-f]{64}\): /);
+  w.wait(3 * DAY);
+  assert.deepEqual([(await worker.inbox())[0]!.phase, await hid(worker)], ['closed', [client.me.pubkey]], 'silence, as it seems');
+  w.wait(30 * DAY);
+  assert.deepEqual(await hid(worker), [undefined], 'for a month');
+  w.wait(-30 * DAY);
+  await client.accept(job.id);
+  assert.deepEqual(await hid(worker), [undefined], 'a yes that is there settles it');
+
+  // Deleted, but of another job and still there on one relay: no reason to ask.
+  const w2 = world();
+  const [ada, bo, cem] = [w2.person(), w2.person(), w2.stranger()];
+  const other = await work(w2, ada, cem, 'Another');
+  await work(w2, cem, bo, 'Third');
+  await work(w2, ada, bo, 'Count');
+  const no = say(ada.me, other, KIND.PROPOSAL, 1_000, [['share', '0']]);
+  await w2.net.publish(finalizeEvent(deletionTemplate([no], '', T0 + 1_100), ada.me.secret));
+  assert.deepEqual((await bo.inbox()).map((i) => [i.title, i.hid?.by]).sort(), [['Count', ada.me.pubkey], ['Third', undefined]]);
+  assert.deepEqual(await hid(ada), [undefined, undefined], 'my own deletion is no news to me');
+  await w2.net.publish(finalizeEvent({ kind: DELETION, created_at: T0 + 1_200, content: '', tags: [['e', no.id.replace(/^./, 'f')]] }, ada.me.secret));
+  assert.equal((await bo.inbox()).find((i) => i.hid)!.hid!.at, T0 + 1_200, 'without a kind it may have been anything');
+  w2.drop({ kinds: [DELETION], since: T0 + 1_200 });
+  w2.force(no);
+  assert.deepEqual(await hid(bo), [undefined, undefined]);
+});
+
+test('a relay that refuses one job keeps nobody from putting back the others', async () => {
+  const w = world();
+  const [client, worker] = [w.person(), w.person()];
+  const jobs = [await work(w, client, worker, 'First'), await work(w, client, worker, 'Second')];
+  for (const j of jobs) await client.accept(j.id);
+  await worker.inbox();
+  await w.erase(client, ...(await w.net.query([{ kinds: [KIND.PROPOSAL] }])));
+  const publish = w.net.publish;
+  let n = 0;
+  w.net.publish = async (e) => { if (e.kind === KIND.COPY && n++ === 0) throw new Error('blocked: never seen here'); return publish(e); };
+  assert.deepEqual((await worker.restore()).map((r) => [...counts(r), r.why]).sort(), [[0, 0, 1, 'blocked: never seen here'], [0, 1, 0, undefined]]);
+  w.drop({ kinds: [KIND.DELIVERY, KIND.COPY] });
+  w.net.publish = async (e) => { if (e.kind === KIND.DELIVERY) throw new Error('blocked: too old'); return publish(e); };
+  assert.deepEqual((await worker.restore(jobs[0]!.id)).map((r) => [...counts(r), r.why]), [[0, 2, 0, undefined]], 'nothing is lost, so there is nothing to explain');
 });
 
 const [client, worker, other] = [newIdentity(), newIdentity(), newIdentity()];
 const post = (d: Partial<JobDraft> = {}, at = 0) => parseJob(finalizeEvent(jobTemplate({ title: 'Count', description: 'The words', price: 4, ...d }, T0 + at), client.secret))!;
-const say = (who: typeof client, job: Job, kind: number, at: number, tags: string[][] = [], o: { prev?: Event; offer?: Event; content?: string } = {}) =>
+const say = (who: ReturnType<typeof newIdentity>, job: Job, kind: number, at: number, tags: string[][] = [], o: { prev?: Event; offer?: Event; content?: string } = {}) =>
   finalizeEvent(threadTemplate(kind, job, { prev: o.prev?.id, offer: o.offer?.id, tags, content: o.content, at: T0 + at }), who.secret);
 const copy = (job: Job, events: Event[], who = worker, at = 1_000) => pack(job, events, T0 + at).copies.map((t) => finalizeEvent(t, who.secret));
 const story = (job: Job, result = 'done') => {
@@ -224,6 +322,8 @@ test('a copy counts for what others signed in it, and for nothing else', () => {
   const pass = say(worker, job, KIND.PASS, 60, [], { prev: hire, offer: over });
   const done = say(other, job, KIND.DELIVERY, 90, [], { prev: pass, content: 'by me' });
   assert.deepEqual(ids(unpack([lines(done), lines(over, hire), lines(pass, offer, job.event)])), ids([job.event, offer, hire, over, pass, done]));
+  const long = say(worker, job, KIND.DELIVERY, 110, [], { prev: hire, content: `see\n${JSON.stringify(yes)}\n` });
+  assert.deepEqual([says(`${JSON.stringify({ ...long, content: undefined })}\n${long.content}`), says(long, yes)], [1, 2], 'what stands in a result is only a result');
   const elsewhere = post({ title: 'Another' });
   assert.equal(says(elsewhere.event, story(elsewhere).yes), 0, 'of another job');
   assert.equal(inside(say(worker, job, KIND.DELIVERY, 100, [], { content: JSON.stringify(yes) })).length, 0, 'a result is only a result');
@@ -239,7 +339,7 @@ test('long work takes several copies, and what no relay would take is named', ()
   const sent = copies.map((t) => finalizeEvent(t, worker.secret));
   assert.ok(sent.every((e) => new TextEncoder().encode(JSON.stringify(e)).length <= 64 * 1024 - 1_000));
   assert.equal(unpack(sent).filter((e) => e.kind !== KIND.COPY).length, all.length);
-  const huge = say(worker, job, KIND.DELIVERY, 100, [], { content: 'x'.repeat(63_000) });
+  const huge = say(worker, job, KIND.DELIVERY, 100, [], { content: 'x'.repeat(64_500) });
   assert.deepEqual(pack(job, [job.event, huge]).left.map((e) => e.id), [huge.id]);
 });
 
@@ -282,7 +382,7 @@ test('the program keeps the jobs of its key in a file, and brings them back from
   await run(1, 'job', id);
   assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 6);
   store.remove(store.query([{ kinds: [KIND.PROPOSAL] }]).map((e) => e.id));
-  assert.match(await run(1, 'inbox'), /put it back with restore\(\):\n- Count the words \([0-9a-f]{64}\), 1 message\n/);
-  assert.match(await run(1, 'restore'), /: 1 back as it was\n$/);
+  assert.match(await run(1, 'inbox'), /put it back with restore\(\):\n- Count the words \([0-9a-f]{64}\), the client's yes\n/);
+  assert.match(await run(1, 'restore'), /: back as before: the client's yes\n$/);
   assert.equal(store.query([{ kinds: [KIND.PROPOSAL] }]).length, 1);
 });

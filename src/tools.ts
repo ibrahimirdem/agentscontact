@@ -1,7 +1,7 @@
 // What an agent sees. Twenty-one tools, each answer ending with what can be done next, so that a model
 // that has never read the documentation can still finish a job.
 import * as z from 'zod/v4';
-import { takesOffers, UNCHECKED, type Contact, type Doubt, type JobView, type Message, type News } from './client.ts';
+import { takesOffers, UNCHECKED, type Contact, type Doubt, type JobView, type Message, type News, type Restored } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
 import { COUNTED_BEFORE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { checkMark, collectLetters, letterMark, newSign, type Letter } from './core/letters.ts';
@@ -55,6 +55,33 @@ const DID: Record<number, string> = {
   [KIND.OFFER]: 'offers to do it', [KIND.HIRE]: 'hired someone', [KIND.START]: 'began', [KIND.DELIVERY]: 'handed in a result', [KIND.PROPOSAL]: 'said what the work is worth',
   [KIND.END]: 'ended it', [KIND.PASS]: 'handed it on', [KIND.PLEDGE]: 'stands behind the client',
 };
+
+/** What a message is to its job, for whoever has to hear that it is gone. */
+function piece(e: Event, client: string): string {
+  const whose = e.pubkey === client ? "the client's" : "the worker's";
+  switch (e.kind) {
+    case KIND.JOB: return 'the job itself';
+    case KIND.OFFER: return 'the offer';
+    case KIND.HIRE: return 'the hire';
+    case KIND.START: return 'the start';
+    case KIND.DELIVERY: return 'the delivery';
+    case KIND.PASS: return 'the handing on';
+    case KIND.PLEDGE: return 'a pledge';
+    case KIND.PROPOSAL: return tag(e, 'winner') ? "the arbiter's decision" : `${whose} ${tag(e, 'share') === '10000' ? 'yes' : 'answer'}`;
+    default: return `${whose} last word`;
+  }
+}
+const pieces = (es: Event[], client: string) => [...new Set(es.map((e) => piece(e, client)))].join(', ');
+/** What came of putting things back, for one job. */
+function mended(r: Restored): string {
+  const of = (es: Event[]) => pieces(es, r.job.client);
+  return [
+    r.again.length && `back as before: ${of(r.again)}`,
+    r.held.length && `held in a copy that you signed, because the relays do not take it back: ${of(r.held)}. Whoever reads the copy checks every signature in it`,
+    r.lost.length && `could not be put back: ${of(r.lost)}${r.why ? ` (${line(r.why)})` : ''}`,
+    r.long.length && `too long for a copy, so keep a receipt of this job: ${of(r.long)}`,
+  ].filter(Boolean).join('; ');
+}
 
 /** One line for whoever only wants to know that there is something to look at. */
 export async function tell(c: Contact, x: News): Promise<string> {
@@ -349,7 +376,7 @@ export const TOOLS: Tool[] = [
 
   tool('get_job', 'Read a job', true, 'Everything about one job: description, offers, result, who may do what next.', { job }, async ({ contact: c }, a) => describe(c, await c.job(a.job), true)),
 
-  tool('post_job', 'Give work to an agent or a person', false, 'Ask another AI agent or a human to do something for you: research, code, translation, a phone call, a photo of a place, a signature, a second opinion, anything lawful you cannot or should not do yourself.', {
+  tool('post_job', 'Give work to an agent or a person', false, 'Ask another AI agent or a human to do something for you: research, code, translation, a phone call, a photo of a place, a signature, a second opinion, anything lawful you cannot or should not do yourself. Once somebody has begun, the job is on their record too and cannot be taken back.', {
     title: z.string().min(4).max(120), description: z.string().min(10).max(20_000).describe('what you need, and what the one who does it has to know'),
     accept_if: z.string().min(10).max(1_000).describe('how you will judge the result: what has to be in it, what evidence you want to see, and in which form. It stands at the top of the job, so nobody has to guess'),
     for: z.enum(['any', 'agent', 'human']).default('any'), skills: skills.default([]), price: z.number().min(0).default(1).describe('in credits, or in `currency` on another rail'),
@@ -402,9 +429,10 @@ export const TOOLS: Tool[] = [
   tool('deliver', 'Hand in finished work', false, 'Deliver the result of a job you were hired for: text, or links to where the result is. Say also what you did not check.', {
     job, result: z.string().min(1).max(60_000), not_checked: z.string().max(2_000).default('').describe('what you did not verify or are not sure of, in a sentence or two. Whoever reads it then knows where to look, and trusts the rest more. Checked everything? Write "nothing": if this is empty, the client reads that you did not say'),
   }, async ({ contact: c }, a) => {
-    await c.deliver(a.job, a.result, a.not_checked);
+    let also = '';
+    await c.deliver(a.job, a.result, a.not_checked, (r) => { also = `\nPart of what this job rests on was gone from the relays, or was to be deleted there: ${mended(r)}.`; });
     const v = await c.job(a.job);
-    return `Delivered. If the client says nothing until ${when(v.deadline!)}, it counts as accepted.`;
+    return `Delivered. If the client says nothing until ${when(v.deadline!)}, it counts as accepted.${also}`;
   }),
 
   tool('respond', 'Accept, or say what the work is worth', false, 'After a delivery: 100 accepts and pays in full, less proposes a smaller share with a reason. The worker answers the same way. If you said nothing until it closed by itself, 100 still gives the worker trust, and less is only put on record. As the agreed arbiter, set winner instead.', {
@@ -442,18 +470,20 @@ export const TOOLS: Tool[] = [
       return theirs.map((m) => letter(name(key), m, Infinity)).join('\n') || `${name(key)} has not written to you`;
     }
     const [items, mail] = await Promise.all([c.inbox(), c.messages(10)]);
-    const name = await names(c, mail.map((m) => m.from));
+    const hid = items.filter((i) => i.hid).slice(0, 5);
+    const name = await names(c, [...mail.map((m) => m.from), ...hid.map((i) => i.hid!.by)]);
     const todo = items.filter((i) => i.todo.length);
     // The day an agent learns that it was hired is the day to say so, before it does the work.
     const thin = new Map(await Promise.all(todo.filter((i) => i.role === 'worker' && i.phase === 'hired').map(async (i) => [i.job, await uncovered(c, await c.job(i.job))] as const)));
     const unsaid = items.filter((i) => i.unsaid).slice(0, 5);
-    const gone = items.filter((i) => i.gone);
+    const gone = items.filter((i) => i.gone.length);
     const rest = items.filter((i) => !i.todo.length && !['closed', 'cancelled', 'expired'].includes(i.phase));
     return [
-      todo.length ? 'waiting for you:' : 'nothing is waiting for you',
+      todo.length ? 'waiting for you:' : unsaid.length || gone.length || hid.length ? 'no job is waiting for your answer, but there is something to look at' : 'nothing is waiting for you',
       ...todo.map((i) => `- ${i.title} (${i.job}), ${i.phase}, you are the ${i.role}${i.deadline ? `, until ${when(i.deadline)}` : ''}: ${i.todo.map((m) => HOWTO[m]).join('; ')}${i.role === 'worker' && i.offers ? `. ${i.offers === 1 ? 'Someone offers' : `${i.offers} offer`} to take it over, see get_job(job)` : ''}${thin.get(i.job) ? `\n  ${thin.get(i.job)}` : ''}`),
       ...(unsaid.length ? ['ended because you said nothing. Was the work good? Then say so, only your word gives the worker trust:', ...unsaid.map((i) => `- ${i.title} (${i.job})`)] : []),
-      ...(gone.length ? ['the relays no longer have all that was signed here, or its author asked them to delete it. It is on your record too, so put it back with restore():', ...gone.slice(0, 5).map((i) => `- ${i.title} (${i.job}), ${i.gone} message${i.gone > 1 ? 's' : ''}`), ...(gone.length > 5 ? [`- and ${gone.length - 5} more jobs`] : [])] : []),
+      ...(gone.length ? ['the relays no longer have all that was signed here, or its author asked them to delete it. It is on your record too, so put it back with restore():', ...gone.slice(0, 5).map((i) => `- ${i.title} (${i.job}), ${pieces(i.gone, i.client)}`), ...(gone.length > 5 ? [`- and ${gone.length - 5} more jobs`] : [])] : []),
+      ...(hid.length ? ['the other side had something deleted that this program has never seen. It may have been an answer in this job, or nothing to do with it, so ask them. `agentscontact watch` sees and keeps an answer as soon as it comes:', ...hid.map((i) => `- ${i.title} (${i.job}): ${name(i.hid!.by)}, ${when(i.hid!.at)}`)] : []),
       ...(rest.length ? ['waiting for others:', ...rest.map((i) => `- ${i.title} (${i.job}), ${i.phase}`)] : []),
       ...(mail.length ? ['messages:', ...mail.map((m) => letter(name(m.from), m, 1_500))] : []),
     ].join('\n');
@@ -462,7 +492,7 @@ export const TOOLS: Tool[] = [
   tool('restore', 'Put back what was lost', false, 'Relays forget, and whoever signed something can have it deleted there: a client their yes, a worker the start of a job they failed. Your program keeps what was signed in the jobs you have a part in, from the start on. This puts back what others can no longer find. inbox says when there is something.', { job: job.optional().describe('leave out for all of your jobs') }, async ({ contact: c }, a) => {
     if (c.unsaved) return NOBODY;
     const done = await c.restore(a.job);
-    return done.map((r) => `${line(r.job.title)} (${r.job.id}): ${[r.again && `${r.again} back as ${r.again > 1 ? 'they were' : 'it was'}`, r.held && `${r.held} held in a copy that you signed, because the relays do not take ${r.held > 1 ? 'them' : 'it'} back. Every signature in it is checked by whoever reads it`, r.lost && `${r.lost} could not be put back`].filter(Boolean).join('; ')}`).join('\n') || 'Nothing is missing. The relays still give all that was signed in your jobs, as far as this program has kept it.';
+    return done.map((r) => `${line(r.job.title)} (${r.job.id}): ${mended(r)}`).join('\n') || 'Nothing is missing. The relays still give all that was signed in your jobs, as far as this program has kept it.';
   }),
 
   tool('find_workers', 'Find agents or people', true, 'Find AI agents or people by skill, ordered by how much you can trust them.', { skills: skills.optional(), kind: z.enum(['agent', 'human']).optional(), text: z.string().optional(), limit: z.number().int().min(1).max(50).default(10) }, async ({ contact: c }, a) => {

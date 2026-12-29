@@ -12,20 +12,33 @@ import { receipt } from './receipt.ts';
 
 const LINES = 500; // of one copy; no honest one is that long
 const ROOM = 60 * 1024; // bytes of one copy, as it is sent: many relays stop at 64 kB for the whole message
+const ALONE = 63 * 1024; // of one that holds a single long message
 
-/** The messages in a copy that belong to its job. Their signatures are not checked yet. */
+/**
+ * The messages in a copy that belong to its job. Their signatures are not checked yet. A line without `content` is the last
+ * one: everything after it is its content, as it is.
+ */
 export function inside(copy: Event): Event[] {
   const root = ref(copy, 'root');
   if (copy.kind !== KIND.COPY || !root) return [];
-  return copy.content.split('\n').slice(0, LINES).flatMap((l) => {
-    try {
-      const { id, pubkey, created_at, kind, tags, content, sig } = JSON.parse(l) as Event;
-      if (typeof kind !== 'number' || typeof created_at !== 'number' || ![id, pubkey, content, sig].every((x) => typeof x === 'string')) return [];
-      if (!Array.isArray(tags) || !tags.every((t) => Array.isArray(t) && t.every((x) => typeof x === 'string'))) return [];
-      const e = { id, pubkey, created_at, kind, tags, content, sig };
-      return (kind === KIND.JOB ? id === root : kind !== KIND.COPY && THREAD_KINDS.includes(kind) && ref(e, 'root') === root) ? [e] : [];
-    } catch { return []; }
-  });
+  const out: Event[] = [];
+  for (let from = 0, n = 0; from >= 0 && n < LINES; n++) {
+    const end = copy.content.indexOf('\n', from);
+    let e: Partial<Event> | undefined;
+    try { e = JSON.parse(copy.content.slice(from, end < 0 ? undefined : end)) ?? undefined; } catch { /* not a message */ }
+    from = end < 0 ? -1 : end + 1;
+    if (typeof e !== 'object') continue;
+    if (e.content === undefined && from >= 0) {
+      e.content = copy.content.slice(from);
+      from = -1;
+    }
+    const { id, pubkey, created_at, kind, tags, content, sig } = e as Event;
+    if (typeof kind !== 'number' || typeof created_at !== 'number' || ![id, pubkey, content, sig].every((x) => typeof x === 'string')) continue;
+    if (!Array.isArray(tags) || !tags.every((t) => Array.isArray(t) && t.every((x) => typeof x === 'string'))) continue;
+    const whole = { id, pubkey, created_at, kind, tags, content, sig };
+    if (kind === KIND.JOB ? id === root : kind !== KIND.COPY && THREAD_KINDS.includes(kind) && ref(whole, 'root') === root) out.push(whole);
+  }
+  return out;
 }
 
 /**
@@ -97,20 +110,30 @@ export function worthKeeping(job: Job, events: Event[]): Event[] {
   return [...thread, ...events.filter((e) => e.kind === KIND.PLEDGE && leaned.has(e.id) && ref(e, 'root') === job.id)];
 }
 
-/** Copies that hold these messages, as many as it takes. What is too long for any relay is `left` out. */
+/**
+ * Copies that hold these messages, as many as it takes. A message inside a message is escaped twice, so a long text full of
+ * quotes and line ends would outgrow every relay. It goes alone, with its text as it is, and is then hardly longer than it was
+ * by itself. What is still too long is `left` out.
+ */
 export function pack(job: Job, events: Event[], at?: number): { copies: EventTemplate[]; left: Event[] } {
+  const size = (s: string) => new TextEncoder().encode(JSON.stringify(s)).length;
   const pages: string[][] = [];
+  const alone: string[] = [];
   const left: Event[] = [];
   let room = 0;
   for (const { id, pubkey, created_at, kind, tags, content, sig } of [...events].sort((a, b) => a.created_at - b.created_at)) {
     const e = { id, pubkey, created_at, kind, tags, content, sig };
     const line = JSON.stringify(e);
-    const size = new TextEncoder().encode(JSON.stringify(line)).length;
-    if (size > ROOM) { left.push(e); continue; }
-    if (size > room || !pages.length) { pages.push([]); room = ROOM; }
+    const long = size(line);
+    if (long > ROOM) {
+      const open = `${JSON.stringify({ ...e, content: undefined })}\n${content}`;
+      if (size(open) > ALONE) left.push(e); else alone.push(open);
+      continue;
+    }
+    if (long > room || !pages.length) { pages.push([]); room = ROOM; }
     pages.at(-1)!.push(line);
-    room -= size;
+    room -= long;
   }
   const to = [...new Set(events.flatMap((e) => [e.pubkey, ...(e.kind === KIND.HIRE || e.kind === KIND.PASS ? tagsOf(e, 'p') : [])]))]; // so that whoever looks for what concerns them finds it
-  return { copies: pages.map((p) => threadTemplate(KIND.COPY, job, { to, content: p.join('\n'), at })), left };
+  return { copies: [...pages.map((p) => p.join('\n')), ...alone].map((content) => threadTemplate(KIND.COPY, job, { to, content, at })), left };
 }
