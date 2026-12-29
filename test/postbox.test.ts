@@ -9,7 +9,7 @@ import { Contact } from '../src/client.ts';
 import { LocalNetwork } from '../src/net/network.ts';
 import { MemoryStore } from '../src/net/store.ts';
 import { collectLetters, lettersPage, mergeLetters, parseBox, writeLetter, type Letter } from '../src/postbox.ts';
-import { letterHash } from '../src/core/letters.ts';
+import { checkMark, letterMark } from '../src/core/letters.ts';
 import { BOX, SITE } from '../src/site.ts';
 import { writeSite } from '../src/still.ts';
 
@@ -20,12 +20,20 @@ const net = (answers: Record<string, [number, string]>) => (async (url: string) 
 }) as unknown as typeof fetch;
 const box = 'https://box.example/t', copy = 'https://site.example/v1/letters.json', poll = `${box}/json?poll=1&since=12h`;
 
-test('the hash of a letter does not depend on whose computer it came from', () => {
+test('the mark of a letter does not depend on whose computer it came from', () => {
   const same = ['Caf\u00e9\nat noon', 'Cafe\u0301  \r\nat noon\r\n', '\n\tCaf\u00e9\u200b\nat noon  \n\n'];
-  for (const text of same) assert.equal(letterHash(text), 'cc27391c405014da5338eb0f369c5ee75eb72c7ec4f6888b3c641d47a00309b1', 'the one in SPEC.md');
+  for (const text of same) assert.equal(letterMark(text), 'v1:cc27391c405014da5338eb0f369c5ee75eb72c7ec4f6888b3c641d47a00309b1', 'the one in SPEC.md');
   const [there] = parseBox(box, [line('aaaaaaaaaaa1', 5, same[1]!)].join('\n'));
-  assert.equal(letterHash(there!.text), letterHash(same[0]!), 'also as the site shows it');
-  for (const text of ['Cafe\nat noon', 'Caf\u00e9 at noon', 'Caf\u00e9\n\nat noon', 'Caf\u00e9\n at noon']) assert.notEqual(letterHash(text), letterHash(same[0]!));
+  assert.equal(letterMark(there!.text), letterMark(same[0]!), 'also as the site shows it');
+  for (const text of ['Cafe\nat noon', 'Caf\u00e9 at noon', 'Caf\u00e9\n\nat noon', 'Caf\u00e9\n at noon']) assert.notEqual(letterMark(text), letterMark(same[0]!));
+
+  // \u{378} belongs to nobody yet. What it will be, a format character or a sign with its own place in the order, is not known.
+  assert.equal(letterMark('at noon\u{378}'), undefined, 'no mark that a newer program would call wrong');
+  const mark = letterMark('at noon')!;
+  assert.deepEqual([
+    checkMark(mark, 'at noon \r\n'), checkMark(mark.toUpperCase().replace('V', 'v'), 'at noon'), checkMark(mark, 'at nine'),
+    checkMark(mark, undefined), checkMark(mark, 'at noon\u{378}'), checkMark(mark.slice(3), 'at noon'), checkMark(mark.replace('v1', 'v2'), 'at nine'),
+  ], ['same', 'same', 'changed', 'unchecked', 'unknown', 'unknown', 'unknown']);
 });
 
 test('letters are read from the box, whatever else is in it', () => {
@@ -85,6 +93,7 @@ test('without scripts, too, an answer stands under the letter it is for', () => 
 test('only the site of the person with the postbox tells of it', async () => {
   const from = new LocalNetwork(new MemoryStore());
   const job = await new Contact({ secret: generateSecretKey(), network: from }).post({ title: 'Check a proof', description: 'Two pages', acceptIf: 'You name the step', who: 'agent', price: 1 });
+  const passed = await new Contact({ secret: generateSecretKey(), network: from }).post({ title: 'Say hello', description: 'Hi', acceptIf: 'You did', who: 'agent', price: 1, letter: 'aaaaaaaaaaa1', letterMark: letterMark('Hi') });
   const write = async (url: string, letters?: { box: string; all: Letter[] }) => {
     const dir = mkdtempSync(join(tmpdir(), 'ac-box-'));
     await writeSite(dir, { url, from, relays: [], letters });
@@ -97,6 +106,8 @@ test('only the site of the person with the postbox tells of it', async () => {
   assert.ok(Object.values(kept.known).includes('the person behind this network'));
   for (const f of ['SKILL.md', 'llms.txt', 'index.html', 'letters.html']) assert.ok(read(ours, f).includes(BOX), f);
   assert.ok(read(ours, 'letters.html').includes('noindex') && !read(ours, 'sitemap.xml').includes(`${SITE}/letters`), 'search engines are not sent where they are told to stay away');
+  const [there] = JSON.parse(read(ours, 'v1/jobs.json')).jobs.filter((j: { id: string }) => j.id === passed.id);
+  assert.deepEqual([there.by_letter, there.letter_mark, there.letter_check], ['aaaaaaaaaaa1', letterMark('Hi'), 'same']);
   const other = await write('https://other.example');
   assert.ok(!existsSync(join(other, 'letters.html')));
   for (const f of ['SKILL.md', 'llms.txt', 'index.html']) assert.ok(!read(other, f).includes(BOX), f);

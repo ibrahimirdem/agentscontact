@@ -67,8 +67,7 @@ export type Job = {
   sealed: boolean; // deliveries are encrypted to the client
   owner?: string;
   letter?: string; // its words came by this letter in an open postbox; `client` only passed them on
-  letterHash?: string; // SHA-256 of the letter's text, as it was when it was passed on
-  letterUnknown?: true; // there is a mark, but in a form that is not known here
+  letterMark?: string; // which words they were when they were passed on, see `letterMark`
   event: Event;
 };
 
@@ -95,7 +94,7 @@ export type JobDraft = {
   sealed?: boolean;
   owner?: string;
   letter?: string;
-  letterHash?: string;
+  letterMark?: string;
 };
 
 export type Profile = {
@@ -127,12 +126,12 @@ const num = (s: string | undefined, fallback: number) => {
   return s !== undefined && Number.isFinite(n) && n >= 0 ? n : fallback;
 };
 /** The letter whose words a job or an offer passes on. */
-export const letterOf = (e: { tags: string[][] }): { letter?: string; letterHash?: string; letterUnknown?: true } => {
-  const [, id = '', hash = ''] = tagRow(e, 'letter') ?? [];
+export const letterOf = (e: { tags: string[][] }): { letter?: string; letterMark?: string } => {
+  const [, id = '', mark = ''] = tagRow(e, 'letter') ?? [];
   if (!/^[\w-]{6,20}$/.test(id)) return {};
-  return { letter: id, ...(/^[0-9a-f]{64}$/i.test(hash) ? { letterHash: hash.toLowerCase() } : hash && { letterUnknown: true }) };
+  return { letter: id, ...(mark && { letterMark: /^[\x21-\x7e]{1,200}$/.test(mark) ? mark : '?' }) }; // a stranger's text is not shown as a mark
 };
-export const letterTag = (o: { letter?: string; letterHash?: string }): string[][] => (o.letter ? [['letter', o.letter, ...(o.letterHash ? [o.letterHash] : [])]] : []);
+export const letterTag = (o: { letter?: string; letterMark?: string }): string[][] => (o.letter ? [['letter', o.letter, ...(o.letterMark ? [o.letterMark] : [])]] : []);
 const slug = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '-');
 const opt = (name: string, v: string | number | undefined): string[][] => (v === undefined || v === '' ? [] : [[name, String(v)]]);
 export const now = () => Math.floor(Date.now() / 1000);

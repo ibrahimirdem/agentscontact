@@ -27,7 +27,7 @@ export const MIN_STEP = 100;
 export const HOLD = 86_400; // how long a hire waits for its answer before the client may choose again
 
 export type Phase = 'open' | 'expired' | 'cancelled' | 'hired' | 'delivered' | 'disputed' | 'arbitrated' | 'closed';
-export type Offer = { id: string; worker: string; price: number; within: number; message: string; at: number; letter?: string; letterHash?: string; letterUnknown?: true; event: Event }; // letter: these words came by it, `worker` only passed them on
+export type Offer = { id: string; worker: string; price: number; within: number; message: string; at: number; letter?: string; letterMark?: string; event: Event }; // letter: these words came by it, `worker` only passed them on
 export type Ending = 'accepted' | 'silence' | 'agreed' | 'ruled' | 'quit' | 'missed' | 'unresolved';
 
 export type JobState = {
@@ -303,8 +303,9 @@ export function tally(states: JobState[]): Tally {
   return t;
 }
 
-/** The day on which `tally` or `countsFor` last began to count differently. Move it with every such change: a version number moves without one. */
-export const COUNTED_SINCE = '2026-12-29';
+/** The last day on which `tally` or `countsFor` changed so that a number can differ, and what was counted before. Move both with every such change: a version number moves without one. */
+export const COUNTED_SINCE = '2026-12-27';
+export const COUNTED_BEFORE = 'silence counted like a yes, and a job that was handed on and not paid in full counted only for whoever had it last';
 
 /** What is begun and not over: at work, handed in and waiting for the client's word, or in a dispute. `since` and `due` are those of the one that comes first. */
 export type Underway = { working: number; since?: number; due?: number; waiting: number; waitingSince?: number; disputed: number };

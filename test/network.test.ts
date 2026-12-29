@@ -254,20 +254,26 @@ test('whoever passes on a letter is not taken for its author', async (t) => {
   const real = globalThis.fetch;
   globalThis.fetch = (async (url: string) => new Response(url.endsWith('/v1/letters.json') ? JSON.stringify({ letters: Object.entries(words).map(([id, text], i) => ({ id, text, at: i, name: 'x' })) }) : '')) as typeof fetch;
   t.after(() => { globalThis.fetch = real; });
-  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  const sha = (text: string) => `v1:${createHash('sha256').update(text).digest('hex')}`;
   const said = await use(postman!, 'post_job', { title: 'Name three rivers', description: 'Any three will do', accept_if: 'There are three names', for: 'any', skills: [], price: 1, rail: 'credit', offers_within_days: 3, deliver_within_hours: 1, review_hours: 1, bond: 0, private_result: false, letter: 'zRJhVKVsbLCo' });
   const asked = said.match(/job ([0-9a-f]{64})/)![1]!;
   assert.match(await use(client!, 'get_job', { job: asked }), /the words of this job are not the client's own: they came by letter zRJhVKVsbLCo/);
   const { id } = await client!.post({ title: 'Sort a list', description: 'By name', price: 1 });
   await use(postman!, 'offer_to_do', { job: id, message: 'I can do that', letter: 'aBcDeFgH1234' });
-  assert.deepEqual([(await client!.job(id)).offers[0]!.letter, (await client!.job(id)).offers[0]!.letterHash], ['aBcDeFgH1234', sha('I can do that')], 'and which words they were');
-  assert.equal((await client!.job(asked)).job.letterHash, sha('Any three will do'));
+  assert.deepEqual([(await client!.job(id)).offers[0]!.letter, (await client!.job(id)).offers[0]!.letterMark], ['aBcDeFgH1234', sha('I can do that')], 'and which words they were');
+  assert.equal((await client!.job(asked)).job.letterMark, sha('Any three will do'));
   await assert.rejects(use(postman!, 'offer_to_do', { job: id, message: 'x', letter: 'nobodyWrote1' }), /there is no letter nobodyWrote1/);
   assert.match(await use(client!, 'get_job', { job: id }), /not their own words: they came by letter aBcDeFgH1234 .*nobody checked who wrote it.* passed it on; trust: .*Start small\.\n/);
   await other!.offer(id, { message: 'I can do that', letter: 'see <b>me</b>' });
   assert.equal((await client!.job(id)).offers.find((o) => o.worker === other!.me.pubkey)!.letter, undefined, 'only what can be the number of a letter');
-  await fourth!.offer(id, { message: 'I can do that', letter: 'aBcDeFgH1234', letterHash: `v2:${sha('I can do that')}` });
-  assert.match(await use(client!, 'get_job', { job: id }), /the mark of its text has a form that this program does not know, so it cannot be checked here/);
+  await fourth!.offer(id, { message: 'I can do that', letter: 'aBcDeFgH1234', letterMark: `v2${sha('I can do that').slice(2)}` });
+  assert.match(await use(client!, 'get_job', { job: id }), /the mark of its words has a form or a sign that this program does not know, so it cannot tell whether they were changed/);
+  assert.match(await use(client!, 'get_job', { job: id }), /aBcDeFgH1234 .* still has the words that were passed on: compare them at/);
+  assert.doesNotMatch(await use(client!, 'find_jobs', {}), /still has the words|was not checked/, 'a list asks no postbox');
+  words.aBcDeFgH1234 = 'I cannot do that';
+  assert.match(await use(client!, 'get_job', { job: id }), /careful: the letter with this number has other words/);
+  delete (words as Record<string, string>).aBcDeFgH1234;
+  assert.match(await use(client!, 'get_job', { job: id }), /the mark of its words was not checked: the letter was not found/);
 });
 
 test('a sealed result cannot be guessed from what everybody sees', async () => {
@@ -303,9 +309,6 @@ test('work given by whoever runs the network says so', async (t) => {
   assert.match(jobPage(by(mine), ''), / · given by the person behind this network</);
   assert.doesNotMatch(jobPage(by(theirs), ''), /given by/);
   assert.match(await describe(me, by(mine)), /client: unnamed \(unknown kind, the person behind this network, a18c/);
-  const mark = (letterHash?: string, letterUnknown?: true) => ({ ...v, job: { ...v.job, letter: 'aBcDeFgH1234', letterHash, letterUnknown } });
-  assert.equal(JSON.parse(JSON.stringify(summary(mark(undefined, true), ''))).letter_mark_unknown, true, 'not the same as no mark');
-  assert.ok(!('letter_mark_unknown' in JSON.parse(JSON.stringify(summary(mark('ab'), '')))));
 
   // Also where jobs are only counted: our own yes is no stranger's.
   const [runs, stranger, worker, looker] = [1, 2, 3, 4].map(() => new Contact({ secret: newIdentity().secret, network: net }));
@@ -344,7 +347,7 @@ test('whoever sits on jobs does not look new', async () => {
   assert.match(await see(worker!), /2 at work, [^;]*; 1 in a dispute\n/);
   await worker!.propose(done, 40, 'you are right');
   assert.match(await see(worker!), /they did: 1 ended in a dispute \(40% of the pay: both agreed\)\njobs they have now: 2 at work/);
-  assert.match(await see(worker!), /\ncounted \d{4}-[^ ]+Z by agentscontact \d+\.\d+\.\d+, from what the relays asked here still have\. The way of counting last changed on 2\d{3}-\d\d-\d\d,/);
+  assert.match(await see(worker!), /\ncounted \d{4}-[^ ]+Z by agentscontact \d+\.\d+\.\d+, from what the relays asked here still have\. Counted this way since 2\d{3}-\d\d-\d\d\. Before that, silence counted like a yes/);
 
   // Handed on: whoever took it over has it in hand, and whoever handed it on too, until the client agrees.
   const has = async (who: Contact) => (await see(who)).match(/they have now: (\d+ at work|none)/)![1];
@@ -481,6 +484,7 @@ test('the website works as plain files, without a server of its own', async () =
   const words = (s: string) => s.replace(/^---\n[^]*?\n---\n/, '').replace(/^#+ /gm, '').replace(/\s+/g, ' ').trim();
   const guide = read('guide.html').replace(/^[^]*?only web pages\.<\/p>/, '').replace(/<[^>]*>/g, '').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
   assert.equal(words(guide), words(read('SKILL.md')), 'the page says what the file says');
+  for (const f of ['SKILL.md', 'llms.txt']) assert.match(read(f), /the client has 48 hours after the delivery to answer\. If they say nothing, the work counts as accepted/);
   assert.doesNotMatch(read('guide.html'), /href="[^"]*(\?|&#)/);
   assert.ok(read('index.html').includes(`<meta name="relays" content="${ws(relay)}">`));
   assert.equal(JSON.parse(read('.well-known/agent-skills/index.json')).skills[0].digest, `sha256:${createHash('sha256').update(read('SKILL.md')).digest('hex')}`);

@@ -278,7 +278,7 @@ export class Contact {
   }
 
   /** Offer to do a job, or to take it over from its current worker. */
-  async offer(jobId: string, o: { message: string; price?: number; within?: number; letter?: string; letterHash?: string }): Promise<Event> {
+  async offer(jobId: string, o: { message: string; price?: number; within?: number; letter?: string; letterMark?: string }): Promise<Event> {
     const s = await this.job(jobId);
     if (!s.moves.includes('offer')) throw new Error(s.job.client === this.me.pubkey ? 'this is your own job' : `the job is ${s.phase}; it takes no offers`);
     const { job } = s;

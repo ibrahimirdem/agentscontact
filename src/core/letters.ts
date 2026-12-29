@@ -19,7 +19,22 @@ const plain = (s: string) => s.replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === '\n' ? 
 const cut = (s: unknown, n: number) => plain(String(s ?? '')).slice(0, n);
 
 /** SHA-256 of a letter's words. What nobody sees must not change it: how a line ends, spaces before its end, whether é is one sign or two. */
-export const letterHash = (text: string) => bytesToHex(sha256(utf8ToBytes(plain(text).split('\n').map((l) => l.trimEnd()).join('\n').normalize('NFC'))));
+const letterHash = (text: string) => bytesToHex(sha256(utf8ToBytes(plain(text).split('\n').map((l) => l.trimEnd()).join('\n').normalize('NFC'))));
+
+/**
+ * What a job or an offer says about the words of the letter that it passes on. `v1` names the steps of `letterHash`, so that others can
+ * follow. A text with a sign that is new to this program's Unicode has no mark: a newer program may see something in it to leave out or to put in order.
+ */
+export const letterMark = (text: string): string | undefined => (/[\p{Cn}\p{Cs}]/u.test(text) ? undefined : `v1:${letterHash(text)}`);
+
+/** `unknown`: this program cannot tell, now or later. `unchecked`: it could, but it did not see the letter. Neither of them means `changed`. */
+export type MarkCheck = 'same' | 'changed' | 'unknown' | 'unchecked';
+export function checkMark(mark: string | undefined, text: string | undefined): MarkCheck {
+  if (!/^v1:[0-9a-f]{64}$/i.test(mark ?? '')) return 'unknown';
+  if (text === undefined) return 'unchecked';
+  const now = letterMark(text);
+  return now === undefined ? 'unknown' : now === mark!.toLowerCase() ? 'same' : 'changed';
+}
 
 /** What is signed: the text, which box it is for, and which letter it answers. So it cannot be moved to another letter. */
 const sealed = (box: string, text: string, at: number, answers?: string) => ({ kind: LETTER, created_at: at, tags: [['r', box], ...(answers ? [['letter', answers]] : [])], content: text });
