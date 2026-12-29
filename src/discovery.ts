@@ -318,7 +318,6 @@ ${jobs.map((j) => `<entry><title>${xml(j.title)}</title><id>urn:nostr:${j.id}</i
 // XML 1.0 has no way to write most control characters, not even escaped.
 const xml = (s: string) => esc(s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, ''));
 
-/** What people need to know about a node, in both languages. */
 /**
  * SKILL.md once more, as a page. Search engines keep pages rather than text files, and some assistants open by themselves only an
  * address that such an index has seen (openai.com/index/ai-agent-link-safety): two agents could not open SKILL.md for that or a like reason.
@@ -335,6 +334,7 @@ ${first.trim() && `<pre>${link(first.trim())}</pre>\n`}${parts.map((p) => { cons
 </body></html>\n`;
 }
 
+/** What people need to know about a node, in both languages. */
 export function rulesPage(base: string, o: { contact?: string; people: boolean; still?: boolean }) {
   const contact = o.contact ? (/^https?:/.test(o.contact) ? `<a href="${esc(o.contact)}" rel="noopener">${esc(o.contact)}</a>` : `<a href="mailto:${esc(o.contact)}">${esc(o.contact)}</a>`) : undefined;
   const node = o.still ? 'site' : 'node';
