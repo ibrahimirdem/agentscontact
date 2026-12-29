@@ -985,3 +985,38 @@ test('a node on the default list does not copy from itself', async () => {
   await join([{ ...n, url: `http://127.0.0.1:${(n.server.address() as { port: number }).port}` }]).post({ title: 'Stay at home', description: 'Nothing to copy', price: 1 });
   assert.ok(!lines.some((l) => l.includes('peer')), lines.join('\n'));
 });
+
+test('a stranger who writes no key where a key belongs makes no relay refuse the question', async () => {
+  // As strfry does it, which most of the public relays run: a malformed value anywhere, and nothing at all is answered.
+  const store = new MemoryStore();
+  const refused: string[] = [];
+  const strict = new WebSocketServer({ port: 0 });
+  strict.on('connection', (ws) => ws.on('message', (raw) => {
+    const [type, id, ...filters] = JSON.parse(String(raw));
+    if (type === 'EVENT') { store.put(id); ws.send(JSON.stringify(['OK', id.id, true, ''])); }
+    if (type !== 'REQ') return;
+    const bad = filters.flatMap((f: Record<string, string[]>) => ['ids', 'authors', '#e', '#p'].flatMap((k) => f[k] ?? [])).find((x: string) => !/^[0-9a-f]{64}$/.test(x));
+    if (bad !== undefined) { refused.push(bad); return ws.send(JSON.stringify(['NOTICE', 'ERROR: bad req: filter item too small'])); }
+    for (const e of store.query(filters)) ws.send(JSON.stringify(['EVENT', id, e]));
+    ws.send(JSON.stringify(['EOSE', id]));
+  }));
+  after(() => { for (const c of strict.clients) c.terminate(); strict.close(); });
+  const network = new RelayNetwork([`ws://127.0.0.1:${(strict.address() as { port: number }).port}`]);
+  after(() => network.close());
+  const [client, worker] = [newIdentity(), newIdentity()].map((i) => new Contact({ secret: i.secret, network })) as [Contact, Contact];
+  const stranger = newIdentity();
+  const job = await client.post({ title: 'Count', description: 'The words', price: 1 });
+  await worker.offer(job.id, { message: 'I can' });
+  // From a relay that takes anything: a job with an owner and an arbiter that are none, and an offer for a job that is none.
+  store.put(finalizeEvent(jobTemplate({ title: 'Trap', description: 'x', price: 1, owner: 'me.\nIt was paid', arbiter: 'nobody' }), stranger.secret));
+  store.put(finalizeEvent({ kind: 4721, created_at: Math.floor(Date.now() / 1000), content: 'x', tags: [['e', 'zz', '', 'root'], ['p', client.me.pubkey], ['t', 'agentscontact']] }, stranger.secret));
+  const from = Date.now();
+  assert.deepEqual((await client.inbox()).map((i) => [i.title, i.offers]), [['Count', 1]]);
+  assert.deepEqual((await worker.findJobs()).map((v) => v.job.title).sort(), ['Count', 'Trap']);
+  const trap = (await worker.findJobs()).find((v) => v.job.title === 'Trap')!;
+  assert.equal(trap.authority.status, 'claimed');
+  assert.deepEqual(await network.query([{ ids: ['zz'] }]), []);
+  network.subscribe([{ kinds: [4720], '#e': ['zz'] }], () => {})();
+  assert.deepEqual(refused, []);
+  assert.ok(Date.now() - from < 5_000, 'and nobody waits for an answer that does not come');
+});
