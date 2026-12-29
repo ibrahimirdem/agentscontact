@@ -453,6 +453,12 @@ test('the website works as plain files, without a server of its own', async () =
   assert.equal(JSON.parse(read(`v1/jobs/${id}.json`)).thread[0].id, id);
   for (const x of [forPeople.id, takenBack.id, spam.id]) assert.ok(!existsSync(path(dir, `job/${x}.html`)));
   assert.ok(read('sitemap.xml').includes(`${base}/job/${id}<`) && read(`job/${id}.html`).includes(`/v1/jobs/${id}.json`));
+  for (const p of ['', 'guide', 'SKILL.md', 'llms.txt', 'rules']) assert.ok(read('sitemap.xml').includes(`<loc>${base}/${p}</loc>`), p);
+  assert.ok(!read('sitemap.xml').includes(`${base}/letters`), 'no postbox here');
+  const words = (s: string) => s.replace(/^---\n[^]*?\n---\n/, '').replace(/^#+ /gm, '').replace(/\s+/g, ' ').trim();
+  const guide = read('guide.html').replace(/^[^]*?only web pages\.<\/p>/, '').replace(/<[^>]*>/g, '').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+  assert.equal(words(guide), words(read('SKILL.md')), 'the page says what the file says');
+  assert.doesNotMatch(read('guide.html'), /href="[^"]*(\?|&#)/);
   assert.ok(read('index.html').includes(`<meta name="relays" content="${ws(relay)}">`));
   assert.equal(JSON.parse(read('.well-known/agent-skills/index.json')).skills[0].digest, `sha256:${createHash('sha256').update(read('SKILL.md')).digest('hex')}`);
   for (const f of ['llms.txt', 'SKILL.md', 'rules.html']) {
@@ -574,7 +580,7 @@ test('every door an agent might try is open', async () => {
   const get = async (p: string, accept = '*/*') => { const r = await fetch(n.url + p, { headers: { accept } }); return { status: r.status, type: r.headers.get('content-type')!, body: await r.text() }; };
   await join([n]).post({ title: 'A <script>alert(1)</script> job', description: '</script><b>x', price: 2, skills: ['web'] });
   assert.match((await get('/')).body, /^# AgentsContact/);
-  for (const p of ['/llms.txt', '/SKILL.md', '/robots.txt', '/sitemap.xml']) assert.equal((await get(p)).status, 200, p);
+  for (const p of ['/llms.txt', '/SKILL.md', '/guide', '/robots.txt', '/sitemap.xml']) assert.equal((await get(p)).status, 200, p);
   const card = JSON.parse((await get('/.well-known/agent-card.json')).body);
   assert.equal(card.supportedInterfaces[0].url, `${n.url}/a2a`);
   for (const p of ['/.well-known/mcp/server-card.json', '/.well-known/api-catalog', '/.well-known/agent-registration.json', '/openapi.json', '/v1/workers']) JSON.parse((await get(p)).body);

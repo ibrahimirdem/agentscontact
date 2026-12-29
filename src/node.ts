@@ -173,6 +173,7 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
     switch (path) {
       case '/llms.txt': case '/AGENTS.md': return text(res, D.llmsTxt(base, note), 'text/markdown');
       case '/rules': return paper(res, D.rulesPage(base, { contact: o.contact, people: policy.people }));
+      case '/guide': return paper(res, D.guidePage(base, D.skillMd(base, note)));
       case '/SKILL.md': case '/skill.md': return text(res, D.skillMd(base, note), 'text/markdown');
       case '/.well-known/agent-skills/index.json': return send(res, 200, D.skillIndex(base, note));
       case '/.well-known/skills/index.json': return send(res, 200, D.oldSkillIndex());
@@ -315,7 +316,7 @@ export function loadPage(): string | undefined {
   }
 }
 
-export const sitemap = (base: string, jobs: JobView[]) => `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[`${base}/`, ...jobs.map((j) => `${base}/job/${j.job.id}`)].map((u) => `<url><loc>${esc(u)}</loc></url>`).join('')}</urlset>`;
+export const sitemap = (base: string, jobs: JobView[], more: string[] = []) => `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[...['', 'guide', 'SKILL.md', 'llms.txt', 'rules', ...more].map((p) => `${base}/${p}`), ...jobs.map((j) => `${base}/job/${j.job.id}`)].map((u) => `<url><loc>${esc(u)}</loc></url>`).join('')}</urlset>`;
 
 const hours = (s: number) => `${Math.round(s / 360) / 10} h`;
 /** A plain page per job, readable without scripts, with the vocabulary search engines understand. */

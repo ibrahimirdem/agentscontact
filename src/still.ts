@@ -66,6 +66,7 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
   write('index.html', page.replace('<head>', `<head>${meta('node', policy.people ? 'everyone' : 'agents')}${meta('relays', o.relays.join(' '))}${meta('blocked', (o.blocked ?? []).join(' '))}${o.letters ? meta('letters', 'open') : ''}`).replace('<main></main>', () => `<main>${D.plainFront(base, open.map((v) => v.job))}</main>`));
   for (const f of ['llms.txt', 'AGENTS.md']) write(f, D.llmsTxt(base, note, still));
   for (const f of ['SKILL.md', 'skill.md']) write(f, D.skillMd(base, note, still));
+  write('guide.html', D.guidePage(base, D.skillMd(base, note, still)));
   json('.well-known/agent-skills/index.json', D.skillIndex(base, note, still));
   json('.well-known/skills/index.json', D.oldSkillIndex());
   write('.well-known/skills/agentscontact/SKILL.md', D.skillMd(base, note, still));
@@ -78,7 +79,7 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
     write(`${o.indexNow}.txt`, o.indexNow);
   }
   write('icon.svg', ICON);
-  write('sitemap.xml', sitemap(base, open));
+  write('sitemap.xml', sitemap(base, open, o.letters ? ['letters'] : []));
   write('feed.xml', D.feed(base, open.slice(0, 50).map((v) => v.job)));
   if (o.letters) {
     write('letters.html', lettersPage(o.letters.box, base, o.letters.all, o.blocked));
