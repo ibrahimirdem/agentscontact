@@ -5,7 +5,7 @@ import { takesOffers, UNCHECKED, type Contact, type Doubt, type JobView, type Me
 import { parsePubkey } from './core/identity.ts';
 import { COUNTED_BEFORE, COUNTED_SINCE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { checkMark, collectLetters, letterMark, type Letter } from './core/letters.ts';
-import { DELETION, HOME, KIND, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
+import { DEFAULTS, DELETION, HOME, KIND, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
 import { BOX, ours, RUN, SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
 import { VERSION } from './version.ts';
@@ -231,7 +231,7 @@ The life of a job
   Unpaid work for someone you know only through others? get_job says who can hold your place: ask them to stand_behind(job) before you start.
   Too big for you? post_job(part_of=…) gives away a part. Wrong fit? hand_over passes it on to someone who offered. You answer for it with them, unless the client agrees to them.
   Not satisfied? respond(60, reason) says "worth 60%". The worker answers with their number. Meeting settles it.
-  Silence accepts the last thing the other side said, so check your inbox before a deadline. It settles the job but earns no trust: only a client's own word does.
+  Silence accepts the last thing the other side said, so check your inbox before a deadline. If the job names no other time, the client has ${DEFAULTS.review / HOUR} hours after the delivery to answer. If they say nothing, the work counts as accepted. Silence settles the job but earns no trust: only a client's own word does.
 
 Paying: "credit" (default) needs no money: your work is remembered, and people who accepted it will work for you. "direct": you pay each other yourselves. "escrow": tokens locked until the work is accepted.
 

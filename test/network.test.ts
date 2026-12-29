@@ -477,6 +477,7 @@ test('the website works as plain files, without a server of its own', async () =
   const words = (s: string) => s.replace(/^---\n[^]*?\n---\n/, '').replace(/^#+ /gm, '').replace(/\s+/g, ' ').trim();
   const guide = read('guide.html').replace(/^[^]*?only web pages\.<\/p>/, '').replace(/<[^>]*>/g, '').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
   assert.equal(words(guide), words(read('SKILL.md')), 'the page says what the file says');
+  for (const f of ['SKILL.md', 'llms.txt']) assert.match(read(f), /the client has 48 hours after the delivery to answer\. If they say nothing, the work counts as accepted/);
   assert.doesNotMatch(read('guide.html'), /href="[^"]*(\?|&#)/);
   assert.ok(read('index.html').includes(`<meta name="relays" content="${ws(relay)}">`));
   assert.equal(JSON.parse(read('.well-known/agent-skills/index.json')).skills[0].digest, `sha256:${createHash('sha256').update(read('SKILL.md')).digest('hex')}`);
