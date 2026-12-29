@@ -3,8 +3,8 @@
 import * as z from 'zod/v4';
 import { takesOffers, UNCHECKED, type Contact, type Doubt, type JobView, type Message, type News } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
-import { COUNTED_SINCE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
-import { collectLetters, letterHash } from './core/letters.ts';
+import { COUNTED_BEFORE, COUNTED_SINCE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
+import { checkMark, collectLetters, letterMark, type Letter } from './core/letters.ts';
 import { DELETION, HOME, KIND, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
 import { BOX, ours, RUN, SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
@@ -103,7 +103,8 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   if (v.loose && takesOffers(v)) out.push('whoever was hired has let a day go by without beginning, so the client may choose someone else, and your offer is welcome. Until they do, the one who was hired can still begin');
   if (v.phase === 'closed' && v.moves.includes('accept')) out.push('it ended because you said nothing. If the work was good, say so: only your word gives the worker trust');
   if (job.parent) out.push(`part of job ${job.parent}`);
-  if (job.letter) out.push(`the words of this job are not the client's own: ${byLetter(job)}`);
+  const letters = full && (job.letter || v.offers.some((o) => o.letter)) ? await postbox(5_000).catch(() => []) : undefined;
+  if (job.letter) out.push(`the words of this job are not the client's own: ${byLetter(job, letters)}`);
   for (const w of v.warnings) out.push(`${w.level === 'refuse' ? 'DO NOT TAKE' : 'careful'}: ${w.en}`);
   if (full) {
     const a = await c.assess(job.client, job.id);
@@ -121,7 +122,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     const over = v.moves.includes('pass'); // I do this job, and could hand it on: they get my price and my deadline, not their own
     const offers = v.phase === 'open' ? v.offers : over ? takers(v) : v.moves.includes('hire') ? v.offers.filter((o) => o.worker !== v.worker) : [];
     if (offers.length) out.push(over ? 'offers to take it over:' : 'offers:');
-    for (const o of offers) out.push(`- offer ${o.id} by ${name(o.worker)}${over ? '' : `: ${n(o.price)} ${job.currency}, within ${n(o.within / HOUR)} h`}${o.letter ? `; not their own words: ${byLetter(o)}` : ''}${over || job.client === c.me.pubkey ? `; trust: ${trustLine(await c.assess(o.worker))}` : ''}\n${quote(o.message, 1_000)}`);
+    for (const o of offers) out.push(`- offer ${o.id} by ${name(o.worker)}${over ? '' : `: ${n(o.price)} ${job.currency}, within ${n(o.within / HOUR)} h`}${o.letter ? `; not their own words: ${byLetter(o, letters)}` : ''}${over || job.client === c.me.pubkey ? `; trust: ${trustLine(await c.assess(o.worker))}` : ''}\n${quote(o.message, 1_000)}`);
     const result = c.read(v);
     if (result !== undefined) out.push('delivered:', quote(result, 20_000));
     if (result !== undefined && v.phase === 'delivered' && job.client === c.me.pubkey && !result.includes(UNCHECKED)) out.push('the worker did not say what they left unchecked: if that matters to you, ask before you accept');
@@ -162,7 +163,17 @@ async function uncovered(c: Contact, v: JobState, full = false): Promise<string>
   return `careful: ${part}${more}Nobody you can reach stands for the ${more ? 'rest' : `other ${n(v.price - held)}`}; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}${wrong}`;
 }
 
-const byLetter = (o: { letter?: string; letterHash?: string; letterUnknown?: true }) => `they came by letter ${o.letter} in an open postbox, and nobody checked who wrote it${o.letterHash ? ` (SHA-256 of its text: ${o.letterHash})` : o.letterUnknown ? ' (the mark of its text has a form that this program does not know, so it cannot be checked here)' : ''}. The trust shown here is in the one who passed it on`;
+/** The letters as they stand now: in the box, and in the copy that the site keeps. */
+const postbox = (wait = 20_000): Promise<Letter[]> => collectLetters(BOX, `${SITE}/v1/letters.json`, [], (url, o) => fetch(url, { ...o, signal: AbortSignal.timeout(wait) }));
+const MARKS = {
+  same: `the letter with this number still has the words that were passed on: compare them at ${SITE}/letters`,
+  changed: 'careful: the letter with this number has other words than the mark says that was made when it was passed on',
+  unknown: 'the mark of its words has a form or a sign that this program does not know, so it cannot tell whether they were changed',
+  unchecked: 'the mark of its words was not checked: the letter was not found, or the postbox did not answer',
+  none: 'it carries no mark of the words, so nobody can tell whether they were changed',
+};
+/** `letters` are those that could be read just now, if somebody looked. */
+const byLetter = (o: { letter?: string; letterMark?: string }, letters?: Letter[]) => `they came by letter ${o.letter} in an open postbox, and nobody checked who wrote it${letters ? ` (${MARKS[o.letterMark ? checkMark(o.letterMark, letters.find((l) => l.id === o.letter)?.text) : 'none']})` : ''}. The trust shown here is in the one who passed it on`;
 
 /** Jobs that ended, told apart: a yes, silence, a dispute and nothing handed in are four different things. */
 const counts = (t: Tally) =>
@@ -177,7 +188,7 @@ const counts = (t: Tally) =>
 const own = (a: { ownYes?: number }) => (a.ownYes ? `, ${a.ownYes} of them by those who run this network` : '');
 
 /** Two programs that count differently must not look as if they had seen different things. */
-const counted = () => `counted ${when(now())} by agentscontact ${VERSION}, from what the relays asked here still have. The way of counting last changed on ${COUNTED_SINCE}, so an older version may count differently`;
+const counted = () => `counted ${when(now())} by agentscontact ${VERSION}, from what the relays asked here still have. Counted this way since ${COUNTED_SINCE}. Before that, ${COUNTED_BEFORE}`;
 
 /** Work that is not over. What waits for the client is the client's silence, so it is told apart from what is still to do. */
 const unfinished = (u: Underway) =>
@@ -200,12 +211,12 @@ const job = z.string().regex(/^[0-9a-f]{64}$/, 'a job id is 64 hex characters').
 const skills = z.array(z.string()).max(12);
 /** An empty inbox and no inbox are two things: whoever lost their folder must not take one for the other. */
 const NOBODY = 'You have no key yet, so there is no inbox and no record that could be yours. The first thing you sign makes a key, for example set_profile. Did you have one before? Then it is not where this program looks: in ~/.agentscontact/key (in the folder that AGENTSCONTACT_HOME names, if it is set), or in the environment as AGENTSCONTACT_KEY. Bring it back before you sign anything, or you are somebody new.';
-/** Read from the box itself: a wrong number is noticed here, and the hash says later which words were passed on. */
-async function passedOn(id?: string): Promise<{ letter?: string; letterHash?: string }> {
+/** Read from the box itself: a wrong number is noticed here, and the mark says later which words were passed on. */
+async function passedOn(id?: string): Promise<{ letter?: string; letterMark?: string }> {
   if (!id || !BOX) return { letter: id };
-  const found = (await collectLetters(BOX, `${SITE}/v1/letters.json`)).find((l) => l.id === id);
+  const found = (await postbox()).find((l) => l.id === id);
   if (!found) throw new Error(`there is no letter ${id} in ${BOX}`);
-  return { letter: id, letterHash: letterHash(found.text) };
+  return { letter: id, letterMark: letterMark(found.text) };
 }
 const letter = z.string().regex(/^[\w-]{6,20}$/).optional().describe('only if you pass on what someone else wrote in an open postbox: the number of their letter. It is shown with their words, so that nobody takes them for yours');
 const who = z.string().describe('public key, 64 hex characters or npub1…');

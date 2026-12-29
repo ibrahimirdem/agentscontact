@@ -290,7 +290,7 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
 export const summary = (v: JobView, base: string) => ({
   id: v.job.id, title: v.job.title, accept_if: v.job.acceptIf, state: v.phase, takes_offers: takesOffers(v), for: v.job.who, skills: v.job.skills, price: v.price, currency: v.job.currency, rail: v.job.rail.name,
   hours_of_work: v.job.hours, place: v.job.place, deliver_within_seconds: v.job.within, accepted_after_silence_of_seconds: v.job.review, client: v.job.client, client_is: ours(v.job.client), client_owner: v.authority, posted_at: v.job.postedAt,
-  worker: v.worker, share: v.share === undefined ? undefined : v.share / 10_000, warnings: v.warnings.map((w) => w.en), by_letter: v.job.letter, letter_sha256: v.job.letterHash, letter_mark_unknown: v.job.letterUnknown, url: `${base}/job/${v.job.id}`,
+  worker: v.worker, share: v.share === undefined ? undefined : v.share / 10_000, warnings: v.warnings.map((w) => w.en), by_letter: v.job.letter, letter_mark: v.job.letterMark, url: `${base}/job/${v.job.id}`,
 });
 
 const clamp = (s: string | null, fallback: number, max: number) => Math.min(max, Math.max(1, Number(s) || fallback));
