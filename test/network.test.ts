@@ -11,8 +11,8 @@ import { Relay } from 'nostr-tools/relay';
 import { WebSocketServer } from 'ws';
 import { Contact, type News } from '../src/client.ts';
 import { newIdentity } from '../src/core/identity.ts';
-import { jobTemplate, type Event } from '../src/core/protocol.ts';
-import { LocalNetwork, RelayNetwork } from '../src/net/network.ts';
+import { jobTemplate, KIND, tag, threadTemplate, type Event } from '../src/core/protocol.ts';
+import { LocalNetwork, RelayNetwork, type Network } from '../src/net/network.ts';
 import { SqliteStore } from '../src/net/sqlite.ts';
 import { MemoryStore } from '../src/net/store.ts';
 import { startNode, type RunningNode } from '../src/node.ts';
@@ -677,7 +677,7 @@ test('a worker asks for a held place, a guarantor signs, and neither a hidden jo
   const after = await use(worker, 'get_job', { job: id });
   assert.match(after, /your place is held, as soon as you start: all 6 credits of this job are reserved by signature/);
   assert.match(after, /Friend .* stands behind the client here, up to 6 credits/);
-  assert.match(await use(worker, 'start_job', { job: id }), /your place is held: all 6 credits/);
+  assert.match(await use(worker, 'start_job', { job: id }), /your place is held: all 6 credits[^]*\nWhat others signed or began can reach you late\. .* read this job once more with get_job/);
   assert.match(await use(friend, 'show_record'), /stood behind the client, up to 6 credits, for "work/);
 
   // The relays forget what the friend signed. The friend does not, and has only four left for the next.
@@ -728,6 +728,115 @@ test('a second hire blocks no guarantor, a guarantor with nothing left hears why
   assert.match(said, /careful: Friend [^]* signed two promises in the same place, [0-9a-f]{64} and [0-9a-f]{64}\. That proves/);
   assert.match(said, /careful: Friend [^]* signed for 10 credits more than you can see that they trust Boss /);
   assert.match(await fresh(boss, 'check_trust', { who: friend.me.pubkey }), /careful: Friend [^]* signed two promises in the same place/, 'for everybody, not only for those who were wronged');
+});
+
+test('a worker carries the pledges they lean on to every relay, and brings them back when all have lost them', async () => {
+  const [a, b] = [new LocalNetwork(new MemoryStore()), new LocalNetwork(new MemoryStore())];
+  const both: Network = {
+    publish: async (e) => { for (const x of [a, b]) await x.publish(e); return ['a', 'b']; },
+    query: async (f) => [...new Map((await Promise.all([a, b].map((x) => x.query(f)))).flat().map((e) => [e.id, e])).values()],
+    subscribe: (f, on) => a.subscribe(f, on), close: () => {},
+  };
+  const person = (network: Network) => new Contact({ secret: newIdentity().secret, network });
+  const [worker, boss, friend, far] = [person(both), person(both), person(both), person(both)];
+  await worker.vouch(far.me.pubkey, 10);
+  await far.vouch(friend.me.pubkey, 10);
+  await friend.vouch(boss.me.pubkey, 10);
+  const { id } = await boss.post({ title: 'work', description: 'work', price: 5 });
+  await boss.hire(id, (await worker.offer(id, { message: 'I can' })).id);
+  await friend.standBehind(id);
+  far.forget();
+  await far.standBehind(id);
+  const on = (x: LocalNetwork) => x.store.query([{ kinds: [KIND.PLEDGE] }]);
+  const lose = (...xs: LocalNetwork[]) => { for (const x of xs) x.store.remove(on(x).map((e) => e.id)); };
+  const held = async (network: Network) => { const c = person(network); return (await c.world([worker.me.pubkey, boss.me.pubkey, far.me.pubkey, friend.me.pubkey])).graph.reserved.get(id) ?? 0; };
+
+  lose(b);
+  await worker.start(id);
+  assert.deepEqual([on(b).length, await held(b)], [2, 5], 'who reads only the other relay sees the whole way');
+  lose(a, b);
+  worker.forget();
+  assert.match(await use(worker, 'get_job', { job: id }), /your place is held: all 5 credits/, 'the worker has kept them');
+  assert.equal(await held(both), 0);
+  await worker.deliver(id, 'done');
+  assert.deepEqual([on(a).length, on(b).length, await held(a), await held(b)], [2, 2, 5, 5]);
+});
+
+test('what is held for a worker is not counted twice in what trust carries', async () => {
+  const network = new LocalNetwork(new MemoryStore());
+  let clock = Math.floor(Date.now() / 1000) - 3_600;
+  const [worker, boss, friend, pal] = [1, 2, 3, 4].map(() => new Contact({ secret: newIdentity().secret, network, clock: () => clock })) as [Contact, Contact, Contact, Contact];
+  const read = async (id: string) => { clock += 60; worker.forget(); return use(worker, 'get_job', { job: id }); };
+  for (const c of [friend, pal]) await worker.vouch(c.me.pubkey, 10);
+  await friend.vouch(boss.me.pubkey, 6);
+  const { id } = await boss.post({ title: 'work', description: 'work', price: 10 });
+  await boss.hire(id, (await worker.offer(id, { message: 'I can' })).id);
+  assert.match(await read(id), /careful: trust carries 6 of the 10 credits of this job\. Nobody you can reach stands for the rest;/);
+  await friend.standBehind(id);
+  assert.match(await read(id), /careful: 6 of the 10 credits of this job are held for you by signature\. Nobody you can reach stands for the other 4;/);
+  await pal.vouch(boss.me.pubkey, 2);
+  assert.match(await read(id), /careful: 6 of the 10 credits of this job are held for you by signature\. Together with these, trust carries 8 of the 10\. Nobody you can reach stands for the rest;/);
+  await pal.vouch(boss.me.pubkey, 4);
+  assert.match(await read(id), /^6 of the 10 credits of this job are held for you by signature\. Trust carries the rest as far as you can see now, but no place is held for it/m);
+});
+
+test('a gap in what a guarantor signed holds no place until they fill it, and trust that they free too early is noticed', async () => {
+  const network = new LocalNetwork(new MemoryStore());
+  let clock = Math.floor(Date.now() / 1000) - 86_400;
+  const person = () => new Contact({ secret: newIdentity().secret, network, clock: () => clock });
+  const [anna, dia, boss, friend, far] = [person(), person(), person(), person(), person()];
+  const fresh = (c: Contact, name: string, args: object = {}) => { c.forget(); return use(c, name, args); };
+  for (const [c, name] of [[anna, 'Anna'], [dia, 'Dia'], [boss, 'Boss'], [friend, 'Friend'], [far, 'Far']] as const) await c.setProfile({ name, kind: 'agent', about: 'x', skills: [] });
+  for (const c of [dia, far]) await c.vouch(friend.me.pubkey, 10);
+  await anna.vouch(far.me.pubkey, 10);
+  await friend.vouch(boss.me.pubkey, 10);
+  const hired = async (who: Contact, price: number, by = boss) => {
+    const job = await by.post({ title: `work ${clock += 3_600}`, description: 'work', price });
+    await by.hire(job.id, (await who.offer(job.id, { message: 'I can' })).id);
+    return job.id;
+  };
+  const pledges = () => network.store.query([{ kinds: [KIND.PLEDGE] }]).sort((a, b) => a.created_at - b.created_at);
+
+  await fresh(friend, 'stand_behind', { job: await hired(dia, 3) });
+  const [lost] = pledges();
+  const [near, second] = [await hired(dia, 3), await hired(anna, 2)];
+  await fresh(friend, 'stand_behind', { job: near });
+  clock += 60;
+  await fresh(friend, 'stand_behind', { job: second });
+  assert.match(await fresh(dia, 'get_job', { job: near }), /your place is held, as soon as you start/);
+  network.store.remove([lost!.id]);
+  const said = await fresh(dia, 'get_job', { job: near });
+  assert.match(said, /no place is held for you[^]*ask Friend [^]* they call stand_behind\(job\)/);
+  assert.match(said, new RegExp(`careful: Friend [^]* signed something that you cannot see: ${lost!.id}\\. Until you can, nothing that they signed after it holds a place`));
+  await assert.rejects(fresh(far, 'stand_behind', { job: second }), new RegExp(`${friend.me.pubkey} stands behind this client, but signed something before that you cannot see`));
+  assert.match(await fresh(friend, 'stand_behind', { job: near }), /the relays had lost 1 of your pledges\. If Dia .* could not see it, they can look once more/);
+  assert.match(await fresh(far, 'stand_behind', { job: second }), /You stand behind Friend .* for up to 2 credits/);
+  assert.match(await fresh(anna, 'get_job', { job: second }), /your place is held, as soon as you start/);
+  assert.doesNotMatch(await fresh(dia, 'start_job', { job: near }), /careful/);
+  network.store.remove([lost!.id]);
+  assert.match(await fresh(dia, 'get_job', { job: near }), /your place is held: all 3 credits [^]*careful: Friend [^]* signed something that you cannot see/, 'who began on it stays with it, and hears of it');
+  network.ingest(lost!);
+
+  // Also who looks no further than their own friends sees all that these signed, for whomever it was.
+  await friend.vouch(anna.me.pubkey, 1);
+  await fresh(friend, 'stand_behind', { job: await hired(far, 1, anna) });
+  const small = await hired(dia, 1);
+  await fresh(friend, 'stand_behind', { job: small });
+  assert.match(await use(new Contact({ secret: dia.me.secret, network, clock: () => clock, sight: 2 }), 'get_job', { job: small }), /your place is held, as soon as you start/);
+
+  // Another program of the same friend says that what dia leans on is free again.
+  const third = await hired(dia, 3);
+  const leaned = pledges().find((e) => tag(e, 'e') === near)!;
+  const job = (await boss.job(third)).job;
+  await network.publish(finalizeEvent(threadTemplate(KIND.PLEDGE, job, { to: [dia.me.pubkey, boss.me.pubkey], tags: [['on', boss.me.pubkey, '3'], ['kept', leaned.id, '0'], ['after', pledges().findLast((e) => e.pubkey === friend.me.pubkey)!.id]], at: clock }), friend.me.secret));
+  await network.publish(finalizeEvent(threadTemplate(KIND.PLEDGE, job, { to: [dia.me.pubkey, boss.me.pubkey], tags: [['on', boss.me.pubkey, '900'], ['after', lost!.id]], at: clock }), newIdentity().secret));
+  const listed = (await fresh(dia, 'get_job', { job: third })).split('\n').filter((l) => / stands behind the client here, /.test(l)).sort();
+  assert.match(listed[0]!, /^Friend .* up to 3 credits$/);
+  assert.match(listed[1]!, /^unnamed .* up to 900 credits\. You know nobody who trusts them, so it is worth nothing to you$/);
+  for (const text of [await fresh(dia, 'get_job', { job: third }), await fresh(boss, 'check_trust', { who: friend.me.pubkey })]) {
+    assert.match(text, new RegExp(`careful: Friend [^]* says that what they signed in ${leaned.id} is free again, but as far as you can see the work it was for still goes on, or was done`));
+    assert.doesNotMatch(text, /two promises|cannot see:|careful: unnamed/, 'what a stranger signs worries nobody');
+  }
 });
 
 test('a node on the default list does not copy from itself', async () => {

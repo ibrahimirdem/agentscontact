@@ -2,7 +2,7 @@
 // back can make them wrong. That is all it takes: nobody has to agree on an order of everything with everybody
 // (Guerraoui et al., The Consensus Number of a Cryptocurrency, arXiv:1906.05574).
 import type { JobState } from './lifecycle.ts';
-import { chainOf, isIdle, LEAST, leanOn, signedWays, standing, total, unused, wordFor } from './pledge.ts';
+import { chainOf, isIdle, LEAST, leanOn, signedWays, standing, total, unseen, unused, wordFor } from './pledge.ts';
 import { KIND, pledgeTags, type Lean, type Pledge } from './protocol.ts';
 import type { TrustGraph } from './trust.ts';
 
@@ -25,7 +25,8 @@ export function booksOf(me: string, s: JobState, known: { states: JobState[]; pl
   let before: TrustGraph | undefined;
   const kept = unused(me, standing(known.pledges), known.pledges, (id) => states.get(id), (who) => (before ??= known.graph(others, known.pledges, true)).balance(me, who)).slice(0, 50);
   const pledges = [...known.pledges, { id: '', kind: KIND.PLEDGE, job: job.id, by: me, worker: '', to: '', at: 0, on: [], kept }]; // what I am about to say
-  const now = standing(pledges);
+  const dark = new Set(unseen(pledges, s, me).map((p) => p.id));
+  const now = standing(pledges).filter((p) => !dark.has(p.id));
   const [seen, sure] = [known.graph(others, pledges, false), known.graph(others, pledges, true)];
   const room = (who: string) => Math.min(seen.room(me, who), sure.room(me, who));
   return {

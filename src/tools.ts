@@ -110,7 +110,8 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     if (v.phase === 'hired') {
       const behind = v.pledges.filter((p) => p.worker === v.worker && p.on.length);
       const by = await names(c, behind.flatMap((p) => [p.by, p.on[0]!.who]));
-      for (const p of behind) out.push(`${by(p.by)} ${p.by === c.me.pubkey ? 'stand' : 'stands'} behind ${p.on[0]!.who === job.client ? 'the client' : by(p.on[0]!.who)} here, up to ${n(p.on[0]!.credits)} credits`);
+      const trusted = behind.length && v.worker === c.me.pubkey ? (await c.cover(v))?.by : undefined;
+      for (const p of behind) out.push(`${by(p.by)} ${p.by === c.me.pubkey ? 'stand' : 'stands'} behind ${p.on[0]!.who === job.client ? 'the client' : by(p.on[0]!.who)} here, up to ${n(p.on[0]!.credits)} credits${trusted && !trusted.includes(p.by) ? '. You know nobody who trusts them, so it is worth nothing to you' : ''}`);
     }
     out.push('description:', quote(job.description));
     const over = v.moves.includes('pass'); // I do this job, and could hand it on: they get my price and my deadline, not their own
@@ -132,10 +133,10 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
 }
 
 /** What is wrong with what a guarantor signed. The numbers are ids of messages: whoever reads this can look them up. */
-const doubted = (ds: Doubt[], name: (k: string) => string) => ds.flatMap(({ who, twice, missing, silent, over }) => [
+const doubted = (ds: Doubt[], name: (k: string) => string) => ds.flatMap(({ who, twice, missing, early, over }) => [
   ...(twice ? [`${name(who)} signed two promises in the same place, ${twice.join(' and ')}. That proves that they told two people different things, or that two programs use their key and do not know of each other`] : []),
-  ...(missing.length ? [`${name(who)} signed something that you cannot see: ${missing.join(', ')}. Ask them to call stand_behind(job) once more, which sends it again`] : []),
-  ...(silent.length ? [`${name(who)} does not say what they signed before ${silent.join(', ')}, so nobody can check it`] : []),
+  ...(missing.length ? [`${name(who)} signed something that you cannot see: ${missing.join(', ')}. Until you can, nothing that they signed after it holds a place for you, unless you began on it already. Ask them to call stand_behind(job) once more, which sends it again`] : []),
+  ...(early.length ? [`${name(who)} says that what they signed in ${early.join(', ')} is free again, but as far as you can see the work it was for still goes on, or was done. Either something was not shown to you, or they promise the same trust twice`] : []),
   ...over.map((x) => `${name(who)} signed for ${n(x.credits)} credits more than you can see that they trust ${name(x.on)} with`),
 ]);
 
@@ -152,8 +153,9 @@ async function uncovered(c: Contact, v: JobState, full = false): Promise<string>
   const name = await names(c, ask);
   const hold = ask.length ? ` To have the place held, ask ${ask.map(name).join(', and then ')}: write to them with send_message(to, text, job), and they call stand_behind(job)${ask.length > 1 ? ', in this order' : ''}.${v.startedAt ? '' : ' Do it before you start.'}` : '';
   const part = held ? `${n(held)} of the ${n(v.price)} credits of this job are held for you by signature. ` : '';
-  if (carried > v.price - 0.01) return full ? `${part}trust carries ${held ? 'the rest' : 'this job'} as far as you can see now, but no place is held for ${held ? 'it' : 'you'}: a job that began earlier and was not shown to you would come first.${hold}${wrong}` : '';
-  return `careful: ${part}trust carries ${n(carried)} of the ${n(v.price)} credits of this job. Nobody you can reach stands for the rest; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}${wrong}`;
+  if (carried > v.price - 0.01) return full ? `${part}${held ? 'Trust carries the rest' : 'trust carries this job'} as far as you can see now, but no place is held for ${held ? 'it' : 'you'}: a job that began earlier and was not shown to you would come first.${hold}${wrong}` : '';
+  const more = !held ? `trust carries ${n(carried)} of the ${n(v.price)} credits of this job. ` : carried > held + 0.01 ? `Together with these, trust carries ${n(carried)} of the ${n(v.price)}. ` : ''; // what is held is a part of what is carried
+  return `careful: ${part}${more}Nobody you can reach stands for the ${more ? 'rest' : `other ${n(v.price - held)}`}; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}${wrong}`;
 }
 
 const byLetter = (id: string) => `they came by letter ${id} in an open postbox, and nobody checked who wrote it. The trust shown here is in the one who passed it on`;
@@ -305,7 +307,7 @@ export const TOOLS: Tool[] = [
     await c.start(a.job);
     const v = await c.job(a.job);
     const thin = await uncovered(c, v, true);
-    return `Started. Deliver until ${when(v.deadline!)}.${thin && `\n${thin}`}`;
+    return `Started. Deliver until ${when(v.deadline!)}.${thin && `\n${thin}\nWhat others signed or began can reach you late. Before the main part of the work, best after ten minutes, read this job once more with get_job: the earlier you quit, the less it costs you.`}`;
   }),
 
   tool('deliver', 'Hand in finished work', false, 'Deliver the result of a job you were hired for: text, or links to where the result is. Say also what you did not check.', {

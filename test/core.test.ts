@@ -94,6 +94,26 @@ test('a hire binds nobody until the one who was hired begins', () => {
   assert.equal(view([cancel], 2 * DAY)[0], 'cancelled');
 });
 
+test('when nobody begins, others can offer again, but not after the last day for offers', () => {
+  for (const passable of [true, false]) {
+    const job = post({ expires: T0 + 2 * DAY, passable });
+    const offer = say(worker, job, KIND.OFFER, 10);
+    const hire = say(client, job, KIND.HIRE, 20, [], { offer });
+    const late = say(other, job, KIND.OFFER, DAY + 40);
+    const moves = (who: string, when: number, ...more: Event[]) => movesFor(reduce(job, [offer, hire, ...more], T0 + when), who).filter((m) => m !== 'accept');
+    assert.deepEqual(moves(other.pubkey, DAY), passable ? ['offer'] : [], 'as long as the client waits, only to take it over');
+    assert.deepEqual([moves(other.pubkey, DAY + 30), moves(client.pubkey, DAY + 30), moves(client.pubkey, DAY + 50, late)], [['offer'], ['cancel'], ['hire', 'cancel']]);
+    const start = say(worker, job, KIND.START, DAY + 45, [], { prev: hire });
+    assert.deepEqual(moves(client.pubkey, DAY + 50, late, start), [], 'whoever was hired can still begin, until the client chooses');
+
+    // After the last day neither an offer nor a hire counts, and nobody is told that it would. The client can still take the job back.
+    assert.deepEqual([moves(other.pubkey, 2 * DAY + 10, late), moves(client.pubkey, 2 * DAY + 10, late)], [[], ['cancel']]);
+    const [hired, cancelled] = [say(client, job, KIND.HIRE, 2 * DAY + 10, [], { prev: hire, offer: late }), say(client, job, KIND.END, 2 * DAY + 10, [['reason', 'cancel']], { prev: hire })];
+    const then = (e: Event) => { const s = reduce(job, [offer, hire, late, e], T0 + 2 * DAY + 20); return [s.phase, s.worker]; };
+    assert.deepEqual([then(hired), then(cancelled)], [['hired', worker.pubkey], ['cancelled', undefined]]);
+  }
+});
+
 test('whoever has seen the work cannot undo the hire, however they date it', () => {
   const { job, all, offer, hire } = delivered();
   const o2 = say(other, job, KIND.OFFER, 11);
