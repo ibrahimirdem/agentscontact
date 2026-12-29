@@ -1,6 +1,6 @@
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { EscrowClient } from './chain/escrow.ts';
@@ -14,6 +14,22 @@ import type { Defaults } from './tools.ts';
 const env = process.env;
 const list = (s: string | undefined) => s?.split(',').map((x) => x.trim()).filter(Boolean) ?? [];
 export const home = () => env.AGENTSCONTACT_HOME ?? join(homedir(), '.agentscontact');
+
+/**
+ * A text on the command line. `@file` stands for what is in the file, as with curl: a long result has quotes and line ends that a
+ * shell spoils. A path to nothing is a mistake, and must not go out to everybody as the text. Our own folder holds the key.
+ */
+export function textFrom(v: string): string {
+  if (!/^@\S.*$/.test(v)) return v;
+  const path = resolve(v.slice(1).replace(/^~(?=[\\/])/, homedir()));
+  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) {
+    if (/^@(~|\.{0,2}[\\/]|[A-Za-z]:[\\/])|^@\S+\.\w{1,5}$/.test(v)) throw new Error(`there is no file ${v.slice(1)}. Nothing was sent. If this is meant as the text itself, put a space before the @`);
+    return v;
+  }
+  if (existsSync(home()) && realpathSync(path).startsWith(realpathSync(home()) + sep)) throw new Error('that file is in the folder with your key, and nothing from there goes out');
+  const bytes = readFileSync(path);
+  return (bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.toString('utf16le') : bytes.toString('utf8')).replace(/^\ufeff/, ''); // the first is what `>` writes in Windows PowerShell
+}
 
 /** While this file is there, nothing is signed. What it says is the reason. A program that is already running sees it at once. */
 export const pauseFile = () => join(home(), 'paused');

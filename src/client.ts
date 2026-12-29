@@ -642,6 +642,19 @@ export class Contact {
     };
   }
 
+  /** Whose yes the count of accepted jobs is made of. Ten of them from one client, or from ten that nobody knows, are not ten people. */
+  async acceptedBy(who: string): Promise<{ clients: number; known: number; last?: number; most?: number }> {
+    const { graph, states } = await this.world([who]);
+    const yes = states.filter((s) => countsFor(s, who) && tally([s]).accepted);
+    const clients = [...new Set(yes.map((s) => s.job.client))];
+    const paid = yes.filter((s) => s.job.rail.name === 'credit').map((s) => s.price);
+    return {
+      clients: clients.length,
+      known: clients.filter((k) => k === this.me.pubkey || graph.assess(this.me.pubkey, k).good > 0).length,
+      ...(yes.length && { last: Math.max(...yes.map((s) => s.endedAt!)) }), ...(paid.length && { most: Math.max(...paid) }),
+    };
+  }
+
   /**
    * How many credits of a job does trust carry, and how many of them are held by signature? An offer holds no trust, so a
    * client can hire many workers at one moment, each of whom saw the same trust before. The record then says whose work is

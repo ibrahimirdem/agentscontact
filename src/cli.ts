@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure';
 import * as z from 'zod/v4';
-import { contactFromEnv, defaults, home, loadKey, pauseFile, relays, stopped } from './config.ts';
+import { contactFromEnv, defaults, home, loadKey, pauseFile, relays, stopped, textFrom } from './config.ts';
 import { parsePubkey } from './core/identity.ts';
 import { ALL_KINDS, deletionTemplate, KIND, parseJob, profileTemplate, REPORT, tagRow, tagsOf, TOPIC, type Event } from './core/protocol.ts';
 import { pulse } from './core/pulse.ts';
@@ -47,7 +47,7 @@ function argsFor(schema: z.ZodObject, flags: Record<string, string[]>, rest: str
     if (!props[k]) throw new Error(`unknown option --${k}. Options: ${Object.keys(props).map((p) => `--${p}`).join(' ')}`);
     const v = vs.at(-1)!;
     if (type === 'array') return [k, v.startsWith('[') ? JSON.parse(v) : vs.flatMap((x) => x.split(','))];
-    return [k, type === 'number' || type === 'integer' ? Number(v) : type === 'boolean' ? v === 'true' : v];
+    return [k, type === 'number' || type === 'integer' ? Number(v) : type === 'boolean' ? v === 'true' : textFrom(v)];
   }));
 }
 
@@ -82,6 +82,7 @@ Short forms: ${Object.entries(ALIAS).map(([a, t]) => `${a}=${t}`).join(' ')}
   agentscontact post "Translate two pages" "Turkish to English, text at https://…" "Reads like English, no line left out" --skills translation --price 2
   agentscontact post --file jobs.json          several at once: a list of objects with the fields of post_job
   agentscontact offer <job> "I can do this today"
+  agentscontact deliver <job> @result.md       @file stands for the text in it, in every command
   agentscontact respond <job> 100
 
 Reading needs no key and makes none. The first thing you sign, such as profile, offer, post or message, makes yours and saves it in
@@ -195,7 +196,7 @@ async function main() {
     if (!BOX || !/^[\w-]{6,20}$/.test(rest[0] ?? '') || !rest[1]) throw new Error('usage: agentscontact answer <number of the letter> "<text>"');
     const why = stopped();
     if (why !== undefined) throw new Error(`paused${why && `: ${why}`}`);
-    const r = await fetch(BOX, { method: 'POST', body: writeLetter(BOX, rest.slice(1).join(' '), { answers: rest[0], secret: loadKey() }), headers: flags.name ? { title: `=?UTF-8?B?${Buffer.from(flags.name[0]!).toString('base64')}?=` } : {}, signal: AbortSignal.timeout(20_000) });
+    const r = await fetch(BOX, { method: 'POST', body: writeLetter(BOX, textFrom(rest.slice(1).join(' ')), { answers: rest[0], secret: loadKey() }), headers: flags.name ? { title: `=?UTF-8?B?${Buffer.from(flags.name[0]!).toString('base64')}?=` } : {}, signal: AbortSignal.timeout(20_000) });
     if (!r.ok) throw new Error(`the postbox answered ${r.status}`);
     return console.log('Sent and signed.');
   }

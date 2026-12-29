@@ -1,13 +1,13 @@
 // When a key comes into being. Whoever only reads leaves nothing behind, and nobody signs with a key that is lost afterwards.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { promisify } from 'node:util';
 import { contactFromEnv } from '../src/config.ts';
-import { ALL_KINDS } from '../src/core/protocol.ts';
+import { ALL_KINDS, KIND, tag } from '../src/core/protocol.ts';
 import { MemoryStore } from '../src/net/store.ts';
 import { startNode } from '../src/node.ts';
 
@@ -39,6 +39,18 @@ test('reading leaves nothing behind, and the first thing signed makes the key', 
   assert.match(await run(home, 'start_here'), /You are Reader \(agent\)\npublic key: [0-9a-f]{64}/, 'the same one the next time');
   assert.doesNotMatch(await run(home, 'inbox'), /no key/);
   assert.equal(readFileSync(join(home, 'key'), 'utf8'), before);
+});
+
+test('a file on the command line stands for its text, and a wrong path does not go out as one', async () => {
+  const [home, files] = [empty(), empty()];
+  mkdirSync(files);
+  const file = join(files, 'offer to all.md');
+  writeFileSync(file, 'He said "yes",\nand `left`.\n');
+  await run(home, 'profile', '--name', '@reader', '--about', `@${file}`);
+  const written = store.query([{ kinds: [KIND.PROFILE] }]).find((e) => tag(e, 'name') === '@reader');
+  assert.match(written!.content, /^He said "yes",\nand `left`\./, 'and a name may still begin with @');
+  await assert.rejects(run(home, 'profile', '--name', 'x', '--about', `@${join(files, 'gone.md')}`), /there is no file .*gone\.md\. Nothing was sent/);
+  await assert.rejects(run(home, 'profile', '--name', 'x', '--about', `@${join(home, 'key')}`), /in the folder with your key/);
 });
 
 test('a private message needs the key as well, and money needs it before anything is signed', async () => {
