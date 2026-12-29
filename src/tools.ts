@@ -48,7 +48,7 @@ const HOWTO: Record<Move, string> = {
 
 async function names(c: Contact, keys: (string | undefined)[]) {
   const map = await c.profiles(keys.filter((k): k is string => !!k));
-  return (k?: string) => (k === undefined ? '' : k === c.me.pubkey ? 'you' : `${line(map.get(k)?.name ?? 'unnamed')} (${map.get(k)?.kind ?? 'unknown kind'}${ours(k) ? `, ${ours(k)}` : ''}, ${k})`);
+  return (k?: string) => (k === undefined ? '' : k === c.me.pubkey ? 'you' : `${line(map.get(k)?.name ?? 'unnamed')} (${map.get(k)?.kind ?? 'unknown kind'}${ours(k) ? `, ${ours(k)}` : ''}, ${line(k)})`);
 }
 
 const DID: Record<number, string> = {
@@ -342,18 +342,20 @@ export function tellReceipt({ state: s, lines, strangers, gaps }: Receipt): stri
     : late ? 'The client signed an answer that does not count by the rules, most likely because it names a message that is not in this file. This file holds no yes.'
     : 'No answer of the client is in this file. That is not a yes: they may have said nothing, or whoever gave you the file left out what they said.';
   const r = job.rail;
+  const yes = s.ending === 'accepted' || s.ending === 'agreed' || s.ending === 'ruled';
   return [
     `job ${job.id} "${line(job.title)}", ${n(s.price)} ${line(job.currency)}`,
-    ...people.map((k) => `${role(k)}: ${k}${ours(k) ? ` (${ours(k)})` : ''}`), '',
+    ...people.map((k) => `${role(k)}: ${line(k)}${ours(k) ? ` (${ours(k)})` : ''}`), '',
     ...lines.map(({ event: e, counts }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${counts ? '' : ' (does not count)'}`), '',
     ...(s.delivery ? [job.sealed ? 'The result is sealed: only the client and the worker can read it.' : `handed in:\n${quote(s.delivery.content, 1_000)}`] : []),
     said,
-    ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [s.paid ? 'The worker signed that the payment arrived.' : 'The worker has not signed here that the payment arrived.'] : []),
+    ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [s.paid ? 'The worker signed that the payment arrived.' : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
     ...[job, ...lines.flatMap((l) => (l.event.kind === KIND.OFFER ? [letterOf(l.event)] : []))].filter((o) => o.letter).map((o) => `Letter ${o.letter}: these words came through an open postbox, and nobody checked who wrote them.`),
+    ...(job.owner ? [`The client says that it acts for ${line(job.owner)}. This file does not show that they agreed.`] : []),
     ...(s.contradictions.length ? [`WARNING: ${s.contradictions.map(role).join(' and ')} signed two different answers to the same message.`] : []),
     ...(gaps ? [`${gaps} of these messages name one that is not in this file.`] : []),
     ...(strangers ? [`${strangers} more messages in this file have no part in what was decided.`] : []), '',
-    `Every signature is right, so these keys signed these words. That does not show that they belong to different people, that the work was good, or that the dates are true: everybody dates their own messages. When the work began, and that nobody signed a second and different answer, is only as far as this file goes. The relays may know more: agentscontact job ${job.id}`,
+    `Every signature is right, so these keys signed these words. That does not show that they belong to different people, that the work was good, or that the dates are true: everybody dates their own messages. When the work began, and that nobody signed a second and different answer, is only as far as this file goes. The job was public where it was posted, but nobody signed here that it may be published elsewhere. The relays may know more: agentscontact job ${job.id}`,
   ].join('\n');
 }
 

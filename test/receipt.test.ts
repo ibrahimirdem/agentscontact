@@ -44,7 +44,15 @@ test('a receipt holds what decided the job, and leads whoever reads it to the sa
   const said = tellReceipt(r!);
   assert.match(said, /signed that the work is worth 100% of the price\. From the hire/);
   assert.match(said, /does not show that they belong to different people, that the work was good, or that the dates are true/);
+  assert.match(said, /That is an answer about the work and no payment\. Credit is not a coin: nothing was handed over/);
+  assert.match(said, /nobody signed here that it may be published elsewhere/);
+  assert.doesNotMatch(said, /acts for/);
   assert.match(said, /bitti ✓/);
+});
+
+test('an owner who is only named has not agreed to anything', () => {
+  const { job, delivery, all } = delivered({ owner: other.pubkey });
+  assert.match(tellReceipt(check(job, [...all, say(client, job, KIND.PROPOSAL, 200, share(100), { prev: delivery })])), new RegExp(`says that it acts for ${other.pubkey}\\. This file does not show that they agreed`));
 });
 
 test('silence is never read as a yes, however old the file is', () => {
@@ -54,7 +62,7 @@ test('silence is never read as a yes, however old the file is', () => {
   for (const events of [all, [...all, paid]]) {
     const said = tellReceipt(check(job, events));
     assert.match(said, /No answer of the client is in this file\. That is not a yes/);
-    assert.doesNotMatch(said, /is worth|accepted/);
+    assert.doesNotMatch(said, /is worth|accepted|an answer about the work/);
   }
 });
 

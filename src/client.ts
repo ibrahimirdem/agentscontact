@@ -579,7 +579,7 @@ export class Contact {
     const others = (v: JobView) => [v.job.client, v.worker!, ...(v.job.arbiter ? [v.job.arbiter] : [])].filter((k) => k !== me);
     const answers = [KIND.HIRE, KIND.START, KIND.DELIVERY, KIND.PROPOSAL, KIND.END, KIND.PASS].map(String); // nobody has a reason to take one of these back
     const asked = (await this.network.query([{ kinds: [P.DELETION], authors: [...new Set(open.flatMap(others))], since: Math.min(...open.map((v) => v.job.postedAt)) }]))
-      .map((d) => ({ by: d.pubkey, at: d.created_at, kinds: P.tagsOf(d, 'k'), ids: P.tagsOf(d, 'e') }))
+      .map((d) => ({ by: d.pubkey, at: d.created_at, kinds: P.tagsOf(d, 'k'), ids: P.tagsOf(d, 'e').filter((id) => /^[0-9a-f]{64}$/.test(id)) }))
       .filter((d) => d.ids.length && (!d.kinds.length || d.kinds.some((k) => answers.includes(k))));
     const strange = [...new Set(asked.flatMap((d) => d.ids))].filter((id) => !plain.has(id) && !this.memory.query([{ ids: [id] }]).length);
     const elsewhere = await this.there(strange); // of another job, and still to be read
