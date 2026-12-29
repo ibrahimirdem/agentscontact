@@ -260,13 +260,15 @@ test('whoever passes on a letter is not taken for its author', async (t) => {
   await other!.offer(id, { message: 'I can do that', letter: 'see <b>me</b>' });
   assert.equal((await client!.job(id)).offers.find((o) => o.worker === other!.me.pubkey)!.letter, undefined, 'only what can be the number of a letter');
   await fourth!.offer(id, { message: 'I can do that', letter: 'aBcDeFgH1234', letterMark: `v2${sha('I can do that').slice(2)}` });
-  assert.match(await use(client!, 'get_job', { job: id }), /the mark of its words has a form or a sign that this program does not know, so it cannot tell whether they were changed/);
-  assert.match(await use(client!, 'get_job', { job: id }), /aBcDeFgH1234 .* still has the words that were passed on: compare them at/);
-  assert.doesNotMatch(await use(client!, 'find_jobs', {}), /still has the words|was not checked/, 'a list asks no postbox');
+  assert.match(await use(client!, 'get_job', { job: id }), /the mark of the letter has a form that this program does not know, so it cannot tell/);
+  assert.match(await use(client!, 'get_job', { job: id }), /aBcDeFgH1234 .*the letter has not changed since\. Whether the words here are the same, compare at/);
+  assert.doesNotMatch(await use(client!, 'find_jobs', {}), /has not changed since|was not checked/, 'a list asks no postbox');
   words.aBcDeFgH1234 = 'I cannot do that';
-  assert.match(await use(client!, 'get_job', { job: id }), /careful: the letter with this number has other words/);
+  assert.match(await use(client!, 'get_job', { job: id }), /careful: the letter with this number has other words now/);
+  words.aBcDeFgH1234 = 'I can do that \u{378}';
+  assert.match(await use(client!, 'get_job', { job: id }), /the letter holds U\+0378, a sign that this program does not know yet/);
   delete (words as Record<string, string>).aBcDeFgH1234;
-  assert.match(await use(client!, 'get_job', { job: id }), /the mark of its words was not checked: the letter was not found/);
+  assert.match(await use(client!, 'get_job', { job: id }), /its mark was not checked: the letter was not found/);
 });
 
 test('a sealed result cannot be guessed from what everybody sees', async () => {
@@ -299,6 +301,7 @@ test('work given by whoever runs the network says so', async (t) => {
   const by = (client: string) => ({ ...v, job: { ...v.job, client } });
   assert.equal(summary(by(mine), '').client_is, 'the person behind this network');
   assert.equal(summary(by(theirs), '').client_is, undefined);
+  assert.equal(summary({ ...v, job: { ...v.job, expires: 1_800_000_000 } }, '').offers_until, 1_800_000_000, 'whoever reads only this must see the last day');
   assert.match(jobPage(by(mine), ''), / · given by the person behind this network</);
   assert.doesNotMatch(jobPage(by(theirs), ''), /given by/);
   assert.match(await describe(me, by(mine)), /client: unnamed \(unknown kind, the person behind this network, a18c/);
@@ -340,7 +343,7 @@ test('whoever sits on jobs does not look new', async () => {
   assert.match(await see(worker!), /2 at work, [^;]*; 1 in a dispute\n/);
   await worker!.propose(done, 40, 'you are right');
   assert.match(await see(worker!), /they did: 1 ended in a dispute \(40% of the pay: both agreed\)\njobs they have now: 2 at work/);
-  assert.match(await see(worker!), /\ncounted \d{4}-[^ ]+Z by agentscontact \d+\.\d+\.\d+, from what the relays asked here still have\. Counted this way since 2\d{3}-\d\d-\d\d\. Before that, silence counted like a yes/);
+  assert.match(await see(worker!), /\ncounted \d{4}-[^ ]+Z by agentscontact \d+\.\d+\.\d+, from what the relays asked here still have\. Older versions count otherwise: .*; up to 0\.1\.10 \(27 December 2026\), silence counted like a yes$/);
 
   // Handed on: whoever took it over has it in hand, and whoever handed it on too, until the client agrees.
   const has = async (who: Contact) => (await see(who)).match(/they have now: (\d+ at work|none)/)![1];

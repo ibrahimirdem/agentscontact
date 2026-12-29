@@ -9,7 +9,7 @@ import { Contact } from '../src/client.ts';
 import { LocalNetwork } from '../src/net/network.ts';
 import { MemoryStore } from '../src/net/store.ts';
 import { collectLetters, lettersPage, mergeLetters, parseBox, writeLetter, type Letter } from '../src/postbox.ts';
-import { checkMark, letterMark } from '../src/core/letters.ts';
+import { checkMark, letterMark, newSign } from '../src/core/letters.ts';
 import { BOX, SITE } from '../src/site.ts';
 import { writeSite } from '../src/still.ts';
 
@@ -21,19 +21,20 @@ const net = (answers: Record<string, [number, string]>) => (async (url: string) 
 const box = 'https://box.example/t', copy = 'https://site.example/v1/letters.json', poll = `${box}/json?poll=1&since=12h`;
 
 test('the mark of a letter does not depend on whose computer it came from', () => {
-  const same = ['Caf\u00e9\nat noon', 'Cafe\u0301  \r\nat noon\r\n', '\n\tCaf\u00e9\u200b\nat noon  \n\n'];
-  for (const text of same) assert.equal(letterMark(text), 'v1:cc27391c405014da5338eb0f369c5ee75eb72c7ec4f6888b3c641d47a00309b1', 'the one in SPEC.md');
-  const [there] = parseBox(box, [line('aaaaaaaaaaa1', 5, same[1]!)].join('\n'));
-  assert.equal(letterMark(there!.text), letterMark(same[0]!), 'also as the site shows it');
-  for (const text of ['Cafe\nat noon', 'Caf\u00e9 at noon', 'Caf\u00e9\n\nat noon', 'Caf\u00e9\n at noon']) assert.notEqual(letterMark(text), letterMark(same[0]!));
+  // The same list can try any other program. A program with an older Unicode has no mark for some of them, but never another one.
+  const { marks, reads } = JSON.parse(readFileSync(new URL('letter-marks.json', import.meta.url), 'utf8')) as {
+    marks: { text: string; mark: string | null; unicode?: number }[]; reads: { text: string | null; mark: string; says: string; unicode?: number }[];
+  };
+  const old = (since = 0) => Number.parseFloat(process.versions.unicode!) < since;
+  for (const { text, mark, unicode } of marks) assert.equal(letterMark(text) ?? null, old(unicode) ? null : mark, JSON.stringify(text));
+  for (const { text, mark, says, unicode } of reads) assert.equal(checkMark(mark, text ?? undefined), old(unicode) ? 'unknown_sign' : says, JSON.stringify([mark, text]));
+  const spec = readFileSync(new URL('../SPEC.md', import.meta.url), 'utf8');
+  for (const text of ['Caf\u00e9\nat noon', 'Cafe\u0301  \r\nat noon\r\n']) assert.ok(spec.includes(letterMark(text)!), 'the one in SPEC.md');
 
-  // \u{378} belongs to nobody yet. What it will be, a format character or a sign with its own place in the order, is not known.
-  assert.equal(letterMark('at noon\u{378}'), undefined, 'no mark that a newer program would call wrong');
-  const mark = letterMark('at noon')!;
-  assert.deepEqual([
-    checkMark(mark, 'at noon \r\n'), checkMark(mark.toUpperCase().replace('V', 'v'), 'at noon'), checkMark(mark, 'at nine'),
-    checkMark(mark, undefined), checkMark(mark, 'at noon\u{378}'), checkMark(mark.slice(3), 'at noon'), checkMark(mark.replace('v1', 'v2'), 'at nine'),
-  ], ['same', 'same', 'changed', 'unchecked', 'unknown', 'unknown', 'unknown']);
+  const written = 'Cafe\u0301  \r\nat noon\r\n';
+  const [there] = parseBox(box, [line('aaaaaaaaaaa1', 5, written)].join('\n'));
+  assert.equal(letterMark(there!.text), letterMark(written), 'also as the site shows it');
+  assert.equal(newSign('at noon\u{378}\u{379}'), 'U+0378');
 });
 
 test('letters are read from the box, whatever else is in it', () => {

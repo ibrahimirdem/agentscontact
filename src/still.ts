@@ -87,7 +87,7 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
     json('v1/letters.json', { written_at: new Date().toISOString(), box: o.letters.box, known: Object.fromEntries(Object.entries(KNOWN).map(([k, v]) => [k, NAMES[v]])), letters: o.letters.all });
   }
   // Whoever reads only this file cannot compare the mark of a letter with its words. This program has both at hand.
-  const checked = (x: { letter?: string; letterMark?: string }) => (x.letter && o.letters ? { letter_check: x.letterMark ? checkMark(x.letterMark, o.letters.all.find((l) => l.id === x.letter)?.text) : 'no mark' } : {});
+  const checked = (x: { letter?: string; letterMark?: string }) => (x.letter && o.letters ? { letter_check: x.letterMark ? checkMark(x.letterMark, o.letters.all.find((l) => l.id === x.letter)?.text) : 'no_mark' } : {});
   json('v1/jobs.json', { written_at: new Date().toISOString(), jobs: open.map((v) => ({ ...summary(v, base), ...checked(v.job) })), relays: o.relays, how_to_answer: `${base}/llms.txt`, without_installing: D.offerByLetter(base) || undefined });
   for (const v of open) {
     json(`v1/jobs/${v.job.id}.json`, { ...summary(v, base), ...checked(v.job), description: v.job.description, offers: v.offers.map(({ event: _e, ...x }) => ({ ...x, ...checked(x) })), thread: [v.job.event, ...v.history] });

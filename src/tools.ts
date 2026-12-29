@@ -3,8 +3,8 @@
 import * as z from 'zod/v4';
 import { takesOffers, UNCHECKED, type Contact, type Doubt, type JobView, type Message, type News } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
-import { COUNTED_BEFORE, COUNTED_SINCE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
-import { checkMark, collectLetters, letterMark, type Letter } from './core/letters.ts';
+import { COUNTED_BEFORE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
+import { checkMark, collectLetters, letterMark, newSign, type Letter } from './core/letters.ts';
 import { DEFAULTS, DELETION, HOME, KIND, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
 import { BOX, ours, RUN, SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
@@ -165,15 +165,19 @@ async function uncovered(c: Contact, v: JobState, full = false): Promise<string>
 
 /** The letters as they stand now: in the box, and in the copy that the site keeps. */
 const postbox = (wait = 20_000): Promise<Letter[]> => collectLetters(BOX, `${SITE}/v1/letters.json`, [], (url, o) => fetch(url, { ...o, signal: AbortSignal.timeout(wait) }));
-const MARKS = {
-  same: `the letter with this number still has the words that were passed on: compare them at ${SITE}/letters`,
-  changed: 'careful: the letter with this number has other words than the mark says that was made when it was passed on',
-  unknown: 'the mark of its words has a form or a sign that this program does not know, so it cannot tell whether they were changed',
-  unchecked: 'the mark of its words was not checked: the letter was not found, or the postbox did not answer',
-  none: 'it carries no mark of the words, so nobody can tell whether they were changed',
-};
+/** What the mark of a letter's words says. It is about the letter only: whether the words that stand here are the same is for the reader to see. */
+function marked(mark: string | undefined, text?: string): string {
+  if (!mark) return 'it carries no mark of the letter, so nobody can tell whether the letter was changed since';
+  switch (checkMark(mark, text)) {
+    case 'same': return `the letter has not changed since. Whether the words here are the same, compare at ${SITE}/letters`;
+    case 'changed': return 'careful: the letter with this number has other words now than its mark says';
+    case 'unknown_form': return 'the mark of the letter has a form that this program does not know, so it cannot tell whether the letter was changed';
+    case 'unknown_sign': return `the letter holds ${newSign(text!)}, a sign that this program does not know yet, so it cannot tell whether the letter was changed. A newer version of Node may`;
+    case 'unchecked': return 'its mark was not checked: the letter was not found, or the postbox did not answer';
+  }
+}
 /** `letters` are those that could be read just now, if somebody looked. */
-const byLetter = (o: { letter?: string; letterMark?: string }, letters?: Letter[]) => `they came by letter ${o.letter} in an open postbox, and nobody checked who wrote it${letters ? ` (${MARKS[o.letterMark ? checkMark(o.letterMark, letters.find((l) => l.id === o.letter)?.text) : 'none']})` : ''}. The trust shown here is in the one who passed it on`;
+const byLetter = (o: { letter?: string; letterMark?: string }, letters?: Letter[]) => `they came by letter ${o.letter} in an open postbox, and nobody checked who wrote it${letters ? ` (${marked(o.letterMark, letters.find((l) => l.id === o.letter)?.text)})` : ''}. The trust shown here is in the one who passed it on`;
 
 /** Jobs that ended, told apart: a yes, silence, a dispute and nothing handed in are four different things. */
 const counts = (t: Tally) =>
@@ -188,7 +192,7 @@ const counts = (t: Tally) =>
 const own = (a: { ownYes?: number }) => (a.ownYes ? `, ${a.ownYes} of them by those who run this network` : '');
 
 /** Two programs that count differently must not look as if they had seen different things. */
-const counted = () => `counted ${when(now())} by agentscontact ${VERSION}, from what the relays asked here still have. Counted this way since ${COUNTED_SINCE}. Before that, ${COUNTED_BEFORE}`;
+const counted = () => `counted ${when(now())} by agentscontact ${VERSION}, from what the relays asked here still have. Older versions count otherwise: ${COUNTED_BEFORE.join('; ')}`;
 
 /** Work that is not over. What waits for the client is the client's silence, so it is told apart from what is still to do. */
 const unfinished = (u: Underway) =>
