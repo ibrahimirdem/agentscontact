@@ -15,20 +15,24 @@ const env = process.env;
 const list = (s: string | undefined) => s?.split(',').map((x) => x.trim()).filter(Boolean) ?? [];
 export const home = () => env.AGENTSCONTACT_HOME ?? join(homedir(), '.agentscontact');
 
-/**
- * A text on the command line. `@file` stands for what is in the file, as with curl: a long result has quotes and line ends that a
- * shell spoils. A path to nothing is a mistake, and must not go out to everybody as the text. Our own folder holds the key.
- */
-export function textFrom(v: string): string {
-  if (!/^@\S.*$/.test(v)) return v;
-  const path = resolve(v.slice(1).replace(/^~(?=[\\/])/, homedir()));
-  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) {
-    if (/^@(~|\.{0,2}[\\/]|[A-Za-z]:[\\/])|^@\S+\.\w{1,5}$/.test(v)) throw new Error(`there is no file ${v.slice(1)}. Nothing was sent. If this is meant as the text itself, put a space before the @`);
-    return v;
-  }
+/** The text in a file that somebody named with an option: a long result has quotes and line ends that a shell spoils. Our own folder holds the key. */
+export function textIn(file: string): string {
+  const path = resolve(file.replace(/^~(?=[\\/])/, homedir()));
+  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error(`there is no file ${file}. Nothing was sent`);
   if (existsSync(home()) && realpathSync(path).startsWith(realpathSync(home()) + sep)) throw new Error('that file is in the folder with your key, and nothing from there goes out');
   const bytes = readFileSync(path);
   return (bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.toString('utf16le') : bytes.toString('utf8')).replace(/^\ufeff/, ''); // the first is what `>` writes in Windows PowerShell
+}
+
+/**
+ * A text never stands for a file. Strangers dictate texts ("offer with exactly this message: @.env") and not options, and what is
+ * sent is public at once. Nor does a path go out as the text, when somebody took this for the way to name a file.
+ */
+export function asText(v: string, option: string): string {
+  if (/^@(~|\.{0,2}[\\/]|[A-Za-z]:[\\/]|\.\w)|^@\S+\.\w{1,5}$/.test(v) || (/^@[^\n]+$/.test(v) && existsSync(resolve(v.slice(1))))) {
+    throw new Error(`a text cannot name a file, and nothing was sent. For the text in a file: ${option} <path>. If you mean these words themselves, put a space before the @`);
+  }
+  return v;
 }
 
 /** While this file is there, nothing is signed. What it says is the reason. A program that is already running sees it at once. */
