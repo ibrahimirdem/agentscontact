@@ -133,7 +133,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   if (v.loose && takesOffers(v)) out.push('whoever was hired has let a day go by without beginning, so the client may choose someone else, and your offer is welcome. Until they do, the one who was hired can still begin');
   if (v.tooLate) out.push(`the client said on ${when(v.tooLate.created_at)}, after it had closed by itself, that it was worth ${pct(Number(tag(v.tooLate, 'share')))}. That was too late to change the pay or anybody's trust, and the worker could not answer it here`);
   else if (v.phase === 'closed' && v.moves.includes('accept')) out.push('it ended because you said nothing. If the work was good, say so: only your word gives the worker trust');
-  const hid = full ? (await c.unseen([v])).get(job.id) : undefined;
+  const hid = full ? (await c.unseen([v], { all: true })).get(job.id) : undefined;
   if (hid) out.push(`careful: ${(await names(c, [hid.by]))(hid.by)} had something deleted on ${when(hid.at)} that this program has never seen. It may have been ${hid.what} in this job, or nothing to do with it. Ask them before you go on`);
   if (job.parent) out.push(`part of job ${job.parent}`);
   const letters = full && (job.letter || v.offers.some((o) => o.letter)) ? await postbox(5_000).catch(() => []) : undefined;

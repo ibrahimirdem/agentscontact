@@ -309,6 +309,8 @@ test('a hire that was deleted before the worker looked is spoken of in that job'
   await w.erase(client, { ...count!.event, id: 'b'.repeat(64), kind: 1 });
   await w.net.publish(finalizeEvent({ kind: DELETION, created_at: T0 + 70, content: '', tags: [['e', 'c'.repeat(64)]] }, client.me.secret));
   assert.deepEqual((await worker.inbox()).filter((i) => i.client === client.me.pubkey), [], 'a word elsewhere that was taken back, or one that does not say what it was');
+  assert.match(await use(worker, 'get_job', { job: count!.id }), /It may have been a yes to your offer in this job/, 'only whoever looks at the job itself hears of that one');
+  assert.doesNotMatch(await use(worker, 'get_job', { job: jobs[2]!.id }), /had something deleted/, 'they made no offer there');
   await w.erase(client, await client.hire(count!.id));
   assert.deepEqual([(await worker.job(count!.id)).phase, (await other.inbox()).length], ['open', 0]);
   assert.deepEqual((await worker.inbox()).filter((i) => i.hid).map((i) => [i.title, i.role, i.todo.length, i.hid!.what]).sort(), [['Count', 'bidder', 0, 'a yes to your offer'], ['Sort', 'bidder', 0, 'a yes to your offer']], 'nobody can say in which of the two');

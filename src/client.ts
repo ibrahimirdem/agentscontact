@@ -544,7 +544,7 @@ export class Contact {
     if (ids.size === 0) return [];
     const jobs = (await this.find([{ ids: [...ids] }, { kinds: [KIND.HIRE, KIND.COPY], '#e': [...ids] }], { plain })).map(P.parseJob).filter((j): j is Job => !!j && ids.has(j.id));
     const views = await this.views(jobs, plain);
-    const [gone, hid] = await Promise.all([this.gone(jobs.map((j) => j.id), plain), this.unseen(views, plain)]);
+    const [gone, hid] = await Promise.all([this.gone(jobs.map((j) => j.id), plain), this.unseen(views, { plain })]);
     return views
       .filter((v) => v.job.client === me || v.worker === me || (v.phase === 'arbitrated' && v.job.arbiter === me) || hid.has(v.job.id))
       .map((v) => ({
@@ -583,9 +583,10 @@ export class Contact {
    * Whoever signs an answer or a start and has it deleted before I look leaves one trace: the request to delete something that I
    * have never seen. Nobody can say what it was. So this is for jobs that it could still change, and for those that ended in
    * silence. For a month, and from the hire of each on: whoever was hired first and seems not to have begun still has the job if
-   * they did, also when it is given to someone else since. `what` is what it may have been.
+   * they did, also when it is given to someone else since. `what` is what it may have been. `all`: also what may have been a yes to an
+   * offer of mine and does not say that it was a hire. I lose nothing by it, so that is only for whoever looks at this very job.
    */
-  async unseen(views: JobView[], plain = new Set<string>()): Promise<Map<string, Unseen>> {
+  async unseen(views: JobView[], { plain = new Set<string>(), all = false } = {}): Promise<Map<string, Unseen>> {
     const out = new Map<string, Unseen>();
     const me = this.me.pubkey;
     if (!this.past) return out;
@@ -616,8 +617,7 @@ export class Contact {
     for (const o of open) {
       const last = asked.filter((d) => {
         const x = o.from.get(d.by);
-        // Nothing is lost for whoever only made an offer, so they hear of it when it says that it was a hire.
-        return x && d.at >= x.since && (x.what !== 'a yes to your offer' || d.kinds.includes(String(KIND.HIRE))) && d.ids.some((id) => unseen.has(id));
+        return x && d.at >= x.since && (all || x.what !== 'a yes to your offer' || d.kinds.includes(String(KIND.HIRE))) && d.ids.some((id) => unseen.has(id));
       }).sort((a, b) => b.at - a.at)[0];
       if (last) out.set(o.id, { by: last.by, at: last.at, what: o.from.get(last.by)!.what });
     }
