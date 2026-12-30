@@ -454,9 +454,20 @@ test('an owner can bound and stop their agent', async () => {
   assert.equal(await status('Small'), 'confirmed');
   assert.equal(await status('Before'), 'over-limit');
   await assert.rejects(ai.post({ title: 'Big', description: 'Outside', price: 6 }), /over-limit/);
+  // An offer can ask for more than the job was posted with, and a mandate can end while the offers come in.
+  const worker = join([n]);
+  const small = (await boss.findJobs()).find((j) => j.job.title === 'Small')!.job.id;
+  const { id: later } = await ai.post({ title: 'Later', description: 'Inside the limit', price: 5 });
+  await worker.offer(later, { message: 'I can' });
+  await worker.offer(small, { message: 'I can, for more', price: 6 });
+  await assert.rejects(ai.hire(small), /over-limit/);
+  await worker.offer(small, { message: 'I can' });
+  await ai.hire(small, (await ai.job(small)).offers.find((o) => o.price === 5)!.id);
   await new Promise((r) => setTimeout(r, 1_100));
   await boss.mandate(ai.me.pubkey, { perJob: 0, until: 0 });
-  assert.equal(await status('Small'), 'revoked');
+  assert.equal(await status('Later'), 'revoked');
+  await assert.rejects(ai.hire(later), /does not hold any more \(revoked\)/);
+  assert.match(await use(worker, 'start_job', { job: small }), /Started\. Deliver until .*\nThe client: WARNING: its owner has revoked it\. Ask them/);
   await assert.rejects(ai.post({ title: 'After', description: 'Revoked', price: 1 }), /revoked/);
 });
 

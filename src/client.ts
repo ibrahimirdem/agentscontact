@@ -259,16 +259,18 @@ export class Contact {
 
   // ───────────── the life of a job ─────────────
 
+  /** I promise nothing in my owner's name that they do not cover. */
+  private async mandated(owner: string | undefined, price: number, currency: string) {
+    const { status } = await this.authorityOf(this.me.pubkey, owner, price, currency);
+    if (status === 'over-limit') throw new Error('your owner\'s mandate does not cover this price (over-limit). Ask your owner to raise the limit, or agree on a smaller price.');
+    if (status === 'expired' || status === 'revoked') throw new Error(`your owner's mandate does not hold any more (${status}). Ask your owner for a new one.`);
+  }
+
   async post(d: JobDraft): Promise<Job> {
     const price = d.price ?? 0;
     const currency = d.currency ?? 'credit';
     this.affordable(price);
-    if (this.owner) {
-      const a = await this.authorityOf(this.me.pubkey, this.owner, price, currency);
-      if (a.status === 'over-limit' || a.status === 'expired' || a.status === 'revoked') {
-        throw new Error(`your owner's mandate does not cover this job (${a.status}). Ask your owner to raise the limit, or post a smaller job.`);
-      }
-    }
+    await this.mandated(this.owner, price, currency);
     const draft = { ...d, owner: this.owner };
     const t = P.jobTemplate(draft, this.clock());
     const bad = screen(P.parseJob({ ...t, id: '', pubkey: this.me.pubkey, sig: '' } as Event)!).filter((f) => f.level === 'refuse');
@@ -316,6 +318,7 @@ export class Contact {
     const o = offerId ? s.offers.find((x) => x.id === offerId || x.worker === offerId) : s.offers.length === 1 ? s.offers[0] : undefined;
     if (!o) throw new Error(offerId ? 'no such offer on this job' : `choose one of the ${s.offers.length} offers`);
     this.affordable(o.price);
+    await this.mandated(s.job.owner, o.price, s.job.currency); // days may have passed since it was posted, and an offer can ask for more
     const tags: string[][] = [];
     if (s.job.rail.name === 'escrow') {
       const sig = P.tag(o.event, 'termsig');

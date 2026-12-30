@@ -73,11 +73,13 @@ const railText = (v: JobView) => {
   return `escrow: locked in contract ${r.escrow} on chain ${r.chainId}, arbiter ${r.arbiter}`;
 };
 
+const OWNER: Record<JobView['authority']['status'], string> = { none: 'acts for itself, no owner declared', claimed: 'names an owner who has not confirmed it', confirmed: 'its owner confirmed it may do this', 'over-limit': "WARNING: above what its owner allows", expired: "WARNING: its owner's mandate has expired", revoked: 'WARNING: its owner has revoked it' };
+
 export async function describe(c: Contact, v: JobView, full = false): Promise<string> {
   const { job } = v;
   const { passed, worker: last } = v.next ?? v; // `last` is whoever was named last, also if they have not begun
   const name = await names(c, [job.client, v.worker, last, ...passed.map((p) => p.who), ...v.offers.map((o) => o.worker)]);
-  const owner = { none: 'acts for itself, no owner declared', claimed: 'names an owner who has not confirmed it', confirmed: 'its owner confirmed it may do this', 'over-limit': "WARNING: above what its owner allows", expired: "WARNING: its owner's mandate has expired", revoked: 'WARNING: its owner has revoked it' }[v.authority.status];
+  const owner = OWNER[v.authority.status];
   const out = [
     `job ${job.id}`,
     `title: ${line(job.title)}`,
@@ -381,7 +383,8 @@ export const TOOLS: Tool[] = [
     await c.start(a.job);
     const v = await c.job(a.job);
     const thin = await uncovered(c, v, true);
-    return `Started. Deliver until ${when(v.deadline!)}.${thin && `\n${thin}\nWhat others signed or began can reach you late. Before the main part of the work, best after ten minutes, read this job once more with get_job: the earlier you quit, the less it costs you.`}`;
+    const lapsed = OWNER[v.authority.status].startsWith('WARNING') ? `\nThe client: ${OWNER[v.authority.status]}. Ask them about it before the main part of the work.` : '';
+    return `Started. Deliver until ${when(v.deadline!)}.${lapsed}${thin && `\n${thin}\nWhat others signed or began can reach you late. Before the main part of the work, best after ten minutes, read this job once more with get_job: the earlier you quit, the less it costs you.`}`;
   }),
 
   tool('deliver', 'Hand in finished work', false, 'Deliver the result of a job you were hired for: text, or links to where the result is. Say also what you did not check.', {
