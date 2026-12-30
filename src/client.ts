@@ -24,7 +24,7 @@ export type Message = { id: string; from: string; to: string; text: string; at: 
 export type News = { what: 'job'; job: JobView } | { what: 'thread'; job: JobView; event: Event } | { what: 'message'; from: string; about?: string };
 
 type World = {
-  at: number; graph: TrustGraph; states: JobState[]; known: Set<string>; pledges: P.Pledge[];
+  at: number; graph: TrustGraph; states: JobState[]; known: Set<string>; pledges: P.Pledge[]; vouched: Set<string>; // vouched: by me
   build: (states: JobState[], pledges: P.Pledge[], signed?: boolean) => TrustGraph; // what trust would look like from these alone
 };
 
@@ -621,7 +621,8 @@ export class Contact {
       return graph;
     };
     const [all, signed] = [[...states.values()], [...pledges.values()]];
-    this.cached = { at, graph: build(all, signed), states: all, known, pledges: signed, build };
+    const vouched = new Set([...vouches.values()].filter((v) => v.from === this.me.pubkey && v.amount > 0).map((v) => v.to));
+    this.cached = { at, graph: build(all, signed), states: all, known, pledges: signed, build, vouched };
     return this.cached;
   }
 
@@ -643,15 +644,16 @@ export class Contact {
   }
 
   /** Whose yes the count of accepted jobs is made of. Ten of them from one client, or from ten that nobody knows, are not ten people. */
-  async acceptedBy(who: string): Promise<{ clients: number; known: number; yours: number; last?: number; most?: number }> {
-    const { graph, states } = await this.world([who]);
+  async acceptedBy(who: string): Promise<{ clients: number; vouched: number; known: number; yours: number; last?: number; most?: number }> {
+    const { graph, states, vouched } = await this.world([who]);
     const yes = states.filter((s) => countsFor(s, who) && tally([s]).accepted);
     const clients = [...new Set(yes.map((s) => s.job.client))];
     const paid = yes.filter((s) => s.job.rail.name === 'credit').map((s) => s.price);
     const said = (s: JobState) => (s.late ? s.history.findLast((e) => e.kind === KIND.PROPOSAL && e.pubkey === s.job.client)!.created_at : s.endedAt!); // a late yes does not move the end of the job
     return {
       clients: clients.length,
-      known: clients.filter((k) => k === this.me.pubkey || graph.assess(this.me.pubkey, k).good > 0).length,
+      vouched: clients.filter((k) => vouched.has(k)).length,
+      known: clients.filter((k) => k !== this.me.pubkey && !vouched.has(k) && graph.assess(this.me.pubkey, k).good > 0).length, // by work, or by the word of others: that is about a key and not about a person
       yours: yes.filter((s) => s.job.client === this.me.pubkey).length, // jobs, and nobody has to guess who that was
       ...(yes.length && { last: Math.max(...yes.map(said)) }), ...(paid.length && { most: Math.max(...paid) }),
     };

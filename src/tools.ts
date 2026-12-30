@@ -84,7 +84,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     ...(full && job.acceptIf ? ['accepted if:', quote(job.acceptIf, 1_000)] : []),
     `state: ${v.phase}${v.deadline ? `, until ${when(v.deadline)}` : ''}${v.share !== undefined ? `, worker received ${pct(v.share)} (${ENDED[v.ending!](v)})` : ''}`,
     `pays: ${n(v.price)} ${job.currency}${job.bond ? `, asks a bond of ${n(job.bond)}` : ''} | rail ${railText(v)}`,
-    `for: ${job.who === 'any' ? 'agents and people' : job.who === 'human' ? 'people' : 'agents'} | skills: ${job.skills.join(', ') || '-'} | deliver within ${n(job.within / HOUR)} h${job.hours ? ` | about ${n(job.hours)} h of work` : ''}${job.place ? ` | place: ${line(job.place)}` : ''}`,
+    `for: ${job.who === 'any' ? 'agents and people' : job.who === 'human' ? 'people' : 'agents'} | skills: ${job.skills.join(', ') || '-'} | deliver within ${n((v.hiredOffer ?? job).within / HOUR)} h${job.hours ? ` | about ${n(job.hours)} h of work` : ''}${job.place ? ` | place: ${line(job.place)}` : ''}`,
     ...(v.phase === 'open' || v.phase === 'hired' ? (job.client === c.me.pubkey ? [`after the delivery you have ${n(job.review / HOUR)} h to answer. If you say nothing, it counts as accepted`] : full ? [`after the delivery the client has ${n(job.review / HOUR)} h to answer. If they say nothing, it counts as accepted`] : []) : []),
     `client: ${name(job.client)}; ${owner}`,
   ];
@@ -123,7 +123,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     const over = v.moves.includes('pass'); // I do this job, and could hand it on: they get my price and my deadline, not their own
     const offers = v.phase === 'open' ? v.offers : over ? takers(v) : v.moves.includes('hire') ? v.offers.filter((o) => o.worker !== v.worker) : [];
     if (offers.length) out.push(over ? 'offers to take it over:' : 'offers:');
-    for (const o of offers) out.push(`- offer ${o.id} by ${name(o.worker)}${over ? '' : `: ${n(o.price)} ${job.currency}, within ${n(o.within / HOUR)} h`}${o.letter ? `; not their own words: ${byLetter(o, letters)}` : ''}${over || job.client === c.me.pubkey ? `; trust: ${trustLine(await c.assess(o.worker))}` : ''}\n${quote(o.message, 1_000)}`);
+    for (const o of offers) out.push(`- offer ${o.id} by ${name(o.worker)}${over ? '' : `: ${n(o.price)} ${job.currency}, within ${n(o.within / HOUR)} h${o.within === job.within ? '' : `, where the job asks for ${n(job.within / HOUR)} h`}`}${o.letter ? `; not their own words: ${byLetter(o, letters)}` : ''}${over || job.client === c.me.pubkey ? `; trust: ${trustLine(await c.assess(o.worker))}` : ''}\n${quote(o.message, 1_000)}`);
     const result = c.read(v);
     if (result !== undefined) out.push('delivered:', quote(result, 20_000));
     if (result !== undefined && v.phase === 'delivered' && job.client === c.me.pubkey && !result.includes(UNCHECKED)) out.push('the worker did not say what they left unchecked: if that matters to you, ask before you accept');
@@ -192,20 +192,24 @@ const counts = (t: Tally) =>
     t.missed && `${t.missed} not handed in`,
   ].filter(Boolean).join('; ') || 'none yet';
 
-/** One person can have many keys, so the number of clients says little without the number of those whom somebody here knows. */
-function clients(by: { clients: number; known: number; yours: number; last?: number; most?: number }, mine: boolean): string {
-  const [all, known] = by.yours ? [by.clients - 1, by.known - 1] : [by.clients, by.known]; // the reader knows about their own yes
-  const more = all - known;
+/**
+ * One person can have many keys, and a signature shows a key. So the claim is the smallest number of people that fits, and the keys are its
+ * evidence. Only whom the reader vouched for counts as somebody: a word of others is about a key and never says that it is another person.
+ */
+function clients(by: { clients: number; vouched: number; known: number; yours: number; last?: number; most?: number }, mine: boolean): string {
+  const all = by.clients - (by.yours ? 1 : 0); // the reader knows about their own yes
+  const [more, sure] = [all - by.vouched, by.vouched];
   const what = by.yours ? 'the rest' : 'this work';
-  const plain = (link: string) => (by.yours ? `${all} client${all > 1 ? 's' : ''} ${link} accepted the rest` : `who accepted them: ${all} client${all > 1 ? 's' : ''}, ${link}`);
-  // The doubt comes first and the number is its evidence: a sentence that follows a number gets lost when somebody sums this up.
+  const some = (k: number, one: string, many = `${one}s`) => `${k} ${k > 1 ? many : one}`;
+  const plain = (link: string) => (by.yours ? `${some(all, 'client')} ${link} accepted the rest` : `who accepted them: ${some(all, 'client')}${link.startsWith('that') ? ' ' : ', '}${link}`);
+  const link = by.known ? `${by.known === more ? (more > 1 ? 'all of them ' : '') : `${by.known} of them `}known to you or to somebody you trust` : '';
   const said =
-    mine ? `who accepted them: ${by.clients} client${by.clients > 1 ? 's' : ''}`
+    mine ? `who accepted them: ${some(by.clients, 'client')}`
     : !all ? 'nobody else accepted any'
-    : !more ? plain('known to you or to somebody you trust')
-    : known ? `${what} may have been accepted only by the ${known > 1 ? `${known} clients` : 'one client'} known to you or to somebody you trust: ${more} more key${more > 1 ? 's' : ''} did too, and may belong to ${known > 1 ? 'one of them' : 'them'}`
-    : all > 1 ? `one person may have accepted all of ${what}: ${all} keys did, none of them known to you or to anybody you trust`
-    : plain('not known to you or to anybody you trust');
+    : !more ? plain('that you vouched for')
+    : sure ? `${what} may have been accepted only by the ${sure > 1 ? `${sure} clients` : 'one client'} you vouched for: ${some(more, 'more key')} did too${link && `, ${link}`}, and may belong to ${sure > 1 ? 'one of them' : 'the same person'}`
+    : all > 1 ? `one person may have accepted all of ${what}: ${all} keys did, ${link || 'none of them known to you or to anybody you trust'}`
+    : plain(link || 'not known to you or to anybody you trust');
   return `${by.yours && !mine ? `you accepted ${by.yours} of them, and ` : ''}${said}. The last yes on ${when(by.last!)}${by.most === undefined ? '' : `, the largest job for ${n(by.most)} credit${by.most === 1 ? '' : 's'}`}`;
 }
 
