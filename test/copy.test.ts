@@ -282,12 +282,18 @@ test('a start that was deleted before the client saw it is spoken of as long as 
   await other.offer(job.id, { message: 'Me too' });
   await assert.rejects(use(client, 'hire', { job: job.id, offer: other.me.pubkey }), new RegExp(`nobody was hired\\. unnamed \\(.*${worker.me.pubkey}\\), whom you had chosen before, had something deleted`));
   assert.equal((await client.job(job.id)).phase, 'open');
+  const again = await use(client, 'hire', { job: job.id, offer: worker.me.pubkey });
+  assert.match(again, /state: hired/, 'the same one again takes nothing from anybody');
+  w.wait(3 * 3_600);
   assert.match(await use(client, 'hire', { job: job.id, offer: other.me.pubkey, anyway: true }), /state: hired/);
   w.wait(60);
   for (const c of [client, other]) assert.match(await use(c, 'get_job', { job: job.id }), new RegExp(`${worker.me.pubkey}\\) had something deleted on .* It may have been a start in this job`));
   await other.start(job.id);
   await other.deliver(job.id, 'Seven words');
   assert.deepEqual((await client.inbox()).filter((i) => i.job === job.id).map((i) => [i.phase, i.hid?.what]), [['delivered', 'a start']], 'also when the second one has done it');
+  w.wait(60);
+  await w.erase(other, say(other.me, job, KIND.END, 0));
+  assert.deepEqual((await client.inbox()).filter((i) => i.job === job.id).map((i) => [i.hid?.by, i.hid?.what]), [[other.me.pubkey, 'an answer']], 'whoever has handed it in has begun');
   await client.accept(job.id);
   assert.equal((await client.inbox()).find((i) => i.job === job.id)!.hid, undefined);
 });
@@ -301,7 +307,8 @@ test('a hire that was deleted before the worker looked is spoken of in that job'
   for (const j of [count!, sort!]) await worker.offer(j.id, { message: 'I can' });
   w.wait(60);
   await w.erase(client, { ...count!.event, id: 'b'.repeat(64), kind: 1 });
-  assert.deepEqual((await worker.inbox()).filter((i) => i.client === client.me.pubkey), [], 'a word elsewhere that was taken back');
+  await w.net.publish(finalizeEvent({ kind: DELETION, created_at: T0 + 70, content: '', tags: [['e', 'c'.repeat(64)]] }, client.me.secret));
+  assert.deepEqual((await worker.inbox()).filter((i) => i.client === client.me.pubkey), [], 'a word elsewhere that was taken back, or one that does not say what it was');
   await w.erase(client, await client.hire(count!.id));
   assert.deepEqual([(await worker.job(count!.id)).phase, (await other.inbox()).length], ['open', 0]);
   assert.deepEqual((await worker.inbox()).filter((i) => i.hid).map((i) => [i.title, i.role, i.todo.length, i.hid!.what]).sort(), [['Count', 'bidder', 0, 'a yes to your offer'], ['Sort', 'bidder', 0, 'a yes to your offer']], 'nobody can say in which of the two');

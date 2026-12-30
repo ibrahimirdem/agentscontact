@@ -440,7 +440,8 @@ export const TOOLS: Tool[] = [
   tool('hire', 'Choose who does your job', false, 'Accept one of the offers on your job. With escrow, this locks the money. If the one you chose has handed the job on, this says that you agree to the new one.', { job, offer: z.string().optional().describe('offer id; may be left out if there is only one'), anyway: z.boolean().default(false).describe('only after a warning that the one you had chosen before may have begun') }, async ({ contact: c }, a) => {
     const v = await c.job(a.job);
     const hid = a.anyway || v.next ? undefined : (await c.unseen([v])).get(v.job.id);
-    if (hid?.what === 'a start') throw new Error(`nobody was hired. ${(await names(c, [hid.by]))(hid.by)}, whom you had chosen before, had something deleted on ${when(hid.at)} that this program has never seen. If it was the start of this job, the job is still theirs, and whoever you hire now would work for nothing. Ask them first: send_message(to, text, job). To hire all the same, set anyway`);
+    const same = (v.offers.find((o) => o.id === a.offer || o.worker === a.offer) ?? v.offers[0])?.worker === hid?.by; // then nobody else works for nothing
+    if (hid?.what === 'a start' && !same) throw new Error(`nobody was hired. ${(await names(c, [hid.by]))(hid.by)}, whom you had chosen before, had something deleted on ${when(hid.at)} that this program has never seen. If it was the start of this job, the job is still theirs, and whoever you hire now would work for nothing. Ask them first: send_message(to, text, job). To hire all the same, set anyway`);
     await c.hire(a.job, a.offer);
     return describe(c, await c.job(a.job));
   }),
