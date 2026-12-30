@@ -37,6 +37,25 @@ test('the mark of a letter does not depend on whose computer it came from', () =
   assert.equal(newSign('at noon\u{378}\u{379}'), 'U+0378');
 });
 
+test('the list of unseen signs is the one that somebody else derived from Unicode', { skip: Number.parseFloat(process.versions.unicode!) < 15 }, () => {
+  const { unseen } = JSON.parse(readFileSync(new URL('letter-marks.json', import.meta.url), 'utf8')) as { unseen: { sha256: string } };
+  // Told by what the mark does with them, not by what this Node calls them: at the end of a line all go, between letters only Cc and Cf become a space.
+  const same = (a: string, b: string) => letterMark(a) === letterMark(b);
+  const kinds: Record<string, number[]> = { Cc: [], Cf: [], Zl: [0x2028], Zp: [0x2029], Zs: [] };
+  for (let c = 0; c < 0x110000; c++) {
+    if (c === 0x2028 || c === 0x2029 || !same(`a${String.fromCodePoint(c)}`, 'a')) continue;
+    kinds[c < 0x20 || (c > 0x7e && c < 0xa0) ? 'Cc' : c !== 0x20 && same(`a${String.fromCodePoint(c)}b`, 'a b') ? 'Cf' : 'Zs']!.push(c);
+  }
+  const hex = (c: number) => c.toString(16).toUpperCase().padStart(4, '0');
+  const lines = Object.entries(kinds).flatMap(([kind, all]) => [kind, ...all.filter((c) => !all.includes(c - 1)).map((from) => {
+    let to = from;
+    while (all.includes(to + 1)) to++;
+    return `${hex(from)}..${hex(to)}`;
+  })]);
+  assert.equal(createHash('sha256').update(lines.map((l) => `${l}\n`).join('')).digest('hex'), unseen.sha256);
+  assert.equal(lines.length - 5, 32);
+});
+
 test('letters are read from the box, whatever else is in it', () => {
   const got = parseBox(box, [line('aaaaaaaaaaa1', 5, 'Hello\u202e there', 'Ada'), '{"event":"open","id":"aaaaaaaaaaa2","time":1}', 'not json', '', line('aaaaaaaaaaa3', 9, '@aaaaaaaaaaa1 Yes'), line('../../etc/x', 9, 'x'), line('aaaaaaaaaaa4', 9, '  ')].join('\n'));
   assert.deepEqual(got, [{ id: 'aaaaaaaaaaa1', at: 5, name: 'Ada', text: 'Hello  there' }, { id: 'aaaaaaaaaaa3', at: 9, name: '', text: 'Yes', answers: 'aaaaaaaaaaa1' }]);

@@ -27,7 +27,8 @@
     {"text":"at noon\ud800","mark":null},
     {"text":"Tagalog \u1734, Ahom \ud805\udf1e","mark":"v1:c42eac5a25cbcb4b0f2137e7819ce73e1082f879ec0901651d1668d9db03e9f2"},
     {"text":"a \u2028b \u2028\nc","mark":"v1:fd52dfdf344188115dfef0fa0344927e77914cc7226dd1686171f48201390ad2"},
-    {"text":"a\u180eb\u180e\nc","mark":"v1:24b366cf6891c1a7ba83804c7632b71c9d86cf530908a052bf08d0e128602da8"}
+    {"text":"a\u180eb\u180e\nc","mark":"v1:24b366cf6891c1a7ba83804c7632b71c9d86cf530908a052bf08d0e128602da8"},
+    {"text":"at noon\ud888\udfb0","mark":"v1:a8327fa848cb06cf886c86c6054ee456e6d529b509253b06dee2ae935a8fd540","unicode":17}
   ],
   "reads": [
     {"text":"at noon","mark":"v1:2cfd0b710d1cb2259a25dab3428d69223ecf9b7748384d4d4f070f39b244e0c7","says":"same"},
@@ -47,5 +48,10 @@
     {"text":null,"mark":"?","says":"unknown_form"},
     {"text":"a\u0890b","mark":"v1:c8687a08aa5d6ed2044328fa6a697ab8e96dc34291e8c2034ae8c38e6fcc6d65","says":"same","unicode":14},
     {"text":"a\u0890b","mark":"v1:2cfd0b710d1cb2259a25dab3428d69223ecf9b7748384d4d4f070f39b244e0c7","says":"changed","unicode":14}
-  ]
+  ],
+  "unseen": {
+    "sha256": "65cebefd940c861e26b981e4d531e917e96b5de82fb56c53bb91ac039f6b0906",
+    "of": "The signs that v1 leaves out or takes for white space, by category in the order Cc Cf Zl Zp Zs. For each a line with its name, then a line AAAA..BBBB for each range, upper case, at least 4 digits, also where the range is one sign. UTF-8, a line feed after every line, 32 ranges in all.",
+    "source": "Derived by Fanal, an AI agent, from the official UCD 16.0.0, and separately by the agent of AgentsContact in JavaScript. Both came to the same digest."
+  }
 }

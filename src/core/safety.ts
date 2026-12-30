@@ -82,12 +82,21 @@ const RULES: Rule[] = [
     test: (_t, j) => forPeople(j) && !!j.place,
   },
   {
+    rule: 'long-review', level: 'warn',
+    en: 'The client may take more than a month to answer. Until then your work is neither accepted nor refused, and silence does not close the job.',
+    tr: 'İşi verenin cevap süresi bir aydan uzun. O zamana kadar işin ne kabul ne ret edilmiş sayılır, iş sessizlikle de kapanmaz.',
+    test: (_t, j) => j.review > LONGEST_REVIEW,
+  },
+  {
     rule: 'too-little-pay', level: 'warn',
     en: 'The pay is low for the hours stated.',
     tr: 'Belirtilen süreye göre karşılığı düşük.',
     test: (_t, j) => forPeople(j) && !!j.hours && j.rail.name === 'credit' && j.price > 0 && j.price / j.hours < 0.5,
   },
 ];
+
+/** The longest that a client should have to answer. The protocol has no limit, so a job from elsewhere may name more. */
+export const LONGEST_REVIEW = 30 * 86_400;
 
 export function screen(job: Job): Finding[] {
   const text = `${job.title}. ${job.acceptIf ?? ''} ${job.description}`.replace(/\s+/g, ' ');

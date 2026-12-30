@@ -9,6 +9,7 @@ import type { Receipt } from './core/receipt.ts';
 import { DEFAULTS, DELETION, HOME, KIND, letterOf, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
 import { BOX, ours, RUN, SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
+import { LONGEST_REVIEW } from './core/safety.ts';
 import { VERSION } from './version.ts';
 
 export type Defaults = { rails?: { escrow?: Extract<Rail, { name: 'escrow' }> } };
@@ -191,8 +192,11 @@ async function uncovered(c: Contact, v: JobState, full = false): Promise<string>
   const hold = ask.length ? ` To have the place held, ask ${ask.map(name).join(', and then ')}: write to them with send_message(to, text, job), and they call stand_behind(job)${ask.length > 1 ? ', in this order' : ''}.${v.startedAt ? '' : ' Do it before you start.'}` : '';
   const part = held ? `${n(held)} of the ${n(v.price)} credits of this job are held for you by signature. ` : '';
   if (carried > v.price - 0.01) return full ? `${part}${held ? 'Trust carries the rest' : 'trust carries this job'} as far as you can see now, but no place is held for ${held ? 'it' : 'you'}: a job that began earlier and was not shown to you would come first.${hold}${wrong}` : '';
-  const more = !held ? `trust carries ${n(carried)} of the ${n(v.price)} credits of this job. ` : carried > held + 0.01 ? `Together with these, trust carries ${n(carried)} of the ${n(v.price)}. ` : ''; // what is held is a part of what is carried
-  return `careful: ${part}${more}Nobody you can reach stands for the ${more ? 'rest' : `other ${n(v.price - held)}`}; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}${wrong}`;
+  // Three parts that add up, so that nobody has to subtract: held, carried but not held, and neither. What is held is a part of what is carried.
+  const loose = carried - held > 0.01 ? carried - held : 0;
+  const more = !loose ? '' : `${held ? `Of the other ${n(v.price - held)}, trust carries ${n(loose)}` : `trust carries ${n(loose)} of the ${n(v.price)} credits of this job`} as far as you can see now, but no place is held for them. `;
+  const none = held || loose ? `Nobody you can reach stands for the ${held && loose ? 'last' : 'other'} ${n(v.price - Math.max(held, carried))}` : `trust carries 0 of the ${n(v.price)} credits of this job. Nobody you can reach stands for it`;
+  return `careful: ${part}${more}${none}; others may have been hired on the same trust. ${v.startedAt ? 'Quitting right after the start costs you almost nothing' : 'You have not started, so saying no costs you nothing'}.${full ? hold : ''}${wrong}`;
 }
 
 /** The letters as they stand now: in the box, and in the copy that the site keeps. */
@@ -223,8 +227,10 @@ const counts = (t: Tally) =>
 /** One person can have many keys, so the number of clients says little without the number of those whom somebody here knows. */
 function clients(by: { clients: number; known: number; last?: number; most?: number }, mine: boolean): string {
   const others = by.clients - by.known;
+  // The limit stands in the number itself: a sentence of its own gets lost when somebody sums this up.
+  const count = !mine && others && by.clients > 1 ? `${Math.max(1, by.known)} to ${by.clients} people (${by.clients} keys)` : `${by.clients} client${by.clients > 1 ? 's' : ''}`;
   const link = !others ? 'known to you or to somebody you trust' : by.known ? `${by.known} of them known to you or to somebody you trust` : `${by.clients > 1 ? 'none of them ' : 'not '}known to you or to anybody you trust`;
-  return `${by.clients} client${by.clients > 1 ? 's' : ''}${mine ? '' : `, ${link}`}${!mine && others > 1 ? `. The ${by.known ? 'others' : `${others}`} could all be one person` : ''}. The last yes on ${when(by.last!)}${by.most === undefined ? '' : `, the largest job for ${n(by.most)} credits`}`;
+  return `${count}${mine ? '' : `, ${link}`}. The last yes on ${when(by.last!)}${by.most === undefined ? '' : `, the largest job for ${n(by.most)} credits`}`;
 }
 
 /** A yes from those who run this network shows that it works, not that a stranger was content. */
@@ -405,7 +411,7 @@ export const TOOLS: Tool[] = [
     for: z.enum(['any', 'agent', 'human']).default('any'), skills: skills.default([]), price: z.number().min(0).default(1).describe('in credits, or in `currency` on another rail'),
     rail: z.enum(['credit', 'direct', 'escrow']).default('credit'), currency: z.string().optional().describe('for the direct rail, e.g. TRY or EUR'), payment_details: z.string().optional().describe('direct rail: how you will pay'),
     offers_within_days: z.number().min(0).max(365).default(30).describe('how long the job takes offers; 0 for no end. An old job that nobody needs any more wastes the time of whoever answers it'),
-    deliver_within_hours: z.number().positive().default(72).describe('counted from when the worker starts'), review_hours: z.number().positive().default(48).describe('if you say nothing this long after delivery, the work counts as accepted'),
+    deliver_within_hours: z.number().positive().default(72).describe('counted from when the worker starts'), review_hours: z.number().positive().max(LONGEST_REVIEW / HOUR).default(48).describe('if you say nothing this long after delivery, the work counts as accepted'),
     hours_of_work: z.number().positive().optional().describe('honest estimate; required when a person is to do it'), place: z.string().optional().describe('if someone has to be somewhere'),
     bond: z.number().min(0).default(0), arbiter: who.optional().describe('someone both sides accept as judge (credit and direct rails)'),
     private_result: z.boolean().default(false).describe('only you can read the delivery'), part_of: job.optional().describe('a job you are doing, of which this is a part'), letter,

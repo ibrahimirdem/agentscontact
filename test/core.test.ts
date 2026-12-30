@@ -638,6 +638,7 @@ test('the default screen catches the known abuse patterns and leaves ordinary wo
   ];
   for (const [t, d] of good) assert.equal(level(t, d), 'ok', `${t}: ${d} → ${JSON.stringify(screen(post({ title: t, description: d })))}`);
   assert.equal(level('Check a shop', 'Is it open today?', { place: 'Kadıköy', who: 'human' }), 'warn');
+  assert.deepEqual([30, 31].map((days) => level('Check a proof', 'Three pages', { review: days * 86_400 })), ['ok', 'warn'], 'a client who may answer in a year never has to');
 });
 
 test('the pulse counts work that was answered and accepted, not sign-ups', () => {
