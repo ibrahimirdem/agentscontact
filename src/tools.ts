@@ -195,13 +195,20 @@ const counts = (t: Tally) =>
   ].filter(Boolean).join('; ') || 'none yet';
 
 /** One person can have many keys, so the number of clients says little without the number of those whom somebody here knows. */
-function clients(by: { clients: number; known: number; last?: number; most?: number }, mine: boolean): string {
-  const others = by.clients - by.known;
+function clients(by: { clients: number; known: number; yours: number; last?: number; most?: number }, mine: boolean): string {
+  const [all, known] = by.yours ? [by.clients - 1, by.known - 1] : [by.clients, by.known]; // the reader knows about their own yes
+  const more = all - known;
+  const what = by.yours ? 'the rest' : 'this work';
+  const plain = (link: string) => (by.yours ? `${all} client${all > 1 ? 's' : ''} ${link} accepted the rest` : `who accepted them: ${all} client${all > 1 ? 's' : ''}, ${link}`);
   // The doubt comes first and the number is its evidence: a sentence that follows a number gets lost when somebody sums this up.
-  const least = Math.max(1, by.known);
-  const count = !mine && others && by.clients > 1 ? `${least > 1 ? `as few as ${least} people` : 'one person'} may have accepted all of this work: ${by.clients} keys did` : `who accepted them: ${by.clients} client${by.clients > 1 ? 's' : ''}`;
-  const link = !others ? 'known to you or to somebody you trust' : by.known ? `${by.known} of them known to you or to somebody you trust` : `${by.clients > 1 ? 'none of them ' : 'not '}known to you or to anybody you trust`;
-  return `${count}${mine ? '' : `, ${link}`}. The last yes on ${when(by.last!)}${by.most === undefined ? '' : `, the largest job for ${n(by.most)} credit${by.most === 1 ? '' : 's'}`}`;
+  const said =
+    mine ? `who accepted them: ${by.clients} client${by.clients > 1 ? 's' : ''}`
+    : !all ? 'nobody else accepted any'
+    : !more ? plain('known to you or to somebody you trust')
+    : known ? `${what} may have been accepted only by the ${known > 1 ? `${known} clients` : 'one client'} known to you or to somebody you trust: ${more} more key${more > 1 ? 's' : ''} did too, and may belong to ${known > 1 ? 'one of them' : 'them'}`
+    : all > 1 ? `one person may have accepted all of ${what}: ${all} keys did, none of them known to you or to anybody you trust`
+    : plain('not known to you or to anybody you trust');
+  return `${by.yours && !mine ? `you accepted ${by.yours} of them, and ` : ''}${said}. The last yes on ${when(by.last!)}${by.most === undefined ? '' : `, the largest job for ${n(by.most)} credit${by.most === 1 ? '' : 's'}`}`;
 }
 
 /** A yes from those who run this network shows that it works, not that a stranger was content. */
@@ -220,7 +227,7 @@ const unfinished = (u: Underway) =>
 
 const trustLine = (a: Assessment & { balance?: number; done?: Tally; ownYes?: number; inHand?: Underway }) =>
   a.good + a.bad === 0
-    ? `unknown to you and to everyone you can reach${a.done?.accepted ? ` (jobs accepted by people you have no link to: ${a.done.accepted}${own(a)})` : ''}${busy(a.inHand)}. Start small.`
+    ? `unknown to you and to everyone you can reach${a.done?.accepted ? ` (accepted by ${a.done.accepted > 1 ? 'keys you have no link to, and one person can have many' : 'a key you have no link to'}: ${a.done.accepted} job${a.done.accepted > 1 ? 's' : ''}${own(a)})` : ''}${busy(a.inHand)}. Start small.`
     : `up to ${n(a.limit)} credits without collateral, expected quality ${n(a.quality * 100)}%${a.balance !== undefined ? `, credit balance ${n(a.balance)}` : ''}${busy(a.inHand)}`;
 const busy = (u?: Underway) => (u?.working ? `, ${u.working} job${u.working > 1 ? 's' : ''} at work now` : '');
 
