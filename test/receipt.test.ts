@@ -75,6 +75,7 @@ test('without the offer a yes shows what the client says about the work, and not
     const said = tellReceipt(r!);
     assert.match(said, /as it was posted\n[^]*handed in:[^]*the offer that it takes is not in this file\. So it does not show what was agreed[^]*signed 100% of the price\. That is what they say about the work, and no proof of the terms/);
     assert.doesNotMatch(said, /is worth 100%\.|anybody was hired|an answer about the work/);
+    assert.match(said, /client hired someone \(does not count: it names an offer that is not in this file\)\n/);
   }
   assert.doesNotMatch(tellReceipt(readReceipt(writeReceipt(receipt(job, all).filter((e) => e.kind !== KIND.OFFER)))[0]!), /also signed/);
   const noise = say(other, job, KIND.DELIVERY, 90, [], { prev: all[1]! });
@@ -96,7 +97,7 @@ test('without the hire nobody was hired, and the file says that it is what is mi
   const [offer] = all;
   const cut = read([...all, yes].filter((e) => e.kind !== KIND.HIRE));
   assert.deepEqual([cut.unhired, cut.state.phase, cut.state.worker, cut.lines.filter((l) => l.event.pubkey === worker.pubkey).length], [true, 'open', undefined, 0]);
-  assert.match(tellReceipt(cut), /the hire that they name is not in this file\. So it does not show that they were hired/);
+  assert.match(tellReceipt(cut), /the hire that they name is not in this file\. So it does not show that they were hired[^]*\d more messages in this file \(1 offer, [^)]*1 delivery\) have no part/);
   for (const events of [[], [offer!], [yes]]) assert.match(tellReceipt(read(events)), /\nThis file does not show that anybody was hired\./, 'nobody signed work here');
   const early = say(client, job, KIND.HIRE, 5, [['p', worker.pubkey]], { offer: offer! });
   assert.match(tellReceipt(read([early, offer!, say(worker, job, KIND.START, 30, [], { prev: early })])), /\nThis file does not show that anybody was hired\./, 'the hire is there, and came before the offer');
@@ -115,7 +116,7 @@ test('an objection cannot be left out between the hire and a later yes', () => {
   const unbegun = check(job, [...all.filter((e) => e.kind !== KIND.START), no, yes]);
   assert.deepEqual([unbegun.gaps, unbegun.state.ending, unbegun.state.startedAt], [0, 'accepted', delivery.created_at]); // a start leaves no gap, and the text says so
   assert.match(tellReceipt(unbegun), /none between them is missing here, apart from a start/);
-  assert.match(tellReceipt(cut), /This file holds no yes\.[^]*1 of these messages names one that is not in this file/);
+  assert.match(tellReceipt(cut), /client said it is worth 100% \(does not count: it names a message that is not in this file\)[^]*This file holds no yes\.[^]*1 of these messages names one that is not in this file, so a part is missing/);
 });
 
 test('an answer that came too late and two answers to the same message are shown', () => {

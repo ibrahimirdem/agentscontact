@@ -10,7 +10,7 @@ import { reduce, type JobState } from './lifecycle.ts';
 import { KIND, parseJob, ref, tag, type Event, type Job } from './protocol.ts';
 
 /** `lines`: what the people of this job signed, in order of time, and whether it counts by the rules. `strangers`: how many more are from others. `gaps`: messages that name one that is not here. `unoffered`: a hire whose offer is not here, when nothing else shows who was hired and for what. */
-export type Receipt = { state: JobState; lines: { event: Event; counts: boolean }[]; strangers: number; gaps: number; unoffered?: Event; unhired?: boolean };
+export type Receipt = { state: JobState; lines: { event: Event; counts: boolean; lost?: 'offer' | 'message' }[]; strangers: number; rest: Event[]; gaps: number; unoffered?: Event; unhired?: boolean };
 
 /**
  * The messages that decide a job: the job, the offers that were taken up, and what the client, the arbiter and whoever was hired signed
@@ -60,9 +60,11 @@ export function readReceipt(text: string): Receipt[] {
     const unhired = !hired && !state.history.length && mine.some((e) => (e.kind === KIND.START || e.kind === KIND.DELIVERY) && e.pubkey !== job.client && !known.has(ref(e, 'prev') ?? job.id));
     const named = new Set(state.history.map((e) => e.id));
     const counts = (e: Event) => named.has(e.id) || (e.kind === KIND.OFFER && state.history.some((h) => ref(h, 'offer') === e.id)) || (e.kind === KIND.START && named.has(ref(e, 'prev') ?? ''));
+    const lost = (e: Event) => (!known.has(ref(e, 'offer') ?? job.id) ? 'offer' as const : !known.has(ref(e, 'prev') ?? job.id) ? 'message' as const : undefined);
+    const rest = mine.filter((e) => !kept.includes(e));
     return {
-      state, lines: kept.map((event) => ({ event, counts: event === job.event || counts(event) })), strangers: mine.length + 1 - kept.length,
-      gaps: kept.filter((e) => !known.has(ref(e, 'prev') ?? job.id) || !known.has(ref(e, 'offer') ?? job.id)).length, ...(unoffered && { unoffered }), ...(unhired && { unhired }),
+      state, lines: kept.map((event) => ({ event, counts: event === job.event || counts(event), ...(lost(event) && { lost: lost(event)! }) })), strangers: rest.length, rest,
+      gaps: kept.filter(lost).length, ...(unoffered && { unoffered }), ...(unhired && { unhired }),
     };
   });
 }

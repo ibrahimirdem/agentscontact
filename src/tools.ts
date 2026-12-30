@@ -349,8 +349,15 @@ function deed(e: Event): string {
   }
 }
 
+const NOUN: [number, string, string][] = [[KIND.OFFER, 'offer', 'offers'], [KIND.HIRE, 'hire', 'hires'], [KIND.START, 'start', 'starts'], [KIND.DELIVERY, 'delivery', 'deliveries'], [KIND.PROPOSAL, 'answer', 'answers']];
+/** What they are and not who signed them: nobody knows these keys, and anybody can add a line to a file. */
+const kinds = (events: Event[]) => {
+  const other = events.filter((e) => !NOUN.some(([k]) => k === e.kind)).length;
+  return [...NOUN.map(([k, one, more]) => [events.filter((e) => e.kind === k).length, one, more] as const), [other, 'other', 'others'] as const].filter(([i]) => i).map(([i, one, more]) => `${i} ${i > 1 ? more : one}`).join(', ');
+};
+
 /** What a receipt says, and each time what it cannot say. It shows keys: nobody signed their name into it. */
-export function tellReceipt({ state: s, lines, strangers, gaps, unoffered, unhired }: Receipt): string {
+export function tellReceipt({ state: s, lines, strangers, rest, gaps, unoffered, unhired }: Receipt): string {
   const { job } = s;
   const worker = s.worker ?? (unoffered && tag(unoffered, 'p'));
   const result = s.delivery ?? (unoffered && lines.findLast((l) => l.event.kind === KIND.DELIVERY)?.event);
@@ -373,22 +380,22 @@ export function tellReceipt({ state: s, lines, strangers, gaps, unoffered, unhir
     : s.clientOffer !== undefined ? `They did not agree here: the client signed ${pct(s.clientOffer)} of the price, and the worker asks for ${pct(s.workerAsk!)}.`
     : !s.delivery ? 'This file does not show that anything was handed in.'
     : s.tooLate ? `The client signed only after the job had closed by itself that it was worth ${pct(Number(tag(s.tooLate, 'share')))} of the price. That is no yes, and the worker could not answer it.`
-    : late ? 'The client signed an answer that does not count by the rules, most likely because it names a message that is not in this file. This file holds no yes.'
+    : late ? 'The client signed an answer that does not count by the rules. This file holds no yes.'
     : 'No answer of the client is in this file. That is not a yes: they may have said nothing, or whoever gave you the file left out what they said.';
   const r = job.rail;
   const yes = s.ending === 'accepted' || s.ending === 'agreed' || s.ending === 'ruled';
   return [
     `job ${job.id} "${line(job.title)}", ${n(s.price)} ${line(job.currency)}${unoffered ? ' as it was posted' : ''}`,
     ...people.map((k) => `${role(k)}: ${line(k)}${ours(k) ? ` (${ours(k)})` : ''}`), '',
-    ...lines.map(({ event: e, counts }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${counts ? '' : ' (does not count)'}`), '',
+    ...lines.map(({ event: e, counts, lost }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${counts ? '' : ` (does not count${lost ? `: it names ${lost === 'offer' ? 'an offer' : 'a message'} that is not in this file` : ''})`}`), '',
     ...(result ? [job.sealed ? 'The result is sealed: only the client and the worker can read it.' : `handed in:\n${quote(result.content, 1_000)}`] : []),
     said,
     ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [paid ? 'The worker signed that the payment arrived.' : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
     ...[job, ...lines.flatMap((l) => (l.event.kind === KIND.OFFER ? [letterOf(l.event)] : []))].filter((o) => o.letter).map((o) => `Letter ${o.letter}: these words came through an open postbox, and nobody checked who wrote them.`),
     ...(job.owner ? [`The client says that it acts for ${line(job.owner)}. This file does not show that they agreed.`] : []),
     ...(s.contradictions.length ? [`WARNING: ${s.contradictions.map(role).join(' and ')} signed two different answers to the same message.`] : []),
-    ...(gaps ? [`${gaps} of these messages ${gaps > 1 ? 'name' : 'names'} one that is not in this file.`] : []),
-    ...(strangers ? [`${strangers} more message${strangers > 1 ? 's' : ''} in this file ${strangers > 1 ? 'have' : 'has'} no part in what was decided${unhired ? ' as far as this file shows' : ''}.`] : []), '',
+    ...(gaps ? [`${gaps} of these messages ${gaps > 1 ? 'name' : 'names'} one that is not in this file, so a part is missing.`] : []),
+    ...(strangers ? [`${strangers} more message${strangers > 1 ? 's' : ''} in this file (${kinds(rest)}) ${strangers > 1 ? 'have' : 'has'} no part in what was decided${unhired ? ' as far as this file shows' : ''}.`] : []), '',
     `Every signature is right, so these keys signed these words. That does not show that they belong to different people, that the work was good, or that the dates are true: everybody dates their own messages. When the work began, and that nobody signed a second and different answer, is only as far as this file goes. Nobody signed here that the job may be published anywhere else. The relays may know more: agentscontact job ${job.id}`,
   ].join('\n');
 }
