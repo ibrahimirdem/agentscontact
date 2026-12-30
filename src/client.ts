@@ -829,10 +829,11 @@ export class Contact {
     const yes = states.filter((s) => countsFor(s, who) && tally([s]).accepted);
     const clients = [...new Set(yes.map((s) => s.job.client))];
     const paid = yes.filter((s) => s.job.rail.name === 'credit').map((s) => s.price);
+    const said = (s: JobState) => (s.late ? s.history.findLast((e) => e.kind === KIND.PROPOSAL && e.pubkey === s.job.client)!.created_at : s.endedAt!); // a late yes does not move the end of the job
     return {
       clients: clients.length,
       known: clients.filter((k) => k === this.me.pubkey || graph.assess(this.me.pubkey, k).good > 0).length,
-      ...(yes.length && { last: Math.max(...yes.map((s) => s.endedAt!)) }), ...(paid.length && { most: Math.max(...paid) }),
+      ...(yes.length && { last: Math.max(...yes.map(said)) }), ...(paid.length && { most: Math.max(...paid) }),
     };
   }
 

@@ -177,7 +177,7 @@ test('silence settles a job, but only the client\'s own word is trust', () => {
   const end = (...more: Event[]) => reduce(job, [...all, ...more], o.at);
   assert.deepEqual([end(late(100, delivery)).late, end(half, ask, late(90, ask)).late, end(say(client, job, KIND.PROPOSAL, 200, share(100), { prev: delivery })).late], [true, true, undefined]);
   const { disputes, ...rest } = tally([end(), end(less), end(late(100, delivery)), end(half), end(half, ask), reduce(job, [...all.slice(0, 2), begun], o.at), reduce(job, all.slice(0, 2), o.at), reduce(job, [], T0)]);
-  assert.deepEqual(rest, { accepted: 1, silent: 2, silentAt: T0 + 100 + job.review, regretted: 1, missed: 1 });
+  assert.deepEqual(rest, { accepted: 1, late: 1, silent: 2, silentAt: T0 + 100 + job.review, regretted: 1, missed: 1 });
   assert.deepEqual(disputes.map((s) => s.share), [9_000, 5_000], 'the newest first');
 
   // What was taken in silence is still taken: the client's own line shrinks, the worker's does not grow.

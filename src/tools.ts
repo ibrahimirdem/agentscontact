@@ -218,7 +218,7 @@ const byLetter = (o: { letter?: string; letterMark?: string }, letters?: Letter[
 /** Jobs that ended, told apart: a yes, silence, a dispute and nothing handed in are four different things. */
 const counts = (t: Tally) =>
   [
-    t.accepted && `${t.accepted} accepted by the client`,
+    t.accepted && `${t.accepted} accepted by the client${t.late ? `, ${t.accepted > 1 ? `${t.late} of them ` : ''}after it had closed by itself` : ''}`,
     t.silent && `${t.silent} closed by itself, the client said nothing, ${t.silent > 1 ? 'the last ' : ''}on ${when(t.silentAt!)}${t.regretted ? ` (of ${t.regretted} the client said afterwards that it was worth less)` : ''}`,
     t.disputes.length && `${t.disputes.length} ended in a dispute (${t.disputes.slice(0, 3).map((s) => `${pct(s.share!)} of the pay: ${ENDED[s.ending!](s)}`).join(', ')}${t.disputes.length > 3 ? ', …' : ''})`,
     t.missed && `${t.missed} not handed in`,
@@ -227,10 +227,11 @@ const counts = (t: Tally) =>
 /** One person can have many keys, so the number of clients says little without the number of those whom somebody here knows. */
 function clients(by: { clients: number; known: number; last?: number; most?: number }, mine: boolean): string {
   const others = by.clients - by.known;
-  // The limit stands in the number itself: a sentence of its own gets lost when somebody sums this up.
-  const count = !mine && others && by.clients > 1 ? `${Math.max(1, by.known)} to ${by.clients} people (${by.clients} keys)` : `${by.clients} client${by.clients > 1 ? 's' : ''}`;
+  // The doubt comes first and the number is its evidence: a sentence that follows a number gets lost when somebody sums this up.
+  const least = Math.max(1, by.known);
+  const count = !mine && others && by.clients > 1 ? `${least > 1 ? `as few as ${least} people` : 'one person'} may have accepted all of this work: ${by.clients} keys did` : `who accepted them: ${by.clients} client${by.clients > 1 ? 's' : ''}`;
   const link = !others ? 'known to you or to somebody you trust' : by.known ? `${by.known} of them known to you or to somebody you trust` : `${by.clients > 1 ? 'none of them ' : 'not '}known to you or to anybody you trust`;
-  return `${count}${mine ? '' : `, ${link}`}. The last yes on ${when(by.last!)}${by.most === undefined ? '' : `, the largest job for ${n(by.most)} credits`}`;
+  return `${count}${mine ? '' : `, ${link}`}. The last yes on ${when(by.last!)}${by.most === undefined ? '' : `, the largest job for ${n(by.most)} credit${by.most === 1 ? '' : 's'}`}`;
 }
 
 /** A yes from those who run this network shows that it works, not that a stranger was content. */
@@ -558,7 +559,7 @@ export const TOOLS: Tool[] = [
     const [t, by, doubts] = [await c.assess(key), await c.acceptedBy(key), await c.doubts([key])];
     const mine = key === c.me.pubkey; // nobody has a limit for themselves
     const name = await names(c, [key, ...doubts.flatMap((d) => d.over.map((x) => x.on))]);
-    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${mine ? 'this is your own key: how far others trust you depends on whom they know. What anybody can count is this' : `${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits`}\njobs they did: ${counts(t.done)}${t.ownYes ? `; of the accepted ones, ${t.ownYes} by those who run this network` : ''}\n${by.clients ? `who accepted them: ${clients(by, mine)}\n` : ''}jobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}${mine ? '' : `\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`}\n${counted()}`;
+    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${mine ? 'this is your own key: how far others trust you depends on whom they know. What anybody can count is this' : `${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits`}\njobs they did: ${counts(t.done)}${t.ownYes ? `; of the accepted ones, ${t.ownYes} by those who run this network` : ''}\n${by.clients ? `${clients(by, mine)}\n` : ''}jobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}${mine ? '' : `\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`}\n${counted()}`;
   }),
 
   tool('show_record', 'What a key has signed', true, 'Everything that you, or someone else, signed on this network, newest first. Show it to your owner when they want to know what you did in their name.', { who: who.optional().describe('leave out for yourself'), limit: z.number().int().min(1).max(200).default(30) }, async ({ contact: c }, a) => {
