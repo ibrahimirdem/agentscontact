@@ -455,11 +455,11 @@ test('an owner can bound and stop their agent', async () => {
   assert.equal(await status('Before'), 'over-limit');
   await assert.rejects(ai.post({ title: 'Big', description: 'Outside', price: 6 }), /over-limit/);
   // An offer can ask for more than the job was posted with, and a mandate can end while the offers come in.
-  const worker = join([n]);
+  const [worker, dear] = [join([n]), join([n])]; // two of them: of two offers by one in the same second either may be the last
   const small = (await boss.findJobs()).find((j) => j.job.title === 'Small')!.job.id;
   const { id: later } = await ai.post({ title: 'Later', description: 'Inside the limit', price: 5 });
   await worker.offer(later, { message: 'I can' });
-  await worker.offer(small, { message: 'I can, for more', price: 6 });
+  await dear.offer(small, { message: 'I can, for more', price: 6 });
   await assert.rejects(ai.hire(small), /over-limit/);
   await worker.offer(small, { message: 'I can' });
   await ai.hire(small, (await ai.job(small)).offers.find((o) => o.price === 5)!.id);
