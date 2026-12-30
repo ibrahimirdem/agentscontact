@@ -320,9 +320,11 @@ test('work given by whoever runs the network says so', async (t) => {
     await worker!.deliver(id, '7');
     await client.propose(id, 100);
   }
-  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /no link to: 2, 1 of them by those who run this network\)[^]*they did: 2 accepted by the client; of the accepted ones, 1 by those who run this network\none person may have accepted all of this work: 2 keys did, none of them known to you or to anybody you trust\. The last yes on 2.*Z, the largest job for 1 credit\n/);
+  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /accepted by keys you have no link to, and one person can have many: 2 jobs, 1 of them by those who run this network\)[^]*they did: 2 accepted by the client; of the accepted ones, 1 by those who run this network\none person may have accepted all of this work: 2 keys did, none of them known to you or to anybody you trust\. The last yes on 2.*Z, the largest job for 1 credit\n/);
   stranger!.forget();
-  assert.match(await use(stranger!, 'check_trust', { who: worker!.me.npub }), /one person may have accepted all of this work: 2 keys did, 1 of them known to you or to somebody you trust\. The last yes/);
+  assert.match(await use(stranger!, 'check_trust', { who: worker!.me.npub }), /you accepted 1 of them, and 1 client not known to you or to anybody you trust accepted the rest\. The last yes/, 'whoever reads it knows about their own yes');
+  await looker!.vouch(stranger!.me.pubkey, 3);
+  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /this work may have been accepted only by the one client known to you or to somebody you trust: 1 more key did too, and may belong to them\. The last yes/);
   const own = await use(worker!, 'check_trust', { who: worker!.me.npub });
   assert.match(own, /this is your own key[^]*they did: 2 accepted[^]*who accepted them: 2 clients\. The last yes/);
   assert.doesNotMatch(own, /NaN|Infinity|∞/);

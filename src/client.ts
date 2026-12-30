@@ -643,7 +643,7 @@ export class Contact {
   }
 
   /** Whose yes the count of accepted jobs is made of. Ten of them from one client, or from ten that nobody knows, are not ten people. */
-  async acceptedBy(who: string): Promise<{ clients: number; known: number; last?: number; most?: number }> {
+  async acceptedBy(who: string): Promise<{ clients: number; known: number; yours: number; last?: number; most?: number }> {
     const { graph, states } = await this.world([who]);
     const yes = states.filter((s) => countsFor(s, who) && tally([s]).accepted);
     const clients = [...new Set(yes.map((s) => s.job.client))];
@@ -652,6 +652,7 @@ export class Contact {
     return {
       clients: clients.length,
       known: clients.filter((k) => k === this.me.pubkey || graph.assess(this.me.pubkey, k).good > 0).length,
+      yours: yes.filter((s) => s.job.client === this.me.pubkey).length, // jobs, and nobody has to guess who that was
       ...(yes.length && { last: Math.max(...yes.map(said)) }), ...(paid.length && { most: Math.max(...paid) }),
     };
   }
