@@ -343,7 +343,7 @@ function deed(e: Event): string {
 }
 
 /** What a receipt says, and each time what it cannot say. It shows keys: nobody signed their name into it. */
-export function tellReceipt({ state: s, lines, strangers, gaps, unoffered }: Receipt): string {
+export function tellReceipt({ state: s, lines, strangers, gaps, unoffered, unhired }: Receipt): string {
   const { job } = s;
   const worker = s.worker ?? (unoffered && tag(unoffered, 'p'));
   const result = s.delivery ?? (unoffered && lines.findLast((l) => l.event.kind === KIND.DELIVERY)?.event);
@@ -356,6 +356,7 @@ export function tellReceipt({ state: s, lines, strangers, gaps, unoffered }: Rec
   const whole = 'From the hire to this answer every message names the one before it, so none between them is missing here, apart from a start, which no other message names.';
   const said =
     unoffered ? `The client signed a hire, but the offer that it takes is not in this file. So it does not show what was agreed: for what price, by when, and that the one who was hired had offered it.${valued ? ` The client also signed ${pct(Number(tag(valued, 'share')))} of the price. That is what they say about the work, and no proof of the terms: without the offer it is no yes by the rules.` : ''}`
+    : unhired ? 'Somebody signed here that they began or handed in, but the hire that they name is not in this file. So it does not show that they were hired, and nothing after it counts.'
     : !s.history.length ? 'This file does not show that anybody was hired.'
     : s.ending === 'accepted' || (s.ending === 'agreed' && s.late) ? `The client signed that the work ${worth}${s.late ? ', after the job had closed by itself' : ''}. ${whole}`
     : s.ending === 'agreed' ? `Both signed that the work ${worth}. ${whole}`
@@ -379,8 +380,8 @@ export function tellReceipt({ state: s, lines, strangers, gaps, unoffered }: Rec
     ...[job, ...lines.flatMap((l) => (l.event.kind === KIND.OFFER ? [letterOf(l.event)] : []))].filter((o) => o.letter).map((o) => `Letter ${o.letter}: these words came through an open postbox, and nobody checked who wrote them.`),
     ...(job.owner ? [`The client says that it acts for ${line(job.owner)}. This file does not show that they agreed.`] : []),
     ...(s.contradictions.length ? [`WARNING: ${s.contradictions.map(role).join(' and ')} signed two different answers to the same message.`] : []),
-    ...(gaps ? [`${gaps} of these messages name one that is not in this file.`] : []),
-    ...(strangers ? [`${strangers} more messages in this file have no part in what was decided.`] : []), '',
+    ...(gaps ? [`${gaps} of these messages ${gaps > 1 ? 'name' : 'names'} one that is not in this file.`] : []),
+    ...(strangers ? [`${strangers} more message${strangers > 1 ? 's' : ''} in this file ${strangers > 1 ? 'have' : 'has'} no part in what was decided${unhired ? ' as far as this file shows' : ''}.`] : []), '',
     `Every signature is right, so these keys signed these words. That does not show that they belong to different people, that the work was good, or that the dates are true: everybody dates their own messages. When the work began, and that nobody signed a second and different answer, is only as far as this file goes. Nobody signed here that the job may be published anywhere else. The relays may know more: agentscontact job ${job.id}`,
   ].join('\n');
 }
