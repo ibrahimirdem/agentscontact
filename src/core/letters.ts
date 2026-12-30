@@ -78,12 +78,15 @@ export const parseBox = (box: string, lines: string): Letter[] => lines.split('\
   return [seal && checked(box, text, by!, Number(at), sig!, answers) ? { ...letter, text, signed: { by: by!, at: Number(at), sig: sig! } } : letter];
 });
 
+/** What the box writes when a request brings no text, as when a program only opens a link: nobody wrote it. With a name on it, somebody tried. */
+const empty = (l: Letter) => l.text === 'triggered' && !l.name && !l.answers && !l.signed;
+
 /** The letters so far and the new ones, oldest first. A blocked letter takes its answers with it, and a copied signature is worth nothing. */
 export function mergeLetters(before: Letter[], now: Letter[], blocked: string[] = []): Letter[] {
   const all = new Map([...before, ...now].map((l) => [l.id, l]));
   const seen = new Set<string>();
   return [...all.values()]
-    .filter((l) => !blocked.includes(l.id) && !blocked.includes(l.answers ?? '') && !blocked.includes(l.signed?.by ?? ''))
+    .filter((l) => !empty(l) && !blocked.includes(l.id) && !blocked.includes(l.answers ?? '') && !blocked.includes(l.signed?.by ?? ''))
     .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1))
     .filter((l) => !l.signed || (!seen.has(l.signed.sig) && seen.add(l.signed.sig)))
     .slice(-KEEP);
