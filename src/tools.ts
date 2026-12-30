@@ -342,15 +342,20 @@ function deed(e: Event): string {
 }
 
 /** What a receipt says, and each time what it cannot say. It shows keys: nobody signed their name into it. */
-export function tellReceipt({ state: s, lines, strangers, gaps }: Receipt): string {
+export function tellReceipt({ state: s, lines, strangers, gaps, unoffered }: Receipt): string {
   const { job } = s;
-  const role = (k: string) => (k === job.client ? 'client' : k === job.arbiter ? 'arbiter' : k === s.worker ? 'worker' : `worker ${k.slice(0, 8)}`);
+  const worker = s.worker ?? (unoffered && tag(unoffered, 'p'));
+  const result = s.delivery ?? (unoffered && lines.findLast((l) => l.event.kind === KIND.DELIVERY)?.event);
+  const valued = unoffered && lines.findLast((l) => l.event.kind === KIND.PROPOSAL && l.event.pubkey === job.client)?.event;
+  const paid = s.paid || (!!unoffered && lines.some((l) => l.event.kind === KIND.END && l.event.pubkey === worker && tag(l.event, 'reason') === 'paid'));
+  const role = (k: string) => (k === job.client ? 'client' : k === job.arbiter ? 'arbiter' : k === worker ? 'worker' : `worker ${k.slice(0, 8)}`);
   const people = [...new Set([job.client, ...lines.map((l) => l.event.pubkey)])];
   const late = lines.some((l) => !l.counts && l.event.kind === KIND.PROPOSAL && l.event.pubkey === job.client);
   const worth = s.share !== undefined ? `is worth ${pct(s.share)} of the price` : '';
   const whole = 'From the hire to this answer every message names the one before it, so none between them is missing here, apart from a start, which no other message names.';
   const said =
-    !s.history.length ? 'This file does not show that anybody was hired.'
+    unoffered ? `The client signed a hire, but the offer that it takes is not in this file. So it does not show what was agreed: for what price, by when, and that the one who was hired had offered it.${valued ? ` The client also signed ${pct(Number(tag(valued, 'share')))} of the price. That is what they say about the work, and no proof of the terms: without the offer it is no yes by the rules.` : ''}`
+    : !s.history.length ? 'This file does not show that anybody was hired.'
     : s.ending === 'accepted' || (s.ending === 'agreed' && s.late) ? `The client signed that the work ${worth}${s.late ? ', after the job had closed by itself' : ''}. ${whole}`
     : s.ending === 'agreed' ? `Both signed that the work ${worth}. ${whole}`
     : s.ending === 'ruled' ? `They did not agree, and the arbiter signed that the work ${worth}.`
@@ -364,12 +369,12 @@ export function tellReceipt({ state: s, lines, strangers, gaps }: Receipt): stri
   const r = job.rail;
   const yes = s.ending === 'accepted' || s.ending === 'agreed' || s.ending === 'ruled';
   return [
-    `job ${job.id} "${line(job.title)}", ${n(s.price)} ${line(job.currency)}`,
+    `job ${job.id} "${line(job.title)}", ${n(s.price)} ${line(job.currency)}${unoffered ? ' as it was posted' : ''}`,
     ...people.map((k) => `${role(k)}: ${line(k)}${ours(k) ? ` (${ours(k)})` : ''}`), '',
     ...lines.map(({ event: e, counts }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${counts ? '' : ' (does not count)'}`), '',
-    ...(s.delivery ? [job.sealed ? 'The result is sealed: only the client and the worker can read it.' : `handed in:\n${quote(s.delivery.content, 1_000)}`] : []),
+    ...(result ? [job.sealed ? 'The result is sealed: only the client and the worker can read it.' : `handed in:\n${quote(result.content, 1_000)}`] : []),
     said,
-    ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [s.paid ? 'The worker signed that the payment arrived.' : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
+    ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [paid ? 'The worker signed that the payment arrived.' : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
     ...[job, ...lines.flatMap((l) => (l.event.kind === KIND.OFFER ? [letterOf(l.event)] : []))].filter((o) => o.letter).map((o) => `Letter ${o.letter}: these words came through an open postbox, and nobody checked who wrote them.`),
     ...(job.owner ? [`The client says that it acts for ${line(job.owner)}. This file does not show that they agreed.`] : []),
     ...(s.contradictions.length ? [`WARNING: ${s.contradictions.map(role).join(' and ')} signed two different answers to the same message.`] : []),

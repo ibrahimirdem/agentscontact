@@ -7,10 +7,10 @@
 // out an objection. That is why a file without the client's answer is never read as a yes, whatever the clock says.
 import { verifyEvent } from 'nostr-tools/pure';
 import { reduce, type JobState } from './lifecycle.ts';
-import { KIND, parseJob, ref, type Event, type Job } from './protocol.ts';
+import { KIND, parseJob, ref, tag, type Event, type Job } from './protocol.ts';
 
-/** `lines`: what the people of this job signed, in order of time, and whether it counts by the rules. `strangers`: how many more are from others. `gaps`: messages that name one that is not here. */
-export type Receipt = { state: JobState; lines: { event: Event; counts: boolean }[]; strangers: number; gaps: number };
+/** `lines`: what the people of this job signed, in order of time, and whether it counts by the rules. `strangers`: how many more are from others. `gaps`: messages that name one that is not here. `unoffered`: a hire whose offer is not here, when nothing else shows who was hired and for what. */
+export type Receipt = { state: JobState; lines: { event: Event; counts: boolean }[]; strangers: number; gaps: number; unoffered?: Event };
 
 /**
  * The messages that decide a job: the job, the offers that were taken up, and what the client, the arbiter and whoever was hired signed
@@ -49,14 +49,18 @@ export function readReceipt(text: string): Receipt[] {
   if (!jobs.length) throw new Error('there is no job in this file');
   return jobs.map((job) => {
     const mine = all.filter((e) => ref(e, 'root') === job.id);
-    const kept = receipt(job, mine);
-    const state = reduce(job, kept, kept.at(-1)!.created_at); // at the last message and not today: what the clock did since is not signed by anybody
+    const known = new Set([job.id, ...mine.map((e) => e.id)]);
+    const own = receipt(job, mine);
+    const state = reduce(job, own, own.at(-1)!.created_at); // at the last message and not today: what the clock did since is not signed by anybody
+    // The first `p` of a hire is the one who was hired. Without the offer their messages count for nothing, but they are no stranger's.
+    const unoffered = state.history.length ? undefined : own.findLast((e) => e.kind === KIND.HIRE && e.pubkey === job.client && !known.has(ref(e, 'offer') ?? ''));
+    const hired = unoffered && tag(unoffered, 'p');
+    const kept = hired ? [job.event, ...mine.filter((e) => own.includes(e) || (e.pubkey === hired && [KIND.START, KIND.DELIVERY, KIND.PROPOSAL, KIND.PASS, KIND.END].includes(e.kind as never))).sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1))] : own;
     const named = new Set(state.history.map((e) => e.id));
     const counts = (e: Event) => named.has(e.id) || (e.kind === KIND.OFFER && state.history.some((h) => ref(h, 'offer') === e.id)) || (e.kind === KIND.START && named.has(ref(e, 'prev') ?? ''));
-    const known = new Set([job.id, ...mine.map((e) => e.id)]);
     return {
       state, lines: kept.map((event) => ({ event, counts: event === job.event || counts(event) })), strangers: mine.length + 1 - kept.length,
-      gaps: kept.filter((e) => !known.has(ref(e, 'prev') ?? job.id)).length,
+      gaps: kept.filter((e) => !known.has(ref(e, 'prev') ?? job.id) || !known.has(ref(e, 'offer') ?? job.id)).length, ...(unoffered && { unoffered }),
     };
   });
 }

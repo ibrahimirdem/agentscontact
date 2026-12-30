@@ -25,7 +25,7 @@ const share = (n: number) => [['share', String(n * 100)]];
 function delivered(d: Partial<JobDraft> = {}) {
   const job = post(d);
   const offer = say(worker, job, KIND.OFFER, 10);
-  const hire = say(client, job, KIND.HIRE, 20, [], { offer });
+  const hire = say(client, job, KIND.HIRE, 20, [['p', worker.pubkey]], { offer });
   const start = say(worker, job, KIND.START, 30, [], { prev: hire });
   const delivery = say(worker, job, KIND.DELIVERY, 100, [], { prev: hire, content: 'bitti ✓' });
   return { job, offer, hire, start, delivery, all: [offer, hire, start, delivery] };
@@ -64,6 +64,29 @@ test('silence is never read as a yes, however old the file is', () => {
     assert.match(said, /No answer of the client is in this file\. That is not a yes/);
     assert.doesNotMatch(said, /is worth|accepted|an answer about the work/);
   }
+});
+
+test('without the offer a yes shows what the client says about the work, and not what was agreed', () => {
+  const { job, delivery, all } = delivered();
+  const yes = say(client, job, KIND.PROPOSAL, 200, share(100), { prev: delivery });
+  for (const left of [[KIND.OFFER], [KIND.OFFER, KIND.START]]) {
+    const [r] = readReceipt(writeReceipt(receipt(job, [...all, yes]).filter((e) => !left.includes(e.kind as never)))); // taken out of the file, as by whoever carries it
+    assert.deepEqual([r!.state.ending, r!.state.worker, r!.gaps, r!.strangers], [undefined, undefined, 1, 0], 'nothing counts, and nobody is taken for a stranger');
+    const said = tellReceipt(r!);
+    assert.match(said, /as it was posted\n[^]*handed in:[^]*the offer that it takes is not in this file\. So it does not show what was agreed[^]*signed 100% of the price\. That is what they say about the work, and no proof of the terms/);
+    assert.doesNotMatch(said, /is worth 100%\.|anybody was hired|an answer about the work/);
+  }
+  assert.doesNotMatch(tellReceipt(readReceipt(writeReceipt(receipt(job, all).filter((e) => e.kind !== KIND.OFFER)))[0]!), /also signed/);
+  const noise = say(other, job, KIND.DELIVERY, 90, [], { prev: all[1]! });
+  assert.equal(readReceipt(writeReceipt([job.event, ...all.slice(1), noise]))[0]!.strangers, 1, 'only whoever is named by the hire is shown');
+  const second = say(client, job, KIND.HIRE, 250, [['p', other.pubkey]], { prev: yes, offer: noise });
+  assert.match(tellReceipt(readReceipt(writeReceipt([job.event, ...all, yes, second]))[0]!), /The client signed that the work is worth 100%/, 'a hire too many takes nothing from a whole record');
+  const early = say(client, job, KIND.HIRE, 5, [['p', worker.pubkey]], { offer: all[0]! });
+  assert.match(tellReceipt(readReceipt(writeReceipt([job.event, all[0]!, early]))[0]!), /does not show that anybody was hired/, 'the offer is there, and came after the hire');
+  const direct = delivered({ currency: 'EUR', rail: { name: 'direct', how: 'transfer' } });
+  const end = say(client, direct.job, KIND.PROPOSAL, 200, share(100), { prev: direct.delivery });
+  const paid = say(worker, direct.job, KIND.END, 300, [['reason', 'paid']], { prev: end });
+  assert.match(tellReceipt(readReceipt(writeReceipt([direct.job.event, direct.hire, direct.delivery, end, paid]))[0]!), /The worker signed that the payment arrived/);
 });
 
 test('an objection cannot be left out between the hire and a later yes', () => {

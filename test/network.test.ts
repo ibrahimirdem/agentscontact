@@ -448,6 +448,21 @@ test('an owner can bound and stop their agent', async () => {
   await assert.rejects(ai.post({ title: 'After', description: 'Revoked', price: 1 }), /revoked/);
 });
 
+test('a mandate that runs out after the hire was good for that job', async () => {
+  let at = 1_800_000_000;
+  const network = new LocalNetwork(new MemoryStore());
+  const [boss, worker] = [1, 2].map(() => new Contact({ secret: newIdentity().secret, network, clock: () => at }));
+  const ai = new Contact({ secret: newIdentity().secret, network, clock: () => at, owner: boss!.me.pubkey });
+  await boss!.mandate(ai.me.pubkey, { perJob: 5, until: at + 100 });
+  const [taken, open] = [await ai.post({ title: 'Taken', description: 'The words', price: 1 }), await ai.post({ title: 'Open', description: 'The words', price: 1 })];
+  for (const j of [taken, open]) await worker!.offer(j.id, { message: 'I can' });
+  at += 90;
+  await ai.hire(taken.id);
+  at += 60;
+  const status = async (id: string) => (await worker!.job(id)).authority.status;
+  assert.deepEqual([await status(taken.id), await status(open.id)], ['confirmed', 'expired']);
+});
+
 test('private messages reach only their reader', async () => {
   const n = await node();
   const [a, b, c] = [join([n]), join([n]), join([n])];

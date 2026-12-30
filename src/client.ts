@@ -176,13 +176,14 @@ export class Contact {
     return this.send(P.mandateTemplate({ agent, perJob: m.perJob, currency: m.currency ?? 'credit', until: m.until, active: m.perJob > 0, note: m.note ?? '' }, this.clock()));
   }
 
-  async authorityOf(agent: string, owner: string | undefined, price = 0, currency = 'credit'): Promise<Authority> {
+  /** `at`: when it had to hold. A mandate that ran out after the hire was good for that job. */
+  async authorityOf(agent: string, owner: string | undefined, price = 0, currency = 'credit', at = this.clock()): Promise<Authority> {
     if (!owner) return { status: 'none' };
     const [e] = await this.network.query([{ kinds: [KIND.MANDATE], authors: [owner], '#d': [agent], limit: 1 }]);
     const m = e && P.parseMandate(e);
     if (!m) return { owner, status: 'claimed' };
     if (!m.active) return { owner, status: 'revoked' };
-    if (m.until < this.clock()) return { owner, status: 'expired' };
+    if (m.until < at) return { owner, status: 'expired' };
     if (m.currency !== currency ? price > 0 : price > m.perJob) return { owner, status: 'over-limit' };
     return { owner, status: 'confirmed' };
   }
@@ -279,7 +280,7 @@ export class Contact {
     const s = seenBy(state, this.me.pubkey);
     const { job } = s;
     const price = s.loose && ![job.client, s.worker].includes(this.me.pubkey) ? job.price : s.price; // what the one who never began had asked for is no longer the price
-    return { ...s, price, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, price, job.currency) };
+    return { ...s, price, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, price, job.currency, s.hiredAt) };
   }
 
   async job(id: string): Promise<JobView> {
