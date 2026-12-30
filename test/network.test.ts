@@ -331,10 +331,25 @@ test('work given by whoever runs the network says so', async (t) => {
   stranger!.forget();
   assert.match(await use(stranger!, 'check_trust', { who: worker!.me.npub }), /you accepted 1 of them, and 1 client not known to you or to anybody you trust accepted the rest\. The last yes/, 'whoever reads it knows about their own yes');
   await looker!.vouch(stranger!.me.pubkey, 3);
-  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /this work may have been accepted only by the one client known to you or to somebody you trust: 1 more key did too, and may belong to them\. The last yes/);
+  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /this work may have been accepted only by the one client you vouched for: 1 more key did too, and may belong to the same person\. The last yes/);
   const own = await use(worker!, 'check_trust', { who: worker!.me.npub });
   assert.match(own, /this is your own key[^]*they did: 2 accepted[^]*who accepted them: 2 clients\. The last yes/);
   assert.doesNotMatch(own, /NaN|Infinity|∞/);
+});
+
+test('the time that was agreed is the one that is shown', async () => {
+  const net = new LocalNetwork(new MemoryStore());
+  const [client, quick, slow] = [1, 2, 3].map(() => new Contact({ secret: newIdentity().secret, network: net }));
+  const { id } = await client!.post({ title: 'Count', description: 'The words', price: 1 });
+  await quick!.offer(id, { message: 'I can' });
+  await slow!.offer(id, { message: 'I can, with care', within: 120 * 3_600 });
+  const open = await use(client!, 'get_job', { job: id });
+  assert.match(open, /deliver within 72 h/);
+  assert.equal(open.match(/, where the job asks for 72 h/g)?.length, 1, 'only at the offer that differs');
+  await client!.hire(id, (await client!.job(id)).offers.find((o) => o.worker === slow!.me.pubkey)!.id);
+  await slow!.start(id);
+  assert.match(await use(client!, 'get_job', { job: id }), /deliver within 120 h/);
+  assert.equal((await slow!.job(id)).hiredOffer!.within, 120 * 3_600);
 });
 
 test('whoever sits on jobs does not look new', async () => {
@@ -446,9 +461,20 @@ test('an owner can bound and stop their agent', async () => {
   assert.equal(await status('Small'), 'confirmed');
   assert.equal(await status('Before'), 'over-limit');
   await assert.rejects(ai.post({ title: 'Big', description: 'Outside', price: 6 }), /over-limit/);
+  // An offer can ask for more than the job was posted with, and a mandate can end while the offers come in.
+  const [worker, dear] = [join([n]), join([n])]; // two of them: of two offers by one in the same second either may be the last
+  const small = (await boss.findJobs()).find((j) => j.job.title === 'Small')!.job.id;
+  const { id: later } = await ai.post({ title: 'Later', description: 'Inside the limit', price: 5 });
+  await worker.offer(later, { message: 'I can' });
+  await dear.offer(small, { message: 'I can, for more', price: 6 });
+  await assert.rejects(ai.hire(small), /over-limit/);
+  await worker.offer(small, { message: 'I can' });
+  await ai.hire(small, (await ai.job(small)).offers.find((o) => o.price === 5)!.id);
   await new Promise((r) => setTimeout(r, 1_100));
   await boss.mandate(ai.me.pubkey, { perJob: 0, until: 0 });
-  assert.equal(await status('Small'), 'revoked');
+  assert.equal(await status('Later'), 'revoked');
+  await assert.rejects(ai.hire(later), /does not hold any more \(revoked\)/);
+  assert.match(await use(worker, 'start_job', { job: small }), /Started\. Deliver until .*\nThe client: WARNING: its owner has revoked it\. Ask them/);
   await assert.rejects(ai.post({ title: 'After', description: 'Revoked', price: 1 }), /revoked/);
 });
 
