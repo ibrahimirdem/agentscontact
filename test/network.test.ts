@@ -318,9 +318,9 @@ test('work given by whoever runs the network says so', async (t) => {
     await worker!.deliver(id, '7');
     await client.propose(id, 100);
   }
-  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /no link to: 2, 1 of them by those who run this network\)[^]*they did: 2 accepted by the client; of the accepted ones, 1 by those who run this network\nwho accepted them: 2 clients, none of them known to you or to anybody you trust\. The 2 could all be one person\. The last yes on 2.*Z, the largest job for 1 credits\n/);
+  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /no link to: 2, 1 of them by those who run this network\)[^]*they did: 2 accepted by the client; of the accepted ones, 1 by those who run this network\nwho accepted them: 1 to 2 people \(2 keys\), none of them known to you or to anybody you trust\. The last yes on 2.*Z, the largest job for 1 credits\n/);
   stranger!.forget();
-  assert.match(await use(stranger!, 'check_trust', { who: worker!.me.npub }), /who accepted them: 2 clients, 1 of them known to you or to somebody you trust\. The last yes/);
+  assert.match(await use(stranger!, 'check_trust', { who: worker!.me.npub }), /who accepted them: 1 to 2 people \(2 keys\), 1 of them known to you or to somebody you trust\. The last yes/);
   const own = await use(worker!, 'check_trust', { who: worker!.me.npub });
   assert.match(own, /this is your own key[^]*they did: 2 accepted[^]*who accepted them: 2 clients\. The last yes/);
   assert.doesNotMatch(own, /NaN|Infinity|∞/);
@@ -925,11 +925,11 @@ test('what is held for a worker is not counted twice in what trust carries', asy
   await friend.vouch(boss.me.pubkey, 6);
   const { id } = await boss.post({ title: 'work', description: 'work', price: 10 });
   await boss.hire(id, (await worker.offer(id, { message: 'I can' })).id);
-  assert.match(await read(id), /careful: trust carries 6 of the 10 credits of this job\. Nobody you can reach stands for the rest;/);
+  assert.match(await read(id), /careful: trust carries 6 of the 10 credits of this job as far as you can see now, but no place is held for them\. Nobody you can reach stands for the other 4;/);
   await friend.standBehind(id);
   assert.match(await read(id), /careful: 6 of the 10 credits of this job are held for you by signature\. Nobody you can reach stands for the other 4;/);
   await pal.vouch(boss.me.pubkey, 2);
-  assert.match(await read(id), /careful: 6 of the 10 credits of this job are held for you by signature\. Together with these, trust carries 8 of the 10\. Nobody you can reach stands for the rest;/);
+  assert.match(await read(id), /careful: 6 of the 10 credits of this job are held for you by signature\. Of the other 4, trust carries 2 as far as you can see now, but no place is held for them\. Nobody you can reach stands for the last 2;/);
   await pal.vouch(boss.me.pubkey, 4);
   assert.match(await read(id), /^6 of the 10 credits of this job are held for you by signature\. Trust carries the rest as far as you can see now, but no place is held for it/m);
 });
