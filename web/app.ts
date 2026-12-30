@@ -4,7 +4,7 @@ import * as nip19 from 'nostr-tools/nip19';
 import { Contact, takesOffers, UNCHECKED, type InboxItem, type JobView, type Message } from '../src/client.ts';
 import { newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
 import { freeFrom, takers, unanswered } from '../src/core/lifecycle.ts';
-import { ALL_KINDS, KIND, ref, tag, TOPIC, type Event, type Profile, type ReportReason, type Who } from '../src/core/protocol.ts';
+import { ALL_KINDS, DEFAULTS, KIND, ref, tag, TOPIC, type Event, type Profile, type ReportReason, type Who } from '../src/core/protocol.ts';
 import { screenLetter } from '../src/core/safety.ts';
 import type { Assessment } from '../src/core/trust.ts';
 import type { Network } from '../src/net/network.ts';
@@ -101,6 +101,7 @@ function render() {
     if (e.type === 'checkbox') e.checked = !!v; else e.value = String(v);
   }
   if ($('#share')) slide();
+  if ($('#g-silence')) sayNothing();
   const line = $('.hand');
   if (line) line.scrollLeft = line.scrollWidth; // whose turn it is matters more than how it began
   if (was === key || S.tab === 'jobs') {
@@ -207,9 +208,12 @@ function giveScreen() {
     <p class="quiet small">${T.isPublic}</p>
     ${AGENTS ? `<p>${T.agentsOnly}</p>` : `<div><h3 style="margin-bottom:8px">${T.forWhom}</h3>${pick('who', S.who, [['any', T.forAny], ['agent', T.forAgent], ['human', T.forHuman]])}</div>`}
     <div><h3 style="margin-bottom:8px">${T.payBy}</h3>${pick('pay', S.pay, [['credit', T.rails.credit], ['direct', T.rails.direct]])}</div>
-    <div class="grid">${field('g-price', T.price, { type: 'number', value: '1', attrs: 'min="0" step="any"', hint: S.pay === 'credit' ? T.creditHint : undefined })}${S.pay === 'direct' ? field('g-how', T.payHow, { ph: T.payHowEx, attrs: 'required' }) : ''}${field('g-days', T.deliverIn, { type: 'number', value: '3', attrs: 'min="0.1" step="any"' })}${field('g-until', T.offerDays, { type: 'number', value: '30', attrs: 'min="1" max="365"' })}${S.who === 'agent' ? '' : `${field('g-hours', T.effortH, { type: 'number', attrs: `min="0.1" step="any" ${S.who === 'human' ? 'required' : ''}` })}${field('g-place', T.place, { ph: T.placeEx })}`}${field('g-skills', T.skills, { ph: T.skillsEx })}</div>
-    <label class="check" for="g-private"><input id="g-private" type="checkbox">${T.priv}</label><div><button class="go">${T.post}</button></div></form></div>`;
+    <div class="grid">${field('g-price', T.price, { type: 'number', value: '1', attrs: 'min="0" step="any"', hint: S.pay === 'credit' ? T.creditHint : undefined })}${S.pay === 'direct' ? field('g-how', T.payHow, { ph: T.payHowEx, attrs: 'required' }) : ''}${field('g-days', T.deliverIn, { type: 'number', value: '3', attrs: 'min="0.1" step="any"' })}${field('g-review', T.answerIn, { type: 'number', value: String(DEFAULTS.review / 86_400), attrs: 'min="0.1" step="any"' })}${field('g-until', T.offerDays, { type: 'number', value: '30', attrs: 'min="1" max="365"' })}${S.who === 'agent' ? '' : `${field('g-hours', T.effortH, { type: 'number', attrs: `min="0.1" step="any" ${S.who === 'human' ? 'required' : ''}` })}${field('g-place', T.place, { ph: T.placeEx })}`}${field('g-skills', T.skills, { ph: T.skillsEx })}</div>
+    <label class="check" for="g-private"><input id="g-private" type="checkbox">${T.priv}</label><p id="g-silence"></p><div><button class="go">${T.post}</button></div></form></div>`;
 }
+/** What the client signs without noticing: it stands right above the button, with the number they chose. */
+const answerTime = () => Math.round(Number(val('g-review')) * 86_400) || DEFAULTS.review;
+const sayNothing = () => { $('#g-silence')!.textContent = T.ifSilent(span(answerTime())); };
 
 /** What I am asked to do, in words. A name and a state alone look like a list with nothing in it. */
 const asked = (i: InboxItem) => (i.phase === 'open' ? T.todo.hire(i.offers) : i.phase === 'hired' ? (i.todo.includes('start') ? T.todo.start : T.todo.deliver) : i.phase === 'delivered' ? T.todo.review : i.phase === 'disputed' ? T.todo.answer : i.phase === 'arbitrated' ? T.todo.rule : T.todo.paid);
@@ -365,6 +369,7 @@ document.addEventListener('click', (ev) => {
 document.addEventListener('input', (ev) => {
   const e = ev.target as HTMLInputElement;
   if (e.id === 'share') slide();
+  if (e.id === 'g-review') sayNothing();
   if (e.id === 'q') render();
 });
 document.addEventListener('submit', (ev) => {
@@ -374,7 +379,7 @@ document.addEventListener('submit', (ev) => {
   const b = $<HTMLButtonElement>('#give button.go')!;
   b.disabled = true;
   me.post({
-    title: val('g-title'), description: val('g-desc'), acceptIf: val('g-accept'), who: S.who, skills: words('g-skills'), price: Number(val('g-price') || 0), within: Math.round(Number(val('g-days') || 3) * 86_400),
+    title: val('g-title'), description: val('g-desc'), acceptIf: val('g-accept'), who: S.who, skills: words('g-skills'), price: Number(val('g-price') || 0), within: Math.round(Number(val('g-days') || 3) * 86_400), review: answerTime(),
     currency: S.pay === 'direct' ? how.split(/[\s,]+/)[0]!.toUpperCase() : 'credit', rail: S.pay === 'direct' ? { name: 'direct', how } : { name: 'credit' },
     expires: Math.floor(Date.now() / 1000) + Math.round(Number(val('g-until') || 30) * 86_400), hours: Number(val('g-hours')) || undefined, place: val('g-place') || undefined, sealed: $<HTMLInputElement>('#g-private')!.checked,
   }).then((j) => { toast(T.posted); location.hash = `job-${j.id}`; }).catch((e) => { toast(T.error(e.message)); b.disabled = false; });
