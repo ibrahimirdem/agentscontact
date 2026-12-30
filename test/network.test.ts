@@ -1,6 +1,6 @@
 // Whole stories over real sockets: nodes, agents through MCP, people through the client.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as path } from 'node:path';
 import assert from 'node:assert/strict';
@@ -521,7 +521,10 @@ test('the website works as plain files, without a server of its own', async () =
   const { entries } = JSON.parse(read('.well-known/ai-catalog.json'));
   assert.deepEqual(entries.map((e: { url: string }) => e.url), [`${base}/SKILL.md`]);
   assert.match(read('robots.txt'), /^Agentmap: https:\/\/site\.example\/\.well-known\/ai-catalog\.json$/m);
-  await writeSite(dir, { url: base, from: a.network, relays: [], indexNow: 'a-key-of-mine' });
+  // the same folder again: what was blocked since is gone, and nothing else that lies there
+  writeFileSync(path(dir, 'job/notes.html'), 'mine');
+  await writeSite(dir, { url: base, from: a.network, relays: [], indexNow: 'a-key-of-mine', blocked: [done.id, spam.id] });
+  assert.deepEqual([`job/${done.id}.html`, `v1/jobs/${done.id}.json`, `job/${id}.html`, 'job/notes.html'].map((f) => existsSync(path(dir, f))), [false, false, true, true]);
   assert.equal(read('a-key-of-mine.txt'), 'a-key-of-mine');
   await assert.rejects(writeSite(dir, { url: base, from: a.network, relays: [], indexNow: '../x' }), /IndexNow/);
   await assert.rejects(writeSite(dir, { url: base, from: new RelayNetwork(['ws://127.0.0.1:1']), relays: [] }), /no relay is reachable/);

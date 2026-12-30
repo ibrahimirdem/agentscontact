@@ -1,6 +1,6 @@
 // The website without a server: what a node would tell a reader, written to files that any free host can keep.
 // Messages travel over public relays. The page reads them itself, and everything else is as fresh as the last run.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { Contact, type JobView } from './client.ts';
@@ -92,6 +92,12 @@ export async function writeSite(dir: string, o: StillOptions): Promise<number> {
   // A link to a job is still read when the job is over. Whoever follows it finds what was asked and how it ended.
   const over: JobView[] = [];
   for (const e of local.store.query([{ kinds: [KIND.JOB] }])) if (!open.some((v) => v.job.id === e.id)) over.push(...(await visitor.job(e.id).then((v) => [v], () => [])));
+  // In a folder that is used again, the page of a job goes when its client takes the job back or somebody blocks it.
+  const shown = new Set([...open, ...over].map((v) => v.job.id));
+  for (const d of ['job', 'v1/jobs']) for (const f of existsSync(join(dir, d)) ? readdirSync(join(dir, d)) : []) {
+    const id = f.match(/^([0-9a-f]{64})\.(html|json)$/)?.[1];
+    if (id && !shown.has(id)) rmSync(join(dir, d, f));
+  }
   for (const v of [...open, ...over]) {
     json(`v1/jobs/${v.job.id}.json`, { ...summary(v, base), ...checked(v.job), description: v.job.description, offers: v.offers.map(({ event: _e, ...x }) => ({ ...x, ...checked(x) })), thread: [v.job.event, ...v.history] });
     write(`job/${v.job.id}.html`, jobPage(v, base, '.json'));
