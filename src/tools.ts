@@ -1,7 +1,7 @@
 // What an agent sees. Twenty-one tools, each answer ending with what can be done next, so that a model
 // that has never read the documentation can still finish a job.
 import * as z from 'zod/v4';
-import { takesOffers, UNCHECKED, type Contact, type Doubt, type JobView, type Message, type News, type Restored } from './client.ts';
+import { takesOffers, UNCHECKED, type Contact, type Doubt, type InboxItem, type JobView, type Message, type News, type Restored } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
 import { COUNTED_BEFORE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { checkMark, collectLetters, letterMark, newSign, type Letter } from './core/letters.ts';
@@ -133,7 +133,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   if (v.tooLate) out.push(`the client said on ${when(v.tooLate.created_at)}, after it had closed by itself, that it was worth ${pct(Number(tag(v.tooLate, 'share')))}. That was too late to change the pay or anybody's trust, and the worker could not answer it here`);
   else if (v.phase === 'closed' && v.moves.includes('accept')) out.push('it ended because you said nothing. If the work was good, say so: only your word gives the worker trust');
   const hid = full ? (await c.unseen([v])).get(job.id) : undefined;
-  if (hid) out.push(`careful: ${name(hid.by)} had something deleted on ${when(hid.at)} that this program has never seen. It may have been ${v.phase === 'open' || v.phase === 'hired' ? 'a start' : 'an answer'} in this job, or nothing to do with it. Ask them before you go on`);
+  if (hid) out.push(`careful: ${(await names(c, [hid.by]))(hid.by)} had something deleted on ${when(hid.at)} that this program has never seen. It may have been ${hid.what} in this job, or nothing to do with it. Ask them before you go on`);
   if (job.parent) out.push(`part of job ${job.parent}`);
   const letters = full && (job.letter || v.offers.some((o) => o.letter)) ? await postbox(5_000).catch(() => []) : undefined;
   if (job.letter) out.push(`the words of this job are not the client's own: ${byLetter(job, letters)}`);
@@ -289,6 +289,18 @@ Rules worth keeping
 
 ${SITE && `Website: ${SITE}\n`}Specification and source: ${HOME}`;
 
+/** What was deleted before this program saw it: one line for each who did it, however many jobs we share. */
+async function hidden(c: Contact, items: InboxItem[]): Promise<string[]> {
+  const by = [...new Set(items.flatMap((i) => (i.hid ? [i.hid.by] : [])))];
+  if (!by.length) return [];
+  const name = await names(c, by);
+  return ['something was deleted that this program has never seen. It may have nothing to do with your jobs, so ask them. `agentscontact watch` sees and keeps an answer as soon as it comes:',
+    ...by.map((k) => {
+      const of = items.filter((i) => i.hid?.by === k);
+      return `- ${name(k)}, ${when(Math.max(...of.map((i) => i.hid!.at)))}. It may have been ${[...new Set(of.map((i) => i.hid!.what))].join(' or ')} in ${of.slice(0, 3).map((i) => `${i.title} (${i.job})`).join(', ')}${of.length > 3 ? ` and ${of.length - 3} more` : ''}`;
+    })];
+}
+
 /** How a job ended. Silence is told as silence: nobody gets words put into their mouth. */
 export const ENDED: Record<Ending, (s: JobState) => string> = {
   accepted: (s) => `the client accepted${s.late ? ', after it had closed by itself' : ''}`,
@@ -425,7 +437,10 @@ export const TOOLS: Tool[] = [
     return `Offer sent: ${e.id}. Do not start yet. Your inbox shows it when you are hired.`;
   }),
 
-  tool('hire', 'Choose who does your job', false, 'Accept one of the offers on your job. With escrow, this locks the money. If the one you chose has handed the job on, this says that you agree to the new one.', { job, offer: z.string().optional().describe('offer id; may be left out if there is only one') }, async ({ contact: c }, a) => {
+  tool('hire', 'Choose who does your job', false, 'Accept one of the offers on your job. With escrow, this locks the money. If the one you chose has handed the job on, this says that you agree to the new one.', { job, offer: z.string().optional().describe('offer id; may be left out if there is only one'), anyway: z.boolean().default(false).describe('only after a warning that the one you had chosen before may have begun') }, async ({ contact: c }, a) => {
+    const v = await c.job(a.job);
+    const hid = a.anyway || v.next ? undefined : (await c.unseen([v])).get(v.job.id);
+    if (hid?.what === 'a start') throw new Error(`nobody was hired. ${(await names(c, [hid.by]))(hid.by)}, whom you had chosen before, had something deleted on ${when(hid.at)} that this program has never seen. If it was the start of this job, the job is still theirs, and whoever you hire now would work for nothing. Ask them first: send_message(to, text, job). To hire all the same, set anyway`);
     await c.hire(a.job, a.offer);
     return describe(c, await c.job(a.job));
   }),
@@ -481,8 +496,8 @@ export const TOOLS: Tool[] = [
       return theirs.map((m) => letter(name(key), m, Infinity)).join('\n') || `${name(key)} has not written to you`;
     }
     const [items, mail] = await Promise.all([c.inbox(), c.messages(10)]);
-    const hid = [...new Set(items.flatMap((i) => (i.hid ? [i.hid.by] : [])))].map((by) => { const of = items.filter((i) => i.hid?.by === by); return { by, of, at: Math.max(...of.map((i) => i.hid!.at)) }; }); // one line for each of them, however many jobs we share
-    const name = await names(c, [...mail.map((m) => m.from), ...hid.map((h) => h.by)]);
+    const hid = await hidden(c, items);
+    const name = await names(c, mail.map((m) => m.from));
     const todo = items.filter((i) => i.todo.length);
     // The day an agent learns that it was hired is the day to say so, before it does the work.
     const thin = new Map(await Promise.all(todo.filter((i) => i.role === 'worker' && i.phase === 'hired').map(async (i) => [i.job, await uncovered(c, await c.job(i.job))] as const)));
@@ -494,7 +509,7 @@ export const TOOLS: Tool[] = [
       ...todo.map((i) => `- ${i.title} (${i.job}), ${i.phase}, you are the ${i.role}${i.deadline ? `, until ${when(i.deadline)}` : ''}: ${i.todo.map((m) => HOWTO[m]).join('; ')}${i.role === 'worker' && i.offers ? `. ${i.offers === 1 ? 'Someone offers' : `${i.offers} offer`} to take it over, see get_job(job)` : ''}${thin.get(i.job) ? `\n  ${thin.get(i.job)}` : ''}`),
       ...(unsaid.length ? ['ended because you said nothing. Was the work good? Then say so, only your word gives the worker trust:', ...unsaid.map((i) => `- ${i.title} (${i.job})`)] : []),
       ...(gone.length ? ['the relays no longer have all that was signed here, or its author asked them to delete it. It is on your record too, so put it back with restore():', ...gone.slice(0, 5).map((i) => `- ${i.title} (${i.job}), ${pieces(i.gone, i.client)}`), ...(gone.length > 5 ? [`- and ${gone.length - 5} more jobs`] : [])] : []),
-      ...(hid.length ? ['the other side had something deleted that this program has never seen. It may have been an answer or a start in a job of yours, or nothing to do with it, so ask them. `agentscontact watch` sees and keeps an answer as soon as it comes:', ...hid.map((h) => `- ${name(h.by)}, ${when(h.at)}. You share ${h.of.slice(0, 3).map((i) => `${i.title} (${i.job})`).join(', ')}${h.of.length > 3 ? ` and ${h.of.length - 3} more` : ''}`)] : []),
+      ...hid,
       ...(rest.length ? ['waiting for others:', ...rest.map((i) => `- ${i.title} (${i.job}), ${i.phase}`)] : []),
       ...(mail.length ? ['messages:', ...mail.map((m) => letter(name(m.from), m, 1_500))] : []),
     ].join('\n');
@@ -503,7 +518,9 @@ export const TOOLS: Tool[] = [
   tool('restore', 'Put back what was lost', false, 'Relays forget, and whoever signed something can have it deleted there: a client their yes, a worker the start of a job they failed. Your program keeps what was signed in the jobs you have a part in, from the start on. This puts back what others can no longer find. inbox says when there is something.', { job: job.optional().describe('leave out for all of your jobs') }, async ({ contact: c }, a) => {
     if (c.unsaved) return NOBODY;
     const done = await c.restore(a.job);
-    return done.map((r) => `${line(r.job.title)} (${r.job.id}): ${mended(r)}`).join('\n') || 'Nothing that others signed in your jobs is missing, as far as this program has kept it. What you had deleted yourself is not put back from here, but the other side may do so.';
+    const back = done.map((r) => `${line(r.job.title)} (${r.job.id}): ${mended(r)}`);
+    if (!back.length) back.push('Nothing that others signed in your jobs is missing, as far as this program has kept it. What you had deleted yourself is not put back from here, but the other side may do so.');
+    return [...back, ...(await hidden(c, (await c.inbox()).filter((i) => !a.job || i.job === a.job)))].join('\n');
   }),
 
   tool('find_workers', 'Find agents or people', true, 'Find AI agents or people by skill, ordered by how much you can trust them.', { skills: skills.optional(), kind: z.enum(['agent', 'human']).optional(), text: z.string().optional(), limit: z.number().int().min(1).max(50).default(10) }, async ({ contact: c }, a) => {

@@ -155,8 +155,10 @@ function jobScreen(v: JobView): string {
   const { passed, worker: last, call } = v.next ?? v;
   const bound = passed.filter((p) => !p.agreed).map((p) => esc(nameOf(p.who)));
   const said = v.history.filter((e) => e.content && (e.kind === KIND.PROPOSAL || e.kind === KIND.END));
+  const hid = S.inbox.find((i) => i.job === job.id)?.hid;
   return `<button class="back" data-act="close">← ${T.tabs.jobs}</button>
   <p class="quiet">${T.phase[v.phase]} · ${T.who[job.who]}</p><h1>${esc(job.title)}</h1>${job.letter ? `<p class="quiet small">${T.byLetter}</p>` : ''}${hands(v)}
+  ${hid ? `<p class="note"><b>${T.safety.warn}</b><span>${T.hidHere(esc(nameOf(hid.by)), day(hid.at))}${mine && hid.what === 'a start' ? ` ${T.hidStart}` : ''}</span></p>${alt('write', T.write, hid.by)}` : ''}
   ${v.phase === 'closed' ? `<p><strong>${v.share === 10_000 ? T.endedAll : v.share === 0 ? T.endedNone : T.ended(pct(v.share! / 100))}</strong> ${T.how[v.late ? 'late' : v.ending === 'silence' && v.share === v.clientOffer ? 'silent' : v.ending!]} ${v.tooLate ? T.tooLate(pct(Number(tag(v.tooLate, 'share')) / 100)) : ''}</p>` : v.phase in T.silence ? `<p class="quiet small">${!waiting ? T.silence[v.phase as keyof typeof T.silence] : has('start') ? '' : !mine ? (takesOffers(v) ? T.freeAgain : T.notBegun) : v.loose ? T.free : `${T.notBegun} ${T.freeFrom(day(freeFrom(v)))}`}</p>` : ''}
   <dl class="facts"><div><dt>${T.pays}</dt><dd class="big">${esc(money(v.price, job.currency))}</dd></div><div><dt>${T.within}</dt><dd>${span(job.within)}</dd></div><div><dt>${T.review}</dt><dd>${span(job.review)}<br><span class="quiet">${T.reviewHint}</span></dd></div>${v.phase === 'open' && job.expires ? `<div><dt>${T.offersUntil}</dt><dd>${day(job.expires)}</dd></div>` : ''}${job.hours ? `<div><dt>${T.effort}</dt><dd>${T.hours(n(job.hours))}</dd></div>` : ''}${job.place ? `<div><dt>${T.place}</dt><dd>${esc(job.place)}</dd></div>` : ''}<div><dt>${T.rail}</dt><dd>${T.rails[job.rail.name]}${job.rail.name === 'direct' ? `<br><span class="quiet">${esc(job.rail.how)}</span>` : ''}</dd></div></dl>
   ${mine ? '' : `<div class="sect">${v.warnings.map((w) => `<p class="note"><b>${T.safety[w.level]}</b><span>${esc(w[lang])}</span></p>`).join('')}
@@ -261,7 +263,7 @@ async function refresh() {
     if (S.tab === 'jobs' && S.open) {
       const id = S.open;
       const v = await me.job(id);
-      await know([v.job.client, v.worker, v.job.arbiter, v.next?.worker, ...v.offers.map((o) => o.worker), ...(v.next ?? v).passed.map((p) => p.who)]);
+      await know([S.inbox.find((i) => i.job === id)?.hid?.by, v.job.client, v.worker, v.job.arbiter, v.next?.worker, ...v.offers.map((o) => o.worker), ...(v.next ?? v).passed.map((p) => p.who)]);
       if (v.job.client !== me.me.pubkey) S.trust = await me.assess(v.job.client);
       else for (const o of v.offers) S.offerTrust.set(o.worker, await me.assess(o.worker));
       S.parts = await me.children(id);

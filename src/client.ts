@@ -23,7 +23,8 @@ export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirme
 export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority: Authority; onChain?: { state: string; deadline: number } };
 /** Anybody may offer to do it: nobody has it, or whoever was hired let their day go by, so that the client may choose again. */
 export const takesOffers = (v: Pick<JobView, 'phase' | 'loose' | 'moves'>) => v.phase === 'open' || (!!v.loose && v.moves.includes('offer'));
-export type InboxItem = { job: string; client: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean; gone: Event[]; hid?: { by: string; at: number } }; // offers: to do it, or for its worker, to take it over. unsaid: it ended because I, the client, said nothing. gone: messages of others that the relays no longer give, or will not for long. hid: the other side had something deleted that I never saw
+export type Unseen = { by: string; at: number; what: 'a start' | 'an answer' | 'a yes to your offer' };
+export type InboxItem = { job: string; client: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter' | 'bidder'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean; gone: Event[]; hid?: Unseen }; // offers: to do it, or for its worker, to take it over. unsaid: it ended because I, the client, said nothing. gone: messages of others that the relays no longer give, or will not for long. hid: the other side had something deleted that I never saw
 export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
 export type News = { what: 'job'; job: JobView } | { what: 'thread'; job: JobView; event: Event } | { what: 'message'; from: string; about?: string };
 
@@ -545,12 +546,12 @@ export class Contact {
     const views = await this.views(jobs, plain);
     const [gone, hid] = await Promise.all([this.gone(jobs.map((j) => j.id), plain), this.unseen(views, plain)]);
     return views
-      .filter((v) => v.job.client === me || v.worker === me || (v.phase === 'arbitrated' && v.job.arbiter === me))
+      .filter((v) => v.job.client === me || v.worker === me || (v.phase === 'arbitrated' && v.job.arbiter === me) || hid.has(v.job.id))
       .map((v) => ({
         job: v.job.id, client: v.job.client, title: v.job.title, phase: v.phase, deadline: v.deadline, offers: v.worker === me ? (v.moves.includes('pass') ? takers(v).length : 0) : v.offers.length,
-        role: v.job.client === me ? ('client' as const) : v.worker === me ? ('worker' as const) : ('arbiter' as const),
+        role: v.job.client === me ? ('client' as const) : v.worker === me ? ('worker' as const) : v.phase === 'arbitrated' ? ('arbiter' as const) : ('bidder' as const),
         // What I could do is not always my turn: a client may accept early or late, give in while the worker is thinking, or choose again before they begin.
-        todo: v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && m !== 'regret' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
+        todo: v.phase === 'open' && v.job.client !== me ? [] : v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && m !== 'regret' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
         unsaid: v.phase === 'closed' && v.moves.includes('accept') && !v.tooLate,
         gone: (gone.get(v.job.id) ?? []).map((x) => x.event), hid: hid.get(v.job.id),
       }))
@@ -580,30 +581,45 @@ export class Contact {
 
   /**
    * Whoever signs an answer or a start and has it deleted before I look leaves one trace: the request to delete something that I
-   * have never seen. Nobody can say what it was. So this is for jobs that it could still change, also those in which whoever was
-   * hired does not seem to have begun, and for those that ended in silence. For a month, and from the hire on.
+   * have never seen. Nobody can say what it was. So this is for jobs that it could still change, and for those that ended in
+   * silence. For a month, and from the hire of each on: whoever was hired first and seems not to have begun still has the job if
+   * they did, also when it is given to someone else since. `what` is what it may have been.
    */
-  async unseen(views: JobView[], plain = new Set<string>()): Promise<Map<string, { by: string; at: number }>> {
-    const out = new Map<string, { by: string; at: number }>();
+  async unseen(views: JobView[], plain = new Set<string>()): Promise<Map<string, Unseen>> {
+    const out = new Map<string, Unseen>();
     const me = this.me.pubkey;
     if (!this.past) return out;
     const open = views.flatMap((v) => {
-      const hire = v.history.filter((e) => e.kind === KIND.HIRE && e.pubkey === v.job.client).at(-1);
-      if (!hire || (v.job.client !== me && v.worker !== me) || !(['open', 'expired', 'hired', 'delivered', 'disputed', 'arbitrated'].includes(v.phase) || v.ending === 'silence')) return [];
-      const others = [v.job.client, ...(v.worker ? [v.worker] : P.tagsOf(hire, 'p')), ...(v.job.arbiter ? [v.job.arbiter] : [])].filter((k) => k !== me);
-      return [{ id: v.job.id, others, from: Math.max(hire.created_at, this.clock() - 30 * 86_400) }];
+      const { job, phase } = v;
+      const from = new Map<string, { since: number; what: Unseen['what'] }>();
+      const add = (who: string | undefined, since: number, what: Unseen['what']) => { if (who && who !== me && !from.has(who)) from.set(who, { since: Math.max(since, this.clock() - 30 * 86_400), what }); };
+      const hires = v.history.filter((e) => e.kind === KIND.HIRE);
+      const last = hires.at(-1);
+      if (last && (job.client === me || v.worker === me) && (['open', 'expired', 'hired', 'delivered', 'disputed', 'arbitrated'].includes(phase) || v.ending === 'silence')) {
+        const early = ['open', 'expired', 'hired'].includes(phase);
+        for (const h of hires) for (const w of P.tagsOf(h, 'p')) add(w, h.created_at, early || w !== v.worker ? 'a start' : 'an answer');
+        add(v.worker, last.created_at, early ? 'a start' : 'an answer');
+        for (const k of [job.client, job.arbiter]) add(k, last.created_at, 'an answer');
+      }
+      const mine = phase === 'open' ? v.offers.find((o) => o.worker === me) : undefined;
+      if (mine) add(job.client, mine.at, 'a yes to your offer');
+      return from.size ? [{ id: job.id, from }] : [];
     });
     if (!open.length) return out;
     const answers = [KIND.HIRE, KIND.START, KIND.DELIVERY, KIND.PROPOSAL, KIND.END, KIND.PASS].map(String); // nobody has a reason to take one of these back
-    const asked = (await this.network.query([{ kinds: [P.DELETION], authors: [...new Set(open.flatMap((o) => o.others))], since: Math.min(...open.map((o) => o.from)) }]))
+    const asked = (await this.network.query([{ kinds: [P.DELETION], authors: [...new Set(open.flatMap((o) => [...o.from.keys()]))], since: Math.min(...open.flatMap((o) => [...o.from.values()].map((x) => x.since))) }]))
       .map((d) => ({ by: d.pubkey, at: d.created_at, kinds: P.tagsOf(d, 'k'), ids: P.tagsOf(d, 'e').filter((id) => /^[0-9a-f]{64}$/.test(id)) }))
       .filter((d) => d.ids.length && (!d.kinds.length || d.kinds.some((k) => answers.includes(k))));
     const strange = [...new Set(asked.flatMap((d) => d.ids))].filter((id) => !plain.has(id) && !this.memory.query([{ ids: [id] }]).length);
     const elsewhere = await this.there(strange); // of another job, and still to be read
     const unseen = new Set(strange.filter((id) => !elsewhere.has(id)));
     for (const o of open) {
-      const last = asked.filter((d) => o.others.includes(d.by) && d.at >= o.from && d.ids.some((id) => unseen.has(id))).sort((a, b) => b.at - a.at)[0];
-      if (last) out.set(o.id, { by: last.by, at: last.at });
+      const last = asked.filter((d) => {
+        const x = o.from.get(d.by);
+        // Nothing is lost for whoever only made an offer, so they hear of it when it says that it was a hire.
+        return x && d.at >= x.since && (x.what !== 'a yes to your offer' || d.kinds.includes(String(KIND.HIRE))) && d.ids.some((id) => unseen.has(id));
+      }).sort((a, b) => b.at - a.at)[0];
+      if (last) out.set(o.id, { by: last.by, at: last.at, what: o.from.get(last.by)!.what });
     }
     return out;
   }

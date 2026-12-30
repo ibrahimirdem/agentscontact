@@ -232,7 +232,7 @@ test('an answer that was deleted before anybody saw it leaves a trace, and nothi
   await w.net.publish(said);
   await w.erase(client, said);
   assert.deepEqual(await hid(worker), [client.me.pubkey]);
-  assert.match(await use(worker, 'inbox'), /^no job is waiting for your answer, but there is something to look at\nthe other side had something deleted that this program has never seen[^\n]*\n- unnamed \([^\n]*\. You share Count \([0-9a-f]{64}\)$/m);
+  assert.match(await use(worker, 'inbox'), /^no job is waiting for your answer, but there is something to look at\nsomething was deleted that this program has never seen[^\n]*\n- unnamed \([^\n]*\. It may have been an answer in Count \([0-9a-f]{64}\)$/m);
   w.wait(3 * DAY);
   assert.deepEqual([(await worker.inbox())[0]!.phase, await hid(worker)], ['closed', [client.me.pubkey]], 'silence, as it seems');
   w.wait(30 * DAY);
@@ -276,6 +276,36 @@ test('a start that was deleted before the client saw it is spoken of as long as 
   assert.equal((await client.inbox()).find((i) => i.job === job.id)!.hid?.by, worker.me.pubkey);
   assert.match(await use(client, 'get_job', { job: job.id }), new RegExp(`careful: unnamed \\(.*${worker.me.pubkey}\\) had something deleted on .* It may have been a start in this job`));
   assert.doesNotMatch(await use(other, 'get_job', { job: job.id }), /had something deleted/, 'nobody else is told');
+  assert.match(await use(client, 'restore', { job: job.id }), /^Nothing that others signed[^\n]*\nsomething was deleted that this program has never seen[^\n]*\n- unnamed \([^\n]*\. It may have been a start in Count \([0-9a-f]{64}\)$/);
+
+  // Whoever is hired now would work for nothing if it was the start. So the client hears of it before, and both of them after it.
+  await other.offer(job.id, { message: 'Me too' });
+  await assert.rejects(use(client, 'hire', { job: job.id, offer: other.me.pubkey }), new RegExp(`nobody was hired\\. unnamed \\(.*${worker.me.pubkey}\\), whom you had chosen before, had something deleted`));
+  assert.equal((await client.job(job.id)).phase, 'open');
+  assert.match(await use(client, 'hire', { job: job.id, offer: other.me.pubkey, anyway: true }), /state: hired/);
+  w.wait(60);
+  for (const c of [client, other]) assert.match(await use(c, 'get_job', { job: job.id }), new RegExp(`${worker.me.pubkey}\\) had something deleted on .* It may have been a start in this job`));
+  await other.start(job.id);
+  await other.deliver(job.id, 'Seven words');
+  assert.deepEqual((await client.inbox()).filter((i) => i.job === job.id).map((i) => [i.phase, i.hid?.what]), [['delivered', 'a start']], 'also when the second one has done it');
+  await client.accept(job.id);
+  assert.equal((await client.inbox()).find((i) => i.job === job.id)!.hid, undefined);
+});
+
+test('a hire that was deleted before the worker looked is spoken of in that job', async () => {
+  const w = world();
+  const [client, worker, other] = [w.person(), w.person(), w.person()];
+  const jobs = [];
+  for (const title of ['Count', 'Sort', 'Order']) jobs.push(await client.post({ title, description: 'The words', price: 1 }));
+  const [count, sort] = jobs;
+  for (const j of [count!, sort!]) await worker.offer(j.id, { message: 'I can' });
+  w.wait(60);
+  await w.erase(client, { ...count!.event, id: 'b'.repeat(64), kind: 1 });
+  assert.deepEqual((await worker.inbox()).filter((i) => i.client === client.me.pubkey), [], 'a word elsewhere that was taken back');
+  await w.erase(client, await client.hire(count!.id));
+  assert.deepEqual([(await worker.job(count!.id)).phase, (await other.inbox()).length], ['open', 0]);
+  assert.deepEqual((await worker.inbox()).filter((i) => i.hid).map((i) => [i.title, i.role, i.todo.length, i.hid!.what]).sort(), [['Count', 'bidder', 0, 'a yes to your offer'], ['Sort', 'bidder', 0, 'a yes to your offer']], 'nobody can say in which of the two');
+  assert.match(await use(worker, 'get_job', { job: count!.id }), /had something deleted on .* It may have been a yes to your offer in this job/);
 });
 
 test('one line for each person who had something deleted, and nothing left out in silence', async () => {
@@ -283,7 +313,7 @@ test('one line for each person who had something deleted, and nothing left out i
   const [client, worker] = [w.person(), w.person()];
   for (const t of ['One', 'Two', 'Three', 'Four', 'Five']) await work(w, client, worker, t);
   await w.erase(client, { ...(await work(w, client, w.person(), 'Elsewhere')).event, id: 'a'.repeat(64), kind: KIND.END });
-  const said = (await use(worker, 'inbox')).split('\n').filter((l) => l.includes('You share'));
+  const said = (await use(worker, 'inbox')).split('\n').filter((l) => l.includes('It may have been'));
   assert.equal(said.length, 1);
   assert.match(said[0]!, / and 2 more$/);
   const late = await work(w, client, worker, 'Later');
