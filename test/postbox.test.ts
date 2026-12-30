@@ -52,6 +52,8 @@ test('the copy grows and is never lost', async () => {
   assert.deepEqual(await ids(net({ [copy]: kept, [poll]: [429, 'slow down'] })), ['aaaaaaaaaaa0']); // the box is busy: keep what is there
   await assert.rejects(ids(net({ [copy]: [503, ''], [poll]: fresh })), /cannot be read/); // or an empty copy would replace the good one
   assert.deepEqual(await ids(net({ [copy]: kept, [poll]: fresh }), ['aaaaaaaaaaa1']), ['aaaaaaaaaaa0']); // blocked, with its answer
+  const nobody: Letter = { id: 'aaaaaaaaaaa5', at: 9, name: '', text: 'triggered' }; // the word of the box for a request without a text
+  assert.deepEqual(mergeLetters([nobody], [{ ...nobody, id: 'aaaaaaaaaaa6', name: 'Ada' }]).map((l) => l.id), ['aaaaaaaaaaa6']);
   assert.equal(mergeLetters([], Array.from({ length: 600 }, (_, i) => ({ id: `letter-${i}`, at: i, name: '', text: 'x' }))).length, 500);
 });
 
