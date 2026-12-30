@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.first.outputs.page_url || steps.second.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -48,7 +48,15 @@ jobs:
         with:
           path: _site
           include-hidden-files: true
-      - id: deploy
+      # GitHub sometimes does not list the upload in the first second ("No artifacts named github-pages"). Running the job again does not help,
+      # because then there are two of them. So this waits a moment and tries once more in the same run.
+      - id: first
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - if: steps.first.outcome == 'failure'
+        run: sleep 30
+      - id: second
+        if: steps.first.outcome == 'failure'
         uses: actions/deploy-pages@v5
       # Bing, Yandex, Naver, Seznam and others share what one of them is told (indexnow.org), and several assistants search through them.
       - name: Tell search engines
