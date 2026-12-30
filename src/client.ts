@@ -19,7 +19,8 @@ import type { Network } from './net/network.ts';
 import { MemoryStore } from './net/store.ts';
 import { ours } from './site.ts';
 
-export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' };
+/** `changed` and `ended`: the owner signed the only mandate that is still to be had on `at`, after the hire, so nobody can tell any more what they allowed when it counted. */
+export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' | 'changed' | 'ended'; at?: number };
 export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority: Authority; onChain?: { state: string; deadline: number } };
 /** Anybody may offer to do it: nobody has it, or whoever was hired let their day go by, so that the client may choose again. */
 export const takesOffers = (v: Pick<JobView, 'phase' | 'loose' | 'moves'>) => v.phase === 'open' || (!!v.loose && v.moves.includes('offer'));
@@ -176,14 +177,15 @@ export class Contact {
     return this.send(P.mandateTemplate({ agent, perJob: m.perJob, currency: m.currency ?? 'credit', until: m.until, active: m.perJob > 0, note: m.note ?? '' }, this.clock()));
   }
 
-  /** `at`: when it had to hold. A mandate that ran out after the hire was good for that job. */
-  async authorityOf(agent: string, owner: string | undefined, price = 0, currency = 'credit', at = this.clock()): Promise<Authority> {
+  /** `hired`: when somebody was hired, because that is when it had to hold. A mandate that ran out after it was good for that job. */
+  async authorityOf(agent: string, owner: string | undefined, price = 0, currency = 'credit', hired?: number): Promise<Authority> {
     if (!owner) return { status: 'none' };
     const [e] = await this.network.query([{ kinds: [KIND.MANDATE], authors: [owner], '#d': [agent], limit: 1 }]);
     const m = e && P.parseMandate(e);
     if (!m) return { owner, status: 'claimed' };
+    if (hired !== undefined && m.at > hired) return { owner, status: m.active ? 'changed' : 'ended', at: m.at };
     if (!m.active) return { owner, status: 'revoked' };
-    if (m.until < at) return { owner, status: 'expired' };
+    if (m.until < (hired ?? this.clock())) return { owner, status: 'expired' };
     if (m.currency !== currency ? price > 0 : price > m.perJob) return { owner, status: 'over-limit' };
     return { owner, status: 'confirmed' };
   }

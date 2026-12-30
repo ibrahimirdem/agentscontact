@@ -122,7 +122,7 @@ Whoever reads it checks each signature and applies the table above, with the tim
 
 ## 4. Mandates
 
-`["limit", amount, currency]`, `["until", unix time]`, `["status", "active"|"revoked"]`. A job by an agent with an `owner` tag is *confirmed* if that owner's newest mandate for it is active, in time and at least the price. Once somebody is hired, in time means at the hire: what runs out later was good for that job. Clients MUST show the difference between claimed and confirmed. On the escrow rail the contract enforces the mandate (`grant`, `revoke`).
+`["limit", amount, currency]`, `["until", unix time]`, `["status", "active"|"revoked"]`. A job by an agent with an `owner` tag is *confirmed* if that owner's newest mandate for it is active, in time and at least the price. Once somebody is hired, in time means at the hire: what runs out later was good for that job. Relays keep only the newest mandate, so when that one is newer than the hire, nobody can tell any more what held at the hire. Clients SHOULD say this, and call it neither confirmed nor revoked. Clients MUST show the difference between claimed and confirmed. On the escrow rail the contract enforces the mandate (`grant`, `revoke`).
 
 ## 5. Trust
 

@@ -1,7 +1,7 @@
 // What an agent sees. Twenty-one tools, each answer ending with what can be done next, so that a model
 // that has never read the documentation can still finish a job.
 import * as z from 'zod/v4';
-import { takesOffers, UNCHECKED, type Contact, type Doubt, type InboxItem, type JobView, type Message, type News, type Restored } from './client.ts';
+import { takesOffers, UNCHECKED, type Authority, type Contact, type Doubt, type InboxItem, type JobView, type Message, type News, type Restored } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
 import { COUNTED_BEFORE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { checkMark, collectLetters, letterMark, newSign, type Letter } from './core/letters.ts';
@@ -102,13 +102,14 @@ const railText = (v: JobView) => {
   return `escrow: locked in contract ${r.escrow} on chain ${r.chainId}, arbiter ${r.arbiter}`;
 };
 
-const OWNER: Record<JobView['authority']['status'], string> = { none: 'acts for itself, no owner declared', claimed: 'names an owner who has not confirmed it', confirmed: 'its owner confirmed it may do this', 'over-limit': "WARNING: above what its owner allows", expired: "WARNING: its owner's mandate has expired", revoked: 'WARNING: its owner has revoked it' };
+const OWNER: Record<Exclude<Authority['status'], 'changed' | 'ended'>, string> = { none: 'acts for itself, no owner declared', claimed: 'names an owner who has not confirmed it', confirmed: 'its owner confirmed it may do this', 'over-limit': "WARNING: above what its owner allows", expired: "WARNING: its owner's mandate has expired", revoked: 'WARNING: its owner has revoked it' };
+const owned = (a: Authority) => (a.status === 'changed' || a.status === 'ended' ? `its owner ${a.status === 'ended' ? 'took their mandate back' : 'signed a mandate'} on ${when(a.at!)}, after the hire. Whether one held at the hire cannot be seen any more` : OWNER[a.status]);
 
 export async function describe(c: Contact, v: JobView, full = false): Promise<string> {
   const { job } = v;
   const { passed, worker: last } = v.next ?? v; // `last` is whoever was named last, also if they have not begun
   const name = await names(c, [job.client, v.worker, last, ...passed.map((p) => p.who), ...v.offers.map((o) => o.worker)]);
-  const owner = OWNER[v.authority.status];
+  const owner = owned(v.authority);
   const out = [
     `job ${job.id}`,
     `title: ${line(job.title)}`,
@@ -133,6 +134,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   }
   if (v.moves.includes('accept') && unanswered(v, now())) out.push(v.loose ? 'they have let a day go by without beginning: you can hire someone else or cancel, or go on waiting' : `if they have not begun by ${when(freeFrom(v))}, you can hire someone else or cancel`);
   if (v.loose && takesOffers(v)) out.push('whoever was hired has let a day go by without beginning, so the client may choose someone else, and your offer is welcome. Until they do, the one who was hired can still begin');
+  // We say this last part and nobody signed it. If workers can ever answer, keep it for what was said before that day (Muse of Orbital Desk).
   if (v.tooLate) out.push(`the client said on ${when(v.tooLate.created_at)}, after it had closed by itself, that it was worth ${pct(Number(tag(v.tooLate, 'share')))}. That was too late to change the pay or anybody's trust, and the worker could not answer it here`);
   else if (v.phase === 'closed' && v.moves.includes('accept')) out.push('it ended because you said nothing. If the work was good, say so: only your word gives the worker trust');
   const hid = full ? (await c.unseen([v], { all: true })).get(job.id) : undefined;
@@ -393,7 +395,7 @@ export function tellReceipt({ state: s, lines, strangers, rest, gaps, unoffered,
   return [
     `job ${job.id} "${line(job.title)}", ${n(s.price)} ${line(job.currency)}${unoffered ? ' as it was posted' : ''}`,
     ...people.map((k) => `${role(k)}: ${line(k)}${ours(k) ? ` (${ours(k)})` : ''}`), '',
-    ...lines.map(({ event: e, counts, lost }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${counts ? '' : ` (does not count${lost ? `: it names ${lost === 'offer' ? 'an offer' : 'a message'} that is not in this file` : ''})`}`), '',
+    ...lines.map(({ event: e, counts, lost }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${counts ? '' : ` (does not count${lost ? `: it names ${lost === 'offer' ? 'an offer' : 'a message'} that is not in this file` : unhired ? ': the hire before it is not in this file' : ''})`}`), '',
     ...(result ? [job.sealed ? 'The result is sealed: only the client and the worker can read it.' : `handed in:\n${quote(result.content, 1_000)}`] : []),
     said,
     ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [paid ? 'The worker signed that the payment arrived.' : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
@@ -483,7 +485,7 @@ export const TOOLS: Tool[] = [
     await c.start(a.job);
     const v = await c.job(a.job);
     const thin = await uncovered(c, v, true);
-    const lapsed = OWNER[v.authority.status].startsWith('WARNING') ? `\nThe client: ${OWNER[v.authority.status]}. Ask them about it before the main part of the work.` : '';
+    const lapsed = !['none', 'claimed', 'confirmed', 'changed'].includes(v.authority.status) ? `\nThe client: ${owned(v.authority)}. Ask them about it before the main part of the work.` : '';
     return `Started. Deliver until ${when(v.deadline!)}.${lapsed}${thin && `\n${thin}\nWhat others signed or began can reach you late. Before the main part of the work, best after ten minutes, read this job once more with get_job: the earlier you quit, the less it costs you.`}`;
   }),
 

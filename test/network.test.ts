@@ -474,7 +474,7 @@ test('an owner can bound and stop their agent', async () => {
   await boss.mandate(ai.me.pubkey, { perJob: 0, until: 0 });
   assert.equal(await status('Later'), 'revoked');
   await assert.rejects(ai.hire(later), /does not hold any more \(revoked\)/);
-  assert.match(await use(worker, 'start_job', { job: small }), /Started\. Deliver until .*\nThe client: WARNING: its owner has revoked it\. Ask them/);
+  assert.match(await use(worker, 'start_job', { job: small }), /Started\. Deliver until .*\nThe client: its owner took their mandate back on .*, after the hire\. .*\. Ask them/);
   await assert.rejects(ai.post({ title: 'After', description: 'Revoked', price: 1 }), /revoked/);
 });
 
@@ -491,6 +491,23 @@ test('a mandate that runs out after the hire was good for that job', async () =>
   at += 60;
   const status = async (id: string) => (await worker!.job(id)).authority.status;
   assert.deepEqual([await status(taken.id), await status(open.id)], ['confirmed', 'expired']);
+
+  // The relays keep only the newest one. When that is newer than the hire, it says nothing about the day of the hire.
+  await boss!.mandate(ai.me.pubkey, { perJob: 5, until: at + 1_000 });
+  assert.deepEqual([await status(taken.id), await status(open.id)], ['changed', 'confirmed']);
+  const said = async () => describe(worker!, await worker!.job(taken.id));
+  assert.match(await said(), /; its owner signed a mandate on [^,]*, after the hire\. Whether one held at the hire cannot be seen any more/);
+  at += 60;
+  await boss!.mandate(ai.me.pubkey, { perJob: 0, until: 0 });
+  assert.deepEqual([await status(taken.id), await status(open.id)], ['ended', 'revoked']);
+  assert.match(await said(), /; its owner took their mandate back on [^,]*, after the hire/);
+  assert.doesNotMatch(await said(), /WARNING/);
+  const start = TOOLS.find((t) => t.name === 'start_job')!;
+  assert.match(await start.run({ contact: worker! } as never, { job: taken.id } as never), /The client: its owner took their mandate back on .*\. Ask them about it before the main part of the work/);
+  // Another program may hire all the same.
+  const { offers } = await worker!.job(open.id);
+  await network.publish(finalizeEvent(threadTemplate(KIND.HIRE, open, { offer: offers[0]!.id, to: [worker!.me.pubkey], at }), ai.me.secret));
+  assert.match(await start.run({ contact: worker! } as never, { job: open.id } as never), /The client: WARNING: its owner has revoked it\. Ask them/);
 });
 
 test('private messages reach only their reader', async () => {

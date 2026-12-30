@@ -97,6 +97,7 @@ test('without the hire nobody was hired, and the file says that it is what is mi
   const [offer] = all;
   const cut = read([...all, yes].filter((e) => e.kind !== KIND.HIRE));
   assert.deepEqual([cut.unhired, cut.state.phase, cut.state.worker, cut.lines.filter((l) => l.event.pubkey === worker.pubkey).length], [true, 'open', undefined, 0]);
+  assert.match(tellReceipt(cut), /client said it is worth 100% \(does not count: the hire before it is not in this file\)/);
   assert.match(tellReceipt(cut), /the hire that they name is not in this file\. So it does not show that they were hired[^]*\d more messages in this file \(1 offer, [^)]*1 delivery\) have no part/);
   for (const events of [[], [offer!], [yes]]) assert.match(tellReceipt(read(events)), /\nThis file does not show that anybody was hired\./, 'nobody signed work here');
   const early = say(client, job, KIND.HIRE, 5, [['p', worker.pubkey]], { offer: offer! });
