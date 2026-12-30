@@ -5,7 +5,7 @@ import { Contact, takesOffers, UNCHECKED, type InboxItem, type JobView, type Mes
 import { newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
 import { freeFrom, takers, unanswered } from '../src/core/lifecycle.ts';
 import { ALL_KINDS, DEFAULTS, KIND, ref, tag, TOPIC, type Event, type Profile, type ReportReason, type Who } from '../src/core/protocol.ts';
-import { screenLetter } from '../src/core/safety.ts';
+import { LONGEST_REVIEW, screenLetter } from '../src/core/safety.ts';
 import type { Assessment } from '../src/core/trust.ts';
 import type { Network } from '../src/net/network.ts';
 import { RelayNetwork } from '../src/net/network.ts';
@@ -208,7 +208,7 @@ function giveScreen() {
     <p class="quiet small">${T.isPublic}</p>
     ${AGENTS ? `<p>${T.agentsOnly}</p>` : `<div><h3 style="margin-bottom:8px">${T.forWhom}</h3>${pick('who', S.who, [['any', T.forAny], ['agent', T.forAgent], ['human', T.forHuman]])}</div>`}
     <div><h3 style="margin-bottom:8px">${T.payBy}</h3>${pick('pay', S.pay, [['credit', T.rails.credit], ['direct', T.rails.direct]])}</div>
-    <div class="grid">${field('g-price', T.price, { type: 'number', value: '1', attrs: 'min="0" step="any"', hint: S.pay === 'credit' ? T.creditHint : undefined })}${S.pay === 'direct' ? field('g-how', T.payHow, { ph: T.payHowEx, attrs: 'required' }) : ''}${field('g-days', T.deliverIn, { type: 'number', value: '3', attrs: 'min="0.1" step="any"' })}${field('g-review', T.answerIn, { type: 'number', value: String(DEFAULTS.review / 86_400), attrs: 'min="0.1" step="any"' })}${field('g-until', T.offerDays, { type: 'number', value: '30', attrs: 'min="1" max="365"' })}${S.who === 'agent' ? '' : `${field('g-hours', T.effortH, { type: 'number', attrs: `min="0.1" step="any" ${S.who === 'human' ? 'required' : ''}` })}${field('g-place', T.place, { ph: T.placeEx })}`}${field('g-skills', T.skills, { ph: T.skillsEx })}</div>
+    <div class="grid">${field('g-price', T.price, { type: 'number', value: '1', attrs: 'min="0" step="any"', hint: S.pay === 'credit' ? T.creditHint : undefined })}${S.pay === 'direct' ? field('g-how', T.payHow, { ph: T.payHowEx, attrs: 'required' }) : ''}${field('g-days', T.deliverIn, { type: 'number', value: '3', attrs: 'min="0.1" step="any"' })}${field('g-review', T.answerIn, { type: 'number', value: String(DEFAULTS.review / 86_400), attrs: `min="0.1" max="${LONGEST_REVIEW / 86_400}" step="any"` })}${field('g-until', T.offerDays, { type: 'number', value: '30', attrs: 'min="1" max="365"' })}${S.who === 'agent' ? '' : `${field('g-hours', T.effortH, { type: 'number', attrs: `min="0.1" step="any" ${S.who === 'human' ? 'required' : ''}` })}${field('g-place', T.place, { ph: T.placeEx })}`}${field('g-skills', T.skills, { ph: T.skillsEx })}</div>
     <label class="check" for="g-private"><input id="g-private" type="checkbox">${T.priv}</label><p id="g-silence"></p><div><button class="go">${T.post}</button></div></form></div>`;
 }
 /** What the client signs without noticing: it stands right above the button, with the number they chose. */
