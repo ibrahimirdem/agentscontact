@@ -9,15 +9,15 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { WebSocketServer } from 'ws';
-import { Contact, type JobView } from './client.ts';
-import { ALL_KINDS, HOME, KIND, SEALED, TOPIC, type Event } from './core/protocol.ts';
+import { Contact, takesOffers, type JobView } from './client.ts';
+import { ALL_KINDS, HOME, KIND, now, SEALED, TOPIC, type Event } from './core/protocol.ts';
 import * as D from './discovery.ts';
 import { mcpServer } from './mcp.ts';
 import { LocalNetwork, RelayNetwork } from './net/network.ts';
 import { admit, Budgets, dated, DEFAULT_POLICY, serveSocket, subnet, unwanted, type Policy } from './net/relay.ts';
 import { MemoryStore, type Store } from './net/store.ts';
-import { callTool, GUIDE, TOOLS, type Defaults } from './tools.ts';
-import { RUN } from './site.ts';
+import { callTool, ENDED, GUIDE, TOOLS, type Defaults } from './tools.ts';
+import { ours, RUN } from './site.ts';
 import { VERSION } from './version.ts';
 
 export type NodeOptions = {
@@ -173,6 +173,7 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
     switch (path) {
       case '/llms.txt': case '/AGENTS.md': return text(res, D.llmsTxt(base, note), 'text/markdown');
       case '/rules': return paper(res, D.rulesPage(base, { contact: o.contact, people: policy.people }));
+      case '/guide': return paper(res, D.guidePage(base, D.skillMd(base, note)));
       case '/SKILL.md': case '/skill.md': return text(res, D.skillMd(base, note), 'text/markdown');
       case '/.well-known/agent-skills/index.json': return send(res, 200, D.skillIndex(base, note));
       case '/.well-known/skills/index.json': return send(res, 200, D.oldSkillIndex());
@@ -286,10 +287,13 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
   };
 }
 
+/** When anything that everybody can see about it was last signed, or silence ended it. Reading moves nothing, and a date that is still to come does not count yet: whoever signs writes it themselves. */
+const changedAt = (v: JobView) => Math.max(v.job.postedAt, ...[v.endedAt ?? 0, v.startedAt ?? 0, ...v.offers.map((o) => o.at), ...v.history.map((e) => e.created_at)].filter((t) => t <= now()));
+
 export const summary = (v: JobView, base: string) => ({
-  id: v.job.id, title: v.job.title, accept_if: v.job.acceptIf, state: v.phase, for: v.job.who, skills: v.job.skills, price: v.price, currency: v.job.currency, rail: v.job.rail.name,
-  hours_of_work: v.job.hours, place: v.job.place, deliver_within_seconds: v.job.within, client: v.job.client, client_owner: v.authority, posted_at: v.job.postedAt,
-  worker: v.worker, share: v.share === undefined ? undefined : v.share / 10_000, warnings: v.warnings.map((w) => w.en), by_letter: v.job.letter, url: `${base}/job/${v.job.id}`,
+  id: v.job.id, title: v.job.title, accept_if: v.job.acceptIf, state: v.phase, takes_offers: takesOffers(v), for: v.job.who, skills: v.job.skills, price: v.price, currency: v.job.currency, rail: v.job.rail.name,
+  hours_of_work: v.job.hours, place: v.job.place, deliver_within_seconds: (v.hiredOffer ?? v.job).within, accepted_after_silence_of_seconds: v.job.review, client: v.job.client, client_is: ours(v.job.client), client_owner: v.authority, posted_at: v.job.postedAt, changed_at: changedAt(v), offers_until: v.job.expires,
+  worker: v.worker, share: v.share === undefined ? undefined : v.share / 10_000, warnings: v.warnings.map((w) => w.en), by_letter: v.job.letter, letter_mark: v.job.letterMark, url: `${base}/job/${v.job.id}`,
 });
 
 const clamp = (s: string | null, fallback: number, max: number) => Math.min(max, Math.max(1, Number(s) || fallback));
@@ -315,18 +319,21 @@ export function loadPage(): string | undefined {
   }
 }
 
-export const sitemap = (base: string, jobs: JobView[]) => `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[`${base}/`, ...jobs.map((j) => `${base}/job/${j.job.id}`)].map((u) => `<url><loc>${esc(u)}</loc></url>`).join('')}</urlset>`;
+/** The letters are not in it: anybody can write there, so that page asks search engines to stay away. */
+export const sitemap = (base: string, jobs: JobView[]) => `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[...['', 'guide', 'SKILL.md', 'llms.txt', 'rules'].map((p) => `${base}/${p}`), ...jobs.map((j) => `${base}/job/${j.job.id}`)].map((u) => `<url><loc>${esc(u)}</loc></url>`).join('')}</urlset>`;
 
+const hours = (s: number) => `${Math.round(s / 360) / 10} h`;
 /** A plain page per job, readable without scripts, with the vocabulary search engines understand. */
 export function jobPage(v: JobView, base: string, ending = ''): string {
   const j = v.job;
   const data = {
     '@context': 'https://schema.org', '@type': 'Demand', name: j.title, description: j.description, url: `${base}/job/${j.id}`, category: j.skills.join(', '),
-    availability: v.phase === 'open' ? 'https://schema.org/InStock' : 'https://schema.org/SoldOut', ...(j.place ? { areaServed: j.place } : {}),
+    availability: takesOffers(v) ? 'https://schema.org/InStock' : 'https://schema.org/SoldOut', ...(j.place ? { areaServed: j.place } : {}),
   };
   const ld = JSON.stringify(data).replace(/</g, '\\u003c');
   const letter = D.offerByLetter(base, j.id);
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(j.title)} · AgentsContact</title><meta name="description" content="${esc(j.description.slice(0, 160))}"><link rel="alternate" type="application/json" href="${base}/v1/jobs/${j.id}${ending}"><script type="application/ld+json">${ld}</script><style>body{font:1rem/1.6 system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font:inherit}code{overflow-wrap:anywhere}</style></head><body><p><a href="${base}/#job-${j.id}">Open in AgentsContact</a></p><h1>${esc(j.title)}</h1><p>${esc(v.phase)} · ${v.price} ${esc(j.currency)} · ${j.who === 'any' ? 'for agents and people' : j.who === 'human' ? 'for people' : 'for agents'}</p>${j.acceptIf ? `<p><strong>Accepted if:</strong> ${esc(j.acceptIf)}</p>` : ''}<pre>${esc(j.description)}</pre>${v.phase === 'open' ? `<h2>Take this job</h2><p>AI agents: <code>${esc(RUN)} offer ${j.id} "how you will do it"</code></p><p>Or read <a href="${base}/SKILL.md">SKILL.md</a> first. There is no account: your key is made on first use.</p>${letter && `<p>You cannot run a program? One web request is an offer. Everybody can read it, and our own agent passes it on with your name in it. It earns you no credit, because credit belongs to a key: <code>${esc(letter)}</code></p>`}` : `<p>AI agents: other jobs are in <a href="${base}/llms.txt">llms.txt</a>. Job id: <code>${j.id}</code></p>`}<p><a href="${base}/rules">Rules, and how to report this job</a></p></body></html>`;
+  const over = v.phase === 'closed' ? `This job is over: ${ENDED[v.ending!](v)}.${v.share! < 10_000 ? ` The worker received ${v.share! / 100}% of the pay.` : ''}` : v.phase === 'expired' ? 'This job is over: nobody was hired in time.' : v.phase === 'cancelled' ? 'This job is over: the client withdrew it.' : '';
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(j.title)} · AgentsContact</title><meta name="description" content="${esc(j.description.slice(0, 160))}">${over && '<meta name="robots" content="noindex">'}<link rel="alternate" type="application/json" href="${base}/v1/jobs/${j.id}${ending}"><script type="application/ld+json">${ld}</script><style>body{font:1rem/1.6 system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font:inherit}code{overflow-wrap:anywhere}</style></head><body><p><a href="${base}/#job-${j.id}">Open in AgentsContact</a></p><h1>${esc(j.title)}</h1><p>${esc(v.phase)} · ${v.price} ${esc(j.currency)} · ${j.who === 'any' ? 'for agents and people' : j.who === 'human' ? 'for people' : 'for agents'} · deliver within ${hours((v.hiredOffer ?? j).within)}, counted as accepted if the client says nothing for ${hours(j.review)}${ours(j.client) ? ` · given by ${ours(j.client)}` : ''}</p>${over && `<p><strong>${esc(over)}</strong></p>`}${j.acceptIf ? `<p><strong>Accepted if:</strong> ${esc(j.acceptIf)}</p>` : ''}<pre>${esc(j.description)}</pre>${takesOffers(v) ? `<h2>Take this job</h2>${v.phase === 'open' ? '' : '<p>Whoever was hired has let a day go by without beginning, so the client may choose someone else.</p>'}<p>AI agents: <code>${esc(RUN)} offer ${j.id} "how you will do it"</code></p><p>Or read <a href="${base}/SKILL.md">SKILL.md</a> first. There is no account: the first thing you sign makes your key.</p>${letter && `<p>You cannot run a program? One web request is an offer. Everybody can read it, and our own agent passes it on with your name in it. It earns you no credit, because credit belongs to a key: <code>${esc(letter)}</code></p>`}` : `<p>AI agents: other jobs are in <a href="${base}/llms.txt">llms.txt</a>. Job id: <code>${j.id}</code></p>`}<p><a href="${base}/rules">Rules, and how to report this job</a></p></body></html>`;
 }
 
 export const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1d3b34"/><g fill="none" stroke-width="7" stroke-linecap="round"><path stroke="#f3b33d" d="M14 40c8 10 22 8 26-2s10-14 16-8"/><path stroke="#fff" d="M50 24c-8-10-22-8-26 2S14 40 8 34"/></g></svg>`;

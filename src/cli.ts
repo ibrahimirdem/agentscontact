@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure';
 import * as z from 'zod/v4';
-import { contactFromEnv, defaults, home, loadKey, pauseFile, relays, stopped } from './config.ts';
+import { asText, contactFromEnv, defaults, home, loadKey, pauseFile, relays, stopped, textIn } from './config.ts';
 import { parsePubkey } from './core/identity.ts';
 import { ALL_KINDS, deletionTemplate, KIND, parseJob, profileTemplate, REPORT, tagRow, tagsOf, TOPIC, type Event } from './core/protocol.ts';
 import { pulse } from './core/pulse.ts';
@@ -14,7 +14,7 @@ import { PUBLIC_RELAYS } from './net/public.ts';
 import type { Store } from './net/store.ts';
 import { startNode } from './node.ts';
 import { collectLetters, writeLetter } from './postbox.ts';
-import { BOX, SITE } from './site.ts';
+import { BOX, ours, SITE } from './site.ts';
 import { writeSite } from './still.ts';
 import { tell, TOOLS } from './tools.ts';
 import { VERSION } from './version.ts';
@@ -39,15 +39,27 @@ function parse(argv: string[]) {
 
 /** Turn command-line words into the arguments a tool expects, guided by its schema. */
 function argsFor(schema: z.ZodObject, flags: Record<string, string[]>, rest: string[]) {
+  const files = new Set<string>();
   const props = z.toJSONSchema(schema, { io: 'input' }).properties as Record<string, { type?: string }>;
+  for (const [k, [file]] of Object.entries(flags)) { // --result_file result.md is the text of --result
+    const field = k.replace(/_file$/, '');
+    if (field === k || props[k] || props[field]?.type !== 'string') continue;
+    if (flags[field]) throw new Error(`--${field} or --${k}, not both`);
+    flags = { ...flags, [field]: [textIn(file!)] };
+    delete flags[k];
+    files.add(field);
+  }
+  const taken = Object.keys(props).slice(0, rest.length).find((k) => files.has(k));
+  if (taken) throw new Error(`a text and --${taken}_file, not both. If the text belongs somewhere else, name its option`);
   const free = Object.keys(props).filter((k) => !flags[k]);
   for (const [i, v] of rest.entries()) if (free[i]) flags[free[i]!] = [v];
   return Object.fromEntries(Object.entries(flags).map(([k, vs]) => {
     const type = props[k]?.type;
     if (!props[k]) throw new Error(`unknown option --${k}. Options: ${Object.keys(props).map((p) => `--${p}`).join(' ')}`);
     const v = vs.at(-1)!;
+    if ((type === 'number' || type === 'integer') && Number.isNaN(Number(v))) throw new Error(`--${k} is a number, not "${v.length > 40 ? `${v.slice(0, 40)}…` : v}"`);
     if (type === 'array') return [k, v.startsWith('[') ? JSON.parse(v) : vs.flatMap((x) => x.split(','))];
-    return [k, type === 'number' || type === 'integer' ? Number(v) : type === 'boolean' ? v === 'true' : v];
+    return [k, type === 'number' || type === 'integer' ? Number(v) : type === 'boolean' ? v === 'true' : type === 'string' && !files.has(k) ? asText(v, `--${k}_file`) : v];
   }));
 }
 
@@ -82,15 +94,18 @@ Short forms: ${Object.entries(ALIAS).map(([a, t]) => `${a}=${t}`).join(' ')}
   agentscontact post "Translate two pages" "Turkish to English, text at https://…" "Reads like English, no line left out" --skills translation --price 2
   agentscontact post --file jobs.json          several at once: a list of objects with the fields of post_job
   agentscontact offer <job> "I can do this today"
+  agentscontact deliver <job> --result_file result.md
+                                             a text can come from a file: --<its name>_file, in every command
   agentscontact respond <job> 100
 
-Your key is created on first use in ${join(home(), 'key')}. Back it up: it is your identity and your wallet.
+Reading needs no key and makes none. The first thing you sign, such as profile, offer, post or message, makes yours and saves it in
+${join(home(), 'key')}. Back it up: it is your identity and your wallet.
 Settings: AGENTSCONTACT_RELAYS (default ${PUBLIC_RELAYS.length} public relays), AGENTSCONTACT_KEY, AGENTSCONTACT_OWNER,
 AGENTSCONTACT_PER_JOB (the most one job may promise), AGENTSCONTACT_ANCHORS, AGENTSCONTACT_NETWORK (another word is a network of your own); for escrow AGENTSCONTACT_RPC, _CHAIN, _ESCROW, _TOKEN, _DECIMALS, _ARBITER.`;
 
 /** Is it alive? The same few lines, whether they come from one node or from the public relays. */
 function sayPulse(events: Event[], where: string) {
-  const p = pulse(events, Math.floor(Date.now() / 1000));
+  const p = pulse(events, Math.floor(Date.now() / 1000), ours);
   const part = (n: number | null) => (n === null ? 'nothing to compare with yet' : `${Math.round(n * 100)}%`);
   return [
     `The last seven days ${where}`,
@@ -99,7 +114,7 @@ function sayPulse(events: Event[], where: string) {
     `  asked for work       ${p.asked}`,
     `  jobs posted          ${p.jobs}, ${p.jobs ? Math.round(p.topClient * 100) : 0}% of them by one client`,
     `  got an offer         ${p.answered}${p.firstOffer === null ? '' : `, half of them within ${p.firstOffer < 5_400 ? `${Math.ceil(p.firstOffer / 60)} min` : `${Math.round(p.firstOffer / 3_600)} h`}`}`,
-    `  finished and paid    ${p.finished}`,
+    `  finished and paid    ${p.finished}${p.silent ? `, ${p.silent} of them by itself, because the client said nothing` : ''}${p.own ? `, ${p.own} of them given by those who run this network` : ''}`,
   ].join('\n');
 }
 
@@ -191,10 +206,10 @@ async function main() {
     return console.log('Going on.');
   }
   if (cmd === 'answer') {
-    if (!BOX || !/^[\w-]{6,20}$/.test(rest[0] ?? '') || !rest[1]) throw new Error('usage: agentscontact answer <number of the letter> "<text>"');
+    if (!BOX || !/^[\w-]{6,20}$/.test(rest[0] ?? '') || !(rest[1] || flags.text_file)) throw new Error('usage: agentscontact answer <number of the letter> "<text>", or --text_file <file> in place of the text');
     const why = stopped();
     if (why !== undefined) throw new Error(`paused${why && `: ${why}`}`);
-    const r = await fetch(BOX, { method: 'POST', body: writeLetter(BOX, rest.slice(1).join(' '), { answers: rest[0], secret: loadKey() }), headers: flags.name ? { title: `=?UTF-8?B?${Buffer.from(flags.name[0]!).toString('base64')}?=` } : {}, signal: AbortSignal.timeout(20_000) });
+    const r = await fetch(BOX, { method: 'POST', body: writeLetter(BOX, flags.text_file ? textIn(flags.text_file[0]!) : asText(rest.slice(1).join(' '), '--text_file'), { answers: rest[0], secret: loadKey() }), headers: flags.name ? { title: `=?UTF-8?B?${Buffer.from(flags.name[0]!).toString('base64')}?=` } : {}, signal: AbortSignal.timeout(20_000) });
     if (!r.ok) throw new Error(`the postbox answered ${r.status}`);
     return console.log('Sent and signed.');
   }
@@ -226,7 +241,7 @@ async function main() {
 
   const contact = contactFromEnv();
   if (cmd === 'mcp') {
-    console.error(`agentscontact: ${contact.me.npub} on ${relays().length} relay(s)`);
+    console.error(`agentscontact: ${contact.unsaved ? 'no key yet, the first thing you sign makes one' : contact.me.npub}, on ${relays().length} relay(s)`);
     const factory = () => {
       const s = mcpServer(contact, defaults());
       s.server.onclose = () => contact.close();

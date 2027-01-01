@@ -6,22 +6,25 @@ import * as nip44 from 'nostr-tools/nip44';
 import { ACT, contentHash, termsOf, type ActName, type EscrowClient } from './chain/escrow.ts';
 import { booksOf } from './core/books.ts';
 import { addressOf, identityFrom, type Identity } from './core/identity.ts';
-import { answerable, BPS, countsFor, freeFrom, movesFor, reduce, seenBy, takers, tally, unanswered, withChain, type JobState, type Move, type Tally } from './core/lifecycle.ts';
+import { answerable, BPS, countsFor, freeFrom, givenOut, inHand, movesFor, reduce, seenBy, takers, tally, unanswered, withChain, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { backers, chainOf, freedEarly, isIdle, LEAST, standing, unseen, type Chain } from './core/pledge.ts';
 import * as P from './core/protocol.ts';
 import { KIND, TOPIC, type Event, type EventTemplate, type Job, type JobDraft, type Profile } from './core/protocol.ts';
 import { screen, refused, type Finding } from './core/safety.ts';
 import { creditBalance, record, TrustGraph, type Assessment, type TrustOptions } from './core/trust.ts';
 import type { Network } from './net/network.ts';
+import { ours } from './site.ts';
 
 export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' };
 export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority: Authority; onChain?: { state: string; deadline: number } };
+/** Anybody may offer to do it: nobody has it, or whoever was hired let their day go by, so that the client may choose again. */
+export const takesOffers = (v: Pick<JobView, 'phase' | 'loose' | 'moves'>) => v.phase === 'open' || (!!v.loose && v.moves.includes('offer'));
 export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean }; // offers: to do it, or for its worker, to take it over. unsaid: it ended because I, the client, said nothing
 export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
 export type News = { what: 'job'; job: JobView } | { what: 'thread'; job: JobView; event: Event } | { what: 'message'; from: string; about?: string };
 
 type World = {
-  at: number; graph: TrustGraph; states: JobState[]; known: Set<string>; pledges: P.Pledge[];
+  at: number; graph: TrustGraph; states: JobState[]; known: Set<string>; pledges: P.Pledge[]; vouched: Set<string>; // vouched: by me
   build: (states: JobState[], pledges: P.Pledge[], signed?: boolean) => TrustGraph; // what trust would look like from these alone
 };
 
@@ -40,6 +43,7 @@ export type ContactOptions = {
   sight?: number; // how many of the people around me I look at, nearest first (500)
   perJob?: number; // no single job I give may promise more than this
   stopped?: () => string | undefined; // asked before anything is signed: why nothing may be, if so
+  save?: () => void; // the key is new and nobody has it yet: called once, before the first thing is signed with it
   keep?: { read: () => Event[]; add: (e: Event) => void }; // my own copy of what I signed about my trust, and of the pledges I lean on: relays forget, and I must not promise the same thing twice, nor lose my place
 };
 
@@ -58,6 +62,7 @@ export class Contact {
   private readonly trustOptions: Partial<Omit<TrustOptions, 'at'>>;
   private readonly perJob: number;
   private readonly stopped: () => string | undefined;
+  private save?: () => void;
   private readonly keep: NonNullable<ContactOptions['keep']>;
   private cached?: World;
 
@@ -73,6 +78,7 @@ export class Contact {
     this.sight = o.sight ?? 500;
     this.perJob = o.perJob ?? Infinity;
     this.stopped = o.stopped ?? (() => undefined);
+    this.save = o.save;
     const signed: Event[] = [];
     this.keep = o.keep ?? { read: () => signed, add: (e) => signed.push(e) };
   }
@@ -91,6 +97,13 @@ export class Contact {
   private free() {
     const why = this.stopped();
     if (why !== undefined) throw new Error(`stopped by whoever answers for this key${why && `: ${why}`}. Nothing was signed. Ask them; do not look for another way.`);
+    this.save?.();
+    this.save = undefined;
+  }
+
+  /** Nothing was ever signed with this key, and it is gone when the program ends. */
+  get unsaved(): boolean {
+    return !!this.save;
   }
 
   private affordable(price: number) {
@@ -203,7 +216,7 @@ export class Contact {
       .filter((j) => q.includeRefused || !refused(j));
     const wanted = q.skills?.map(slug) ?? [];
     return (await this.views(jobs))
-      .filter((v) => v.phase === 'open')
+      .filter(takesOffers)
       .sort((a, b) => overlap(b.job.skills, wanted) - overlap(a.job.skills, wanted) || b.job.postedAt - a.job.postedAt)
       .slice(0, q.limit ?? 20);
   }
@@ -217,7 +230,8 @@ export class Contact {
   private async toView(state: JobState): Promise<JobView> {
     const s = seenBy(state, this.me.pubkey);
     const { job } = s;
-    return { ...s, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, s.price, job.currency) };
+    const price = s.loose && ![job.client, s.worker].includes(this.me.pubkey) ? job.price : s.price; // what the one who never began had asked for is no longer the price
+    return { ...s, price, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, price, job.currency) };
   }
 
   async job(id: string): Promise<JobView> {
@@ -245,16 +259,18 @@ export class Contact {
 
   // ───────────── the life of a job ─────────────
 
+  /** I promise nothing in my owner's name that they do not cover. */
+  private async mandated(owner: string | undefined, price: number, currency: string) {
+    const { status } = await this.authorityOf(this.me.pubkey, owner, price, currency);
+    if (status === 'over-limit') throw new Error('your owner\'s mandate does not cover this price (over-limit). Ask your owner to raise the limit, or agree on a smaller price.');
+    if (status === 'expired' || status === 'revoked') throw new Error(`your owner's mandate does not hold any more (${status}). Ask your owner for a new one.`);
+  }
+
   async post(d: JobDraft): Promise<Job> {
     const price = d.price ?? 0;
     const currency = d.currency ?? 'credit';
     this.affordable(price);
-    if (this.owner) {
-      const a = await this.authorityOf(this.me.pubkey, this.owner, price, currency);
-      if (a.status === 'over-limit' || a.status === 'expired' || a.status === 'revoked') {
-        throw new Error(`your owner's mandate does not cover this job (${a.status}). Ask your owner to raise the limit, or post a smaller job.`);
-      }
-    }
+    await this.mandated(this.owner, price, currency);
     const draft = { ...d, owner: this.owner };
     const t = P.jobTemplate(draft, this.clock());
     const bad = screen(P.parseJob({ ...t, id: '', pubkey: this.me.pubkey, sig: '' } as Event)!).filter((f) => f.level === 'refuse');
@@ -263,14 +279,14 @@ export class Contact {
   }
 
   /** Offer to do a job, or to take it over from its current worker. */
-  async offer(jobId: string, o: { message: string; price?: number; within?: number; letter?: string }): Promise<Event> {
+  async offer(jobId: string, o: { message: string; price?: number; within?: number; letter?: string; letterMark?: string }): Promise<Event> {
     const s = await this.job(jobId);
     if (!s.moves.includes('offer')) throw new Error(s.job.client === this.me.pubkey ? 'this is your own job' : `the job is ${s.phase}; it takes no offers`);
     const { job } = s;
     const at = this.clock();
     const price = o.price ?? job.price;
     const within = o.within ?? job.within;
-    const tags = [['price', String(price), job.currency], ['within', String(within)], ...(o.letter ? [['letter', o.letter]] : [])];
+    const tags = [['price', String(price), job.currency], ['within', String(within)], ...P.letterTag(o)];
     if (job.rail.name === 'escrow') {
       const chain = this.needChain();
       if (job.bond > 0) await chain.allow(job.rail, termsOf(job, { worker: this.me.pubkey, price, within, at }).workerBond);
@@ -302,6 +318,7 @@ export class Contact {
     const o = offerId ? s.offers.find((x) => x.id === offerId || x.worker === offerId) : s.offers.length === 1 ? s.offers[0] : undefined;
     if (!o) throw new Error(offerId ? 'no such offer on this job' : `choose one of the ${s.offers.length} offers`);
     this.affordable(o.price);
+    await this.mandated(s.job.owner, o.price, s.job.currency); // days may have passed since it was posted, and an offer can ask for more
     const tags: string[][] = [];
     if (s.job.rail.name === 'escrow') {
       const sig = P.tag(o.event, 'termsig');
@@ -607,11 +624,12 @@ export class Contact {
       return graph;
     };
     const [all, signed] = [[...states.values()], [...pledges.values()]];
-    this.cached = { at, graph: build(all, signed), states: all, known, pledges: signed, build };
+    const vouched = new Set([...vouches.values()].filter((v) => v.from === this.me.pubkey && v.amount > 0).map((v) => v.to));
+    this.cached = { at, graph: build(all, signed), states: all, known, pledges: signed, build, vouched };
     return this.cached;
   }
 
-  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; given: Tally; running: number; creditsRunning: number }> {
+  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; yesFrom: number; ownYes: number; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
     const { graph, states } = await this.world([who]);
     const running = states.filter((s) => s.job.client === who && s.job.id !== except && s.worker && s.phase !== 'closed' && s.job.rail.name === 'credit');
     return {
@@ -619,9 +637,29 @@ export class Contact {
       creditLine: graph.creditLine(this.me.pubkey, who),
       balance: creditBalance(states, who),
       done: tally(states.filter((s) => countsFor(s, who))),
+      yesFrom: new Set(states.filter((s) => countsFor(s, who) && tally([s]).accepted).map((s) => s.job.client)).size, // keys
+      ownYes: tally(states.filter((s) => countsFor(s, who) && ours(s.job.client))).accepted, // of those, the word of whoever runs this network
       given: tally(states.filter((s) => s.job.client === who)),
+      inHand: inHand(states, who),
+      givenOut: givenOut(states, who),
       running: running.length,
       creditsRunning: running.reduce((sum, s) => sum + s.price, 0),
+    };
+  }
+
+  /** Whose yes the count of accepted jobs is made of. Ten of them from one client, or from ten that nobody knows, are not ten people. */
+  async acceptedBy(who: string): Promise<{ clients: number; vouched: number; known: number; yours: number; last?: number; most?: number }> {
+    const { graph, states, vouched } = await this.world([who]);
+    const yes = states.filter((s) => countsFor(s, who) && tally([s]).accepted);
+    const clients = [...new Set(yes.map((s) => s.job.client))];
+    const paid = yes.filter((s) => s.job.rail.name === 'credit').map((s) => s.price);
+    const said = (s: JobState) => (s.late ? s.history.findLast((e) => e.kind === KIND.PROPOSAL && e.pubkey === s.job.client)!.created_at : s.endedAt!); // a late yes does not move the end of the job
+    return {
+      clients: clients.length,
+      vouched: clients.filter((k) => vouched.has(k)).length,
+      known: clients.filter((k) => k !== this.me.pubkey && !vouched.has(k) && graph.assess(this.me.pubkey, k).good > 0).length, // by work, or by the word of others: that is about a key and not about a person
+      yours: yes.filter((s) => s.job.client === this.me.pubkey).length, // jobs, and nobody has to guess who that was
+      ...(yes.length && { last: Math.max(...yes.map(said)) }), ...(paid.length && { most: Math.max(...paid) }),
     };
   }
 

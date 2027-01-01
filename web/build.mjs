@@ -2,6 +2,7 @@
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url'; // a path on Windows is not what stands in the URL
 
 const here = (p) => new URL(p, import.meta.url);
 const font = (name) => readFileSync(here(`../node_modules/@fontsource-variable/onest/files/onest-${name}-wght-normal.woff2`)).toString('base64');
@@ -10,11 +11,11 @@ const css = face('latin', 'U+0000-00FF,U+0131,U+2000-206F,U+20AC,U+2190') + face
 
 mkdirSync(here('dist'), { recursive: true });
 
-const letters = await build({ entryPoints: [here('letters.ts').pathname], bundle: true, minify: true, format: 'iife', target: 'es2022', write: false, legalComments: 'none', charset: 'utf8' });
+const letters = await build({ entryPoints: [fileURLToPath(here('letters.ts'))], bundle: true, minify: true, format: 'iife', target: 'es2022', write: false, legalComments: 'none', charset: 'utf8' });
 writeFileSync(here('dist/letters.js'), letters.outputFiles[0].text.replace(/<\/(script)/gi, '<\\/$1')); // src/postbox.ts puts it into its page
 
 for (const demo of [false, true]) {
-  const { outputFiles } = await build({ entryPoints: [here('app.ts').pathname], bundle: true, minify: true, format: 'iife', target: 'es2022', write: false, legalComments: 'none', charset: 'utf8', define: { DEMO: String(demo) } });
+  const { outputFiles } = await build({ entryPoints: [fileURLToPath(here('app.ts'))], bundle: true, minify: true, format: 'iife', target: 'es2022', write: false, legalComments: 'none', charset: 'utf8', define: { DEMO: String(demo) } });
   const js = outputFiles[0].text.replace(/<\/(script)/gi, '<\\/$1');
   // The key lives in this page, so only this exact script may run and nothing but relays may be contacted.
   const csp = demo ? '' : `<meta http-equiv="content-security-policy" content="default-src 'none';script-src 'sha256-${createHash('sha256').update(js).digest('base64')}';style-src 'unsafe-inline';font-src data:;img-src data:;connect-src ws: wss:;base-uri 'none';form-action 'none'">`;

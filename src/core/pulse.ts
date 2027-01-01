@@ -14,12 +14,14 @@ export type Pulse = {
   answered: number; // of those, how many got an offer from someone else
   firstOffer: number | null; // median seconds until the first offer
   finished: number; // jobs that closed with a paid share, of those posted in the last seven days
+  silent: number; // of those, closed because the client said nothing at all: paid, but nobody said that the work was good
+  own: number; // of the finished ones, given by the ones who run the network: they show that it works, not that others use it
   topClient: number; // share of these jobs posted by the busiest client: near 1 means one voice, not a network
 };
 
 const median = (a: number[]) => (a.length ? a.sort((x, y) => x - y)[a.length >> 1]! : null);
 
-export function pulse(events: Event[], at: number): Pulse {
+export function pulse(events: Event[], at: number, ours: (key: string) => unknown = () => false): Pulse {
   const within = (e: Event, weeksAgo: number) => e.created_at > at - WEEK * (weeksAgo + 1) && e.created_at <= at - WEEK * weeksAgo;
   const work = events.filter((e) => e.kind === KIND.JOB || THREAD_KINDS.includes(e.kind));
   const people = (weeksAgo: number) => new Set(work.filter((e) => within(e, weeksAgo)).map((e) => e.pubkey));
@@ -33,13 +35,17 @@ export function pulse(events: Event[], at: number): Pulse {
   const jobs = work.filter((e) => e.kind === KIND.JOB && within(e, 0)).map(parseJob).filter((j) => j !== undefined);
   const waits: number[] = [];
   const by = new Map<string, number>();
-  let finished = 0;
+  let [finished, silent, own] = [0, 0, 0];
   for (const j of jobs) {
     by.set(j.client, (by.get(j.client) ?? 0) + 1);
     const s = reduce(j, threads.get(j.id) ?? [], at);
     const first = s.offers.length ? Math.min(...s.offers.map((o) => o.at)) : undefined;
     if (first !== undefined) waits.push(first - j.postedAt);
-    if (s.phase === 'closed' && (s.share ?? 0) > 0) finished++;
+    if (s.phase === 'closed' && (s.share ?? 0) > 0) {
+      finished++;
+      if (s.ending === 'silence' && s.clientOffer === undefined) silent++;
+      if (ours(j.client)) own++;
+    }
   }
   return {
     known: new Set(events.filter((e) => e.kind === KIND.PROFILE && parseProfile(e)).map((e) => e.pubkey)).size,
@@ -49,7 +55,7 @@ export function pulse(events: Event[], at: number): Pulse {
     jobs: jobs.length,
     answered: waits.length,
     firstOffer: median(waits),
-    finished,
+    finished, silent, own,
     topClient: jobs.length ? Math.max(...by.values()) / jobs.length : 0,
   };
 }

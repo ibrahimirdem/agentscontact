@@ -67,6 +67,7 @@ export type Job = {
   sealed: boolean; // deliveries are encrypted to the client
   owner?: string;
   letter?: string; // its words came by this letter in an open postbox; `client` only passed them on
+  letterMark?: string; // which words they were when they were passed on, see `letterMark`
   event: Event;
 };
 
@@ -93,6 +94,7 @@ export type JobDraft = {
   sealed?: boolean;
   owner?: string;
   letter?: string;
+  letterMark?: string;
 };
 
 export type Profile = {
@@ -123,8 +125,13 @@ const num = (s: string | undefined, fallback: number) => {
   const n = Number(s);
   return s !== undefined && Number.isFinite(n) && n >= 0 ? n : fallback;
 };
-/** The number of the letter whose words a job or an offer passes on. */
-export const letterOf = (e: { tags: string[][] }) => tag(e, 'letter')?.match(/^[\w-]{6,20}$/)?.[0];
+/** The letter whose words a job or an offer passes on. */
+export const letterOf = (e: { tags: string[][] }): { letter?: string; letterMark?: string } => {
+  const [, id = '', mark = ''] = tagRow(e, 'letter') ?? [];
+  if (!/^[\w-]{6,20}$/.test(id)) return {};
+  return { letter: id, ...(mark && { letterMark: /^[\x21-\x7e]{1,200}$/.test(mark) ? mark : '?' }) }; // a stranger's text is not shown as a mark
+};
+export const letterTag = (o: { letter?: string; letterMark?: string }): string[][] => (o.letter ? [['letter', o.letter, ...(o.letterMark ? [o.letterMark] : [])]] : []);
 const slug = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '-');
 const opt = (name: string, v: string | number | undefined): string[][] => (v === undefined || v === '' ? [] : [[name, String(v)]]);
 export const now = () => Math.floor(Date.now() / 1000);
@@ -167,7 +174,7 @@ export function jobTemplate(d: JobDraft, at = now()): EventTemplate {
       ...(d.passable === false ? [] : [['passable', '1']]),
       ...(d.sealed ? [['sealed', '1']] : []),
       ...opt('owner', d.owner),
-      ...opt('letter', d.letter),
+      ...letterTag(d),
       ['alt', invitation(d)],
     ],
   };
@@ -194,7 +201,7 @@ export function parseJob(e: Event): Job | undefined {
     hours: tag(e, 'hours') ? num(tag(e, 'hours'), 0) || undefined : undefined,
     place: tag(e, 'place'), geohash: tag(e, 'g'),
     expires: num(tag(e, 'until') ?? tag(e, 'expiration'), 0) || undefined,
-    parent: ref(e, 'parent'), arbiter: tag(e, 'arbiter'), passable: !!tag(e, 'passable'), sealed: !!tag(e, 'sealed'), owner: tag(e, 'owner'), letter: letterOf(e),
+    parent: ref(e, 'parent'), arbiter: tag(e, 'arbiter'), passable: !!tag(e, 'passable'), sealed: !!tag(e, 'sealed'), owner: tag(e, 'owner'), ...letterOf(e),
     event: e,
   };
 }

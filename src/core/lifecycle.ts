@@ -27,7 +27,7 @@ export const MIN_STEP = 100;
 export const HOLD = 86_400; // how long a hire waits for its answer before the client may choose again
 
 export type Phase = 'open' | 'expired' | 'cancelled' | 'hired' | 'delivered' | 'disputed' | 'arbitrated' | 'closed';
-export type Offer = { id: string; worker: string; price: number; within: number; message: string; at: number; letter?: string; event: Event }; // letter: these words came by it, `worker` only passed them on
+export type Offer = { id: string; worker: string; price: number; within: number; message: string; at: number; letter?: string; letterMark?: string; event: Event }; // letter: these words came by it, `worker` only passed them on
 export type Ending = 'accepted' | 'silence' | 'agreed' | 'ruled' | 'quit' | 'missed' | 'unresolved';
 
 export type JobState = {
@@ -80,7 +80,7 @@ export function reduce(job: Job, events: Event[], at: number): JobState {
     const price = p ? Number(p[1]) : job.price;
     const within = Number(tag(e, 'within') ?? job.within);
     if (!Number.isFinite(price) || price < 0 || !Number.isFinite(within) || within <= 0) continue;
-    const o: Offer = { id: e.id, worker: e.pubkey, price, within, message: e.content, at: e.created_at, letter: letterOf(e), event: e };
+    const o: Offer = { id: e.id, worker: e.pubkey, price, within, message: e.content, at: e.created_at, ...letterOf(e), event: e };
     all.set(e.id, o);
     if (tag(e, 'withdrawn')) latest.delete(e.pubkey);
     else latest.set(e.pubkey, o);
@@ -284,18 +284,44 @@ export function withChain(s: JobState, deal: { state: string; share: number; tim
 }
 
 /** How jobs ended: by the client's yes to all of it, by nobody saying a word, by a dispute, or without any work handed in. */
-export type Tally = { accepted: number; silent: number; disputed: number; missed: number };
+export type Tally = { accepted: number; late: number; silent: number; silentAt?: number; disputes: JobState[]; missed: number }; // late: how many of the accepted ones silence had closed before; silentAt: the last time; disputes: the newest first
 export function tally(states: JobState[]): Tally {
-  const t: Tally = { accepted: 0, silent: 0, disputed: 0, missed: 0 };
+  const t: Tally = { accepted: 0, late: 0, silent: 0, disputes: [], missed: 0 };
   for (const s of states) {
     if (s.phase !== 'closed') continue;
     if (s.ending === 'quit' || s.ending === 'missed') t.missed++;
-    else if (s.ending === 'silence' && s.clientOffer === undefined) t.silent++;
-    else if (s.share === BPS && s.ending !== 'silence' && s.ending !== 'ruled') t.accepted++;
-    else t.disputed++;
+    else if (s.ending === 'silence' && s.clientOffer === undefined) { t.silent++; t.silentAt = Math.max(t.silentAt ?? 0, s.endedAt!); }
+    else if (s.share === BPS && s.ending !== 'silence' && s.ending !== 'ruled') { t.accepted++; if (s.late) t.late++; }
+    else t.disputes.push(s);
   }
+  t.disputes.sort((a, b) => b.endedAt! - a.endedAt!);
   return t;
 }
+
+/** What older programs count otherwise, the newest change first. Add a line whenever `tally` or `countsFor` changes so that a number can differ: the version alone moves with every release. */
+export const COUNTED_BEFORE = [
+  'up to 0.1.12, a job that was handed on and not paid in full counted only for whoever had it last',
+  'up to 0.1.10 (27 December 2026), silence counted like a yes',
+];
+
+/** What is begun and not over: at work, handed in and waiting for the client's word, or in a dispute. `since` and `due` are those of the one that comes first. */
+export type Underway = { working: number; since?: number; due?: number; waiting: number; waitingSince?: number; disputed: number };
+/** `since` says when it began for the one who is looked at, or nothing if it is none of theirs. A hire that nobody took up is only the client's word, and counts for nobody. */
+function underway(states: JobState[], since: (s: JobState) => number | undefined): Underway {
+  const u: Underway = { working: 0, waiting: 0, disputed: 0 };
+  for (const s of states) {
+    const began = since(s);
+    if (began === undefined) continue;
+    if (s.phase === 'hired') { u.working++; u.since = Math.min(u.since ?? Infinity, began); u.due = Math.min(u.due ?? Infinity, s.deadline!); }
+    if (s.phase === 'delivered') { u.waiting++; u.waitingSince = Math.min(u.waitingSince ?? Infinity, s.delivery!.created_at); }
+    if (s.phase === 'disputed' || s.phase === 'arbitrated') u.disputed++;
+  }
+  return u;
+}
+/** The jobs someone has in hand, also those they handed on without the client's yes. */
+export const inHand = (states: JobState[], who: string) => underway(states, (s) => answerable(s).find((p) => p.who === who && (who !== s.worker || !unanswered(s, s.asOf)))?.since);
+/** The jobs someone gave, and what of them waits for their word. */
+export const givenOut = (states: JobState[], who: string) => underway(states, (s) => (s.job.client === who && s.worker && !unanswered(s, s.asOf) ? s.startedAt ?? s.hiredAt : undefined));
 
 export type Move = 'offer' | 'hire' | 'cancel' | 'start' | 'deliver' | 'quit' | 'pass' | 'accept' | 'object' | 'counter' | 'escalate' | 'rule' | 'confirm_payment' | 'end_unresolved' | 'agree';
 

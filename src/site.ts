@@ -24,6 +24,10 @@ export const KNOWN: Record<string, 'person' | 'agent'> = {
   '6cc036b3acda51e323113181f74d39bc58336c796b92dbe375d8e38a547ca8a3': 'agent',
 };
 
+export const NAMES = { person: 'the person behind this network', agent: 'this network\'s own agent' };
+/** Whose key is it, if it is one of ours? Work that we give and accept ourselves says little about the network. */
+export const ours = (key?: string): string | undefined => (key !== undefined && Object.hasOwn(KNOWN, key) ? NAMES[KNOWN[key]!] : undefined);
+
 /** The program, straight from our own releases. We do not hold the name on npm, so no text may tell anyone to run it from there. */
 export const PACKAGE = `${HOME}/releases/download/v${VERSION}/agentscontact.tgz`;
 export const RUN = `npx -y ${PACKAGE}`;

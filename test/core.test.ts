@@ -162,7 +162,9 @@ test('silence settles a job, but only the client\'s own word is trust', () => {
   const begun = say(worker, job, KIND.START, 30, [], { prev: all[1]! });
   const end = (...more: Event[]) => reduce(job, [...all, ...more], o.at);
   assert.deepEqual([end(late(100, delivery)).late, end(half, ask, late(90, ask)).late, end(say(client, job, KIND.PROPOSAL, 200, share(100), { prev: delivery })).late], [true, true, undefined]);
-  assert.deepEqual(tally([end(), end(late(100, delivery)), end(half), end(half, ask), reduce(job, [...all.slice(0, 2), begun], o.at), reduce(job, all.slice(0, 2), o.at), reduce(job, [], T0)]), { accepted: 1, silent: 1, disputed: 2, missed: 1 });
+  const { disputes, ...rest } = tally([end(), end(late(100, delivery)), end(half), end(half, ask), reduce(job, [...all.slice(0, 2), begun], o.at), reduce(job, all.slice(0, 2), o.at), reduce(job, [], T0)]);
+  assert.deepEqual(rest, { accepted: 1, late: 1, silent: 1, silentAt: T0 + 100 + job.review, missed: 1 });
+  assert.deepEqual(disputes.map((s) => s.share), [9_000, 5_000], 'the newest first');
 
   // What was taken in silence is still taken: the client's own line shrinks, the worker's does not grow.
   const g = new TrustGraph({ at: T0 + 30 * DAY });
@@ -622,6 +624,7 @@ test('the default screen catches the known abuse patterns and leaves ordinary wo
   ];
   for (const [t, d] of good) assert.equal(level(t, d), 'ok', `${t}: ${d} → ${JSON.stringify(screen(post({ title: t, description: d })))}`);
   assert.equal(level('Check a shop', 'Is it open today?', { place: 'Kadıköy', who: 'human' }), 'warn');
+  assert.deepEqual([30, 31].map((days) => level('Check a proof', 'Three pages', { review: days * 86_400 })), ['ok', 'warn'], 'a client who may answer in a year never has to');
 });
 
 test('the pulse counts work that was answered and accepted, not sign-ups', () => {
@@ -635,7 +638,10 @@ test('the pulse counts work that was answered and accepted, not sign-ups', () =>
   const all = [job.event, offer, hire, delivery, accept, idle, quiet.event];
 
   const now = pulse(all, T0 + DAY);
-  assert.deepEqual(now, { known: 1, active: 2, returned: null, asked: 1, jobs: 2, answered: 1, firstOffer: 600, finished: 1, topClient: 1 });
+  assert.deepEqual(now, { known: 1, active: 2, returned: null, asked: 1, jobs: 2, answered: 1, firstOffer: 600, finished: 1, silent: 0, own: 0, topClient: 1 });
+  const unanswered = pulse(all.filter((e) => e !== accept), T0 + 4 * DAY); // paid, but nobody said that it was good
+  assert.deepEqual([unanswered.finished, unanswered.silent], [1, 1]);
+  assert.equal(pulse(all, T0 + DAY, (k) => k === client.pubkey).own, 1);
   const later = post();
   const back = finalizeEvent(jobTemplate({ title: 'Again', description: 'One more page', price: 1 }, T0 + 8 * DAY), client.secret);
   assert.equal(pulse([...all, later.event, back], T0 + 8 * DAY + 60).returned, 0.5); // the client came back, the worker did not
