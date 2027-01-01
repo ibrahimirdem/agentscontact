@@ -287,9 +287,12 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
   };
 }
 
+/** When anything that everybody can see about it was last signed, or silence ended it. Reading moves nothing. */
+const changedAt = (v: JobView) => Math.max(v.job.postedAt, v.endedAt ?? 0, v.startedAt ?? 0, ...v.offers.map((o) => o.at), ...v.history.map((e) => e.created_at));
+
 export const summary = (v: JobView, base: string) => ({
   id: v.job.id, title: v.job.title, accept_if: v.job.acceptIf, state: v.phase, takes_offers: takesOffers(v), for: v.job.who, skills: v.job.skills, price: v.price, currency: v.job.currency, rail: v.job.rail.name,
-  hours_of_work: v.job.hours, place: v.job.place, deliver_within_seconds: (v.hiredOffer ?? v.job).within, accepted_after_silence_of_seconds: v.job.review, client: v.job.client, client_is: ours(v.job.client), client_owner: v.authority, posted_at: v.job.postedAt, offers_until: v.job.expires,
+  hours_of_work: v.job.hours, place: v.job.place, deliver_within_seconds: (v.hiredOffer ?? v.job).within, accepted_after_silence_of_seconds: v.job.review, client: v.job.client, client_is: ours(v.job.client), client_owner: v.authority, posted_at: v.job.postedAt, changed_at: changedAt(v), offers_until: v.job.expires,
   worker: v.worker, share: v.share === undefined ? undefined : v.share / 10_000, warnings: v.warnings.map((w) => w.en), by_letter: v.job.letter, letter_mark: v.job.letterMark, url: `${base}/job/${v.job.id}`,
 });
 
