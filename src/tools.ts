@@ -124,8 +124,9 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     out.push('description:', quote(job.description));
     const over = v.moves.includes('pass'); // I do this job, and could hand it on: they get my price and my deadline, not their own
     const offers = v.phase === 'open' ? v.offers : over ? takers(v) : v.moves.includes('hire') ? v.offers.filter((o) => o.worker !== v.worker) : [];
+    const above = async (price: number) => price > job.price && v.authority.status === 'confirmed' && (await c.authorityOf(job.client, job.owner, price, job.currency)).status === 'over-limit';
     if (offers.length) out.push(over ? 'offers to take it over:' : 'offers:');
-    for (const o of offers) out.push(`- offer ${o.id} by ${name(o.worker)}${over ? '' : `: ${n(o.price)} ${job.currency}, within ${n(o.within / HOUR)} h${o.within === job.within ? '' : `, where the job asks for ${n(job.within / HOUR)} h`}`}${o.letter ? `; not their own words: ${byLetter(o, letters)}` : ''}${over || job.client === c.me.pubkey ? `; trust: ${trustLine(await c.assess(o.worker))}` : ''}\n${quote(o.message, 1_000)}`);
+    for (const o of offers) out.push(`- offer ${o.id} by ${name(o.worker)}${over ? '' : `: ${n(o.price)} ${job.currency}, within ${n(o.within / HOUR)} h${o.within === job.within ? '' : `, where the job asks for ${n(job.within / HOUR)} h`}${await above(o.price) ? `; WARNING: this price is above what the owner of ${job.client === c.me.pubkey ? 'this key' : 'the client'} allows, so the hire would be refused` : ''}`}${o.letter ? `; not their own words: ${byLetter(o, letters)}` : ''}${over || job.client === c.me.pubkey ? `; trust: ${trustLine(await c.assess(o.worker))}` : ''}\n${quote(o.message, 1_000)}`);
     const result = c.read(v);
     if (result !== undefined) out.push('delivered:', quote(result, 20_000));
     if (result !== undefined && v.phase === 'delivered' && job.client === c.me.pubkey && !result.includes(UNCHECKED)) out.push('the worker did not say what they left unchecked: if that matters to you, ask before you accept');
@@ -209,7 +210,7 @@ function clients(by: { clients: number; vouched: number; known: number; yours: n
     mine ? `who accepted them: ${some(by.clients, 'client')}`
     : !all ? 'nobody else accepted any'
     : !more ? plain('that you vouched for')
-    : sure ? `${what} may have been accepted only by the ${sure > 1 ? `${sure} clients` : 'one client'} you vouched for: ${some(more, 'more key')} did too${link && `, ${link}`}, and may belong to ${sure > 1 ? 'one of them' : 'the same person'}`
+    : sure ? `${what} may have been accepted only by the ${sure > 1 ? `${sure} clients` : 'one client'} you vouched for: ${some(more, 'more key')} did too, and may ${more > 1 ? 'all ' : ''}belong to ${sure > 1 ? 'one of them' : 'the same person'}${by.known ? `. ${more > 1 ? `Of these ${more} keys, ${by.known} ${by.known > 1 ? 'are' : 'is'}` : 'That key is'} known to you or to somebody you trust` : ''}`
     : all > 1 ? `one person may have accepted all of ${what}: ${all} keys did, ${link || 'none of them known to you or to anybody you trust'}`
     : plain(link || 'not known to you or to anybody you trust');
   return `${by.yours && !mine ? `you accepted ${by.yours} of them, and ` : ''}${said}. The last yes on ${when(by.last!)}${by.most === undefined ? '' : `, the largest job for ${n(by.most)} credit${by.most === 1 ? '' : 's'}`}`;

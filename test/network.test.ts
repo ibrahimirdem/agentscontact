@@ -304,8 +304,9 @@ test('work given by whoever runs the network says so', async (t) => {
   const by = (client: string) => ({ ...v, job: { ...v.job, client } });
   assert.equal(summary(by(mine), '').client_is, 'the person behind this network');
   assert.equal(summary(by(theirs), '').client_is, undefined);
-  const later = { ...v.job.event, created_at: v.job.postedAt + 60 };
-  assert.deepEqual([v, { ...v, offers: [{ at: later.created_at } as never] }, { ...v, history: [later] }].map((x) => summary(x, '').changed_at! - v.job.postedAt), [0, 60, 60], 'whoever comes back sees where something happened');
+  const old = { ...v, job: { ...v.job, postedAt: v.job.postedAt - 120 } };
+  const signed = (after: number) => ({ ...v.job.event, created_at: old.job.postedAt + after });
+  assert.deepEqual([old, { ...old, offers: [{ at: signed(60).created_at } as never] }, { ...old, history: [signed(60)] }, { ...old, history: [signed(60), signed(3 * 86_400)] }].map((x) => summary(x, '').changed_at - old.job.postedAt), [0, 60, 60, 60], 'whoever comes back sees where something happened, and no date that is still to come');
   assert.equal(summary({ ...v, job: { ...v.job, expires: 1_800_000_000 } }, '').offers_until, 1_800_000_000, 'whoever reads only this must see the last day');
   assert.match(jobPage(by(mine), ''), / · given by the person behind this network</);
   assert.doesNotMatch(jobPage(by(theirs), ''), /given by/);
@@ -463,6 +464,7 @@ test('an owner can bound and stop their agent', async () => {
   await worker.offer(later, { message: 'I can' });
   await dear.offer(small, { message: 'I can, for more', price: 6 });
   await assert.rejects(ai.hire(small), /over-limit/);
+  for (const c of [ai, dear]) assert.match(await use(c, 'get_job', { job: small }), /6 credit, within 72 h; WARNING: this price is above what the owner of (this key|the client) allows, so the hire would be refused/);
   await worker.offer(small, { message: 'I can' });
   await ai.hire(small, (await ai.job(small)).offers.find((o) => o.price === 5)!.id);
   await new Promise((r) => setTimeout(r, 1_100));
