@@ -230,9 +230,10 @@ const unfinished = (u: Underway) =>
     u.disputed && `${u.disputed} in a dispute`,
   ].filter(Boolean).join('; ');
 
-const trustLine = (a: Assessment & { balance?: number; done?: Tally; ownYes?: number; inHand?: Underway }) =>
+const every = (k: number) => (k === 2 ? 'both' : `all ${k}`);
+const trustLine = (a: Assessment & { balance?: number; done?: Tally; yesFrom?: number; ownYes?: number; inHand?: Underway }) =>
   a.good + a.bad === 0
-    ? `unknown to you and to everyone you can reach${busy(a.inHand)}.${a.done?.accepted ? ` ${a.done.accepted > 1 ? `One person may have accepted all ${a.done.accepted} jobs they did: you have no link to any of those keys` : 'They did one job that was accepted, by a key you have no link to'}${own(a)}.` : ''} Start small.`
+    ? `unknown to you and to everyone you can reach${busy(a.inHand)}.${a.done?.accepted ? ` ${a.done.accepted > 1 ? a.yesFrom === 1 ? `One key accepted ${every(a.done.accepted)} jobs they did, and you have no link to it` : `One person may have accepted ${every(a.done.accepted)} jobs they did: you have no link to any of those keys` : 'They did one job that was accepted, by a key you have no link to'}${own(a)}.` : ''} Start small.`
     : `up to ${n(a.limit)} credits without collateral, expected quality ${n(a.quality * 100)}%${a.balance !== undefined ? `, credit balance ${n(a.balance)}` : ''}${busy(a.inHand)}`;
 const busy = (u?: Underway) => (u?.working ? `, ${u.working} job${u.working > 1 ? 's' : ''} at work now` : '');
 
