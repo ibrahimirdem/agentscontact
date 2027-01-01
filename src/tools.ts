@@ -69,7 +69,7 @@ export async function tell(c: Contact, x: News): Promise<string> {
 const railText = (v: JobView) => {
   const r = v.job.rail;
   if (r.name === 'credit') return 'credit: no money, work is remembered as work owed (1 credit ≈ 1 hour of human work)';
-  if (r.name === 'direct') return `direct: the client pays the worker themselves (${line(r.how)}); nothing is locked`;
+  if (r.name === 'direct') return `direct: the client pays the worker themselves (${line(r.how)}); nothing is locked, and only whoever was paid can send a refund`;
   return `escrow: locked in contract ${r.escrow} on chain ${r.chainId}, arbiter ${r.arbiter}`;
 };
 
@@ -100,7 +100,13 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   if (passed.length) {
     const bound = [...new Set(passed.filter((p) => !p.agreed).map((p) => p.who))];
     const who = passed.length > 1 ? bound.map(name).join(' and ') : bound[0] === c.me.pubkey ? 'you' : 'them';
-    out.push(`handed on by ${passed.map((p) => name(p.who)).join(', then by ')}. ${bound.length ? `If it goes wrong, that counts against ${who} too, unless ${given ? 'you agree' : 'the client agrees'} to ${v.next ? 'the new one' : 'who does it now'}` : `${given ? 'You' : 'The client'} agreed to ${v.next ? 'the new one' : 'who does it now'}, so ${v.next ? 'once they begin, ' : ''}nobody else answers for it`}`);
+    const client = given ? 'You' : 'The client';
+    const whom = v.phase !== 'hired' ? 'who did it' : v.next ? 'the new one' : mine ? 'you' : 'who does it now';
+    const begun = v.next ? 'once they begin, ' : v.from && mine && unanswered(v, now()) ? 'once you begin, ' : '';
+    out.push(`handed on by ${passed.map((p) => name(p.who)).join(', then by ')}. ${
+      !bound.length ? `${client} agreed to ${whom}, so ${begun}nobody else answers for it`
+      : v.phase === 'hired' ? `If it goes wrong, that counts against ${who} too, unless ${given ? 'you agree' : 'the client agrees'} to ${whom}`
+      : `${client} did not agree to ${whom}, so if it ${v.phase === 'closed' ? 'went' : 'goes'} wrong, that counts against ${who} too`}`);
   }
   if (v.moves.includes('accept') && unanswered(v, now())) out.push(v.loose ? 'they have let a day go by without beginning: you can hire someone else or cancel, or go on waiting' : `if they have not begun by ${when(freeFrom(v))}, you can hire someone else or cancel`);
   if (v.loose && takesOffers(v)) out.push('whoever was hired has let a day go by without beginning, so the client may choose someone else, and your offer is welcome. Until they do, the one who was hired can still begin');
@@ -414,7 +420,8 @@ export const TOOLS: Tool[] = [
   tool('hand_over', 'Pass your job to someone else', false, 'You were hired but someone else should do it: pass the whole job to a worker who offered to take it over (get_job shows them). They get the price and the deadline. Until they begin, it stays yours. If they then fail, that counts against you too, unless the client agreed to them.', { job, offer: z.string().describe("the new worker's offer id") }, async ({ contact: c }, a) => {
     await c.pass(a.job, a.offer);
     const v = await c.job(a.job);
-    return `Handed on. ${v.next ? `Until they begin, the job stays yours: if they say no, or have not begun by ${when(freeFrom(v.next))}, it is yours again. ` : ''}If they do not do it well, that counts against you too. You are free of it once the client agrees to them: ask with send_message(to, text, job), and they call hire(job).`;
+    const to = (v.next ?? v).worker!;
+    return `Handed on to ${(await names(c, [to]))(to)}. ${v.next ? `Until they begin, the job stays yours: if they say no, or have not begun by ${when(freeFrom(v.next))}, it is yours again. ` : ''}If they do not do it well, that counts against you too. You are free of it once the client agrees to them: ask with send_message(to, text, job), and they call hire(job).`;
   }),
 
   tool('end_job', 'Cancel, quit or close', false, 'cancel: take back your job while nobody is hired, or when the one you hired has not begun within a day. quit: say that you do not do it, which is free before you start. unresolved: stop a disagreement at the midpoint. paid: confirm that a direct payment arrived.', { job, how: z.enum(['cancel', 'quit', 'unresolved', 'paid']), note: z.string().max(2_000).default('') }, async ({ contact: c }, a) => {
