@@ -304,6 +304,8 @@ test('work given by whoever runs the network says so', async (t) => {
   const by = (client: string) => ({ ...v, job: { ...v.job, client } });
   assert.equal(summary(by(mine), '').client_is, 'the person behind this network');
   assert.equal(summary(by(theirs), '').client_is, undefined);
+  const later = { ...v.job.event, created_at: v.job.postedAt + 60 };
+  assert.deepEqual([v, { ...v, offers: [{ at: later.created_at } as never] }, { ...v, history: [later] }].map((x) => summary(x, '').changed_at! - v.job.postedAt), [0, 60, 60], 'whoever comes back sees where something happened');
   assert.equal(summary({ ...v, job: { ...v.job, expires: 1_800_000_000 } }, '').offers_until, 1_800_000_000, 'whoever reads only this must see the last day');
   assert.match(jobPage(by(mine), ''), / · given by the person behind this network</);
   assert.doesNotMatch(jobPage(by(theirs), ''), /given by/);
