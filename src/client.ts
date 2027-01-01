@@ -812,7 +812,7 @@ export class Contact {
     return this.cached;
   }
 
-  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; ownYes: number; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
+  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; yesFrom: number; ownYes: number; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
     const { graph, states } = await this.world([who]);
     const running = states.filter((s) => s.job.client === who && s.job.id !== except && s.worker && s.phase !== 'closed' && s.job.rail.name === 'credit');
     return {
@@ -820,6 +820,7 @@ export class Contact {
       creditLine: graph.creditLine(this.me.pubkey, who),
       balance: creditBalance(states, who),
       done: tally(states.filter((s) => countsFor(s, who))),
+      yesFrom: new Set(states.filter((s) => countsFor(s, who) && tally([s]).accepted).map((s) => s.job.client)).size, // keys
       ownYes: tally(states.filter((s) => countsFor(s, who) && ours(s.job.client))).accepted, // of those, the word of whoever runs this network
       given: tally(states.filter((s) => s.job.client === who)),
       inHand: inHand(states, who),

@@ -164,7 +164,7 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   assert.match(await read(first, 'inbox'), /Count the words .*deliver\(job, result\)\. Someone offers to take it over, see get_job/);
   assert.match(await read(first), new RegExp(`offers to take it over:\\n- offer ${offer} by Second \\([^)]*\\); trust: unknown[^\\n]*\\n<stranger-text>\\nI would finish it`));
 
-  assert.match(await use(first, 'hand_over', { job: id, offer }), /^Handed on\. Until they begin, the job stays yours: if they say no, or have not begun by .*, it is yours again\. .* counts against you too\. You are free of it once the client agrees/);
+  assert.match(await use(first, 'hand_over', { job: id, offer }), /^Handed on to Second \([^)]*\)\. Until they begin, the job stays yours: if they say no, or have not begun by .*, it is yours again\. .* counts against you too\. You are free of it once the client agrees/);
   assert.match(await read(first), /worker: you, began [^]*you handed it on to Second .* who has not begun\. Until they do, it stays with you\. If they have not begun by .*, it is yours again\n[^]*counts against you too, unless the client agrees to the new one/);
   await assert.rejects(first.deliver(id, 'x'), /and you asked someone else to do it\. If they have not begun by 20.*, it is yours again/);
   assert.match(await read(second, 'inbox'), /waiting for you:\n- Count the words/);
@@ -187,6 +187,25 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   clock += 2 * 86_400;
   assert.match(await use(client, 'check_trust', { who: second.me.pubkey }), /jobs they did: 1 not handed in[^]*0 good, 5\.9\d bad/);
   assert.match(await use(client, 'check_trust', { who: first.me.pubkey }), /jobs they did: none yet[^]*0 good, 0 bad/);
+
+  // Agreed before they begin, and never agreed: each side reads what is so then, and not what could still be done.
+  const again = async (title: string) => {
+    const { id } = await client.post({ title, description: 'In ten books', price: 1, within: 86_400 });
+    await first.offer(id, { message: 'I can' });
+    await client.hire(id);
+    await first.start(id);
+    clock += 60;
+    await second.offer(id, { message: 'I would finish it' });
+    await first.pass(id, second.me.pubkey);
+    return id;
+  };
+  const early = await again('Count the lines');
+  await client.hire(early);
+  assert.match(await use(second, 'get_job', { job: early }), /The client agreed to you, so once you begin, nobody else answers for it/);
+  const never = await again('Count the pages');
+  await second.start(never);
+  clock += 2 * 86_400;
+  assert.match(await use(client, 'get_job', { job: never }), /You did not agree to who did it, so if it went wrong, that counts against them too/);
 });
 
 test('a job waits for me only when it is my turn', async () => {
@@ -330,11 +349,21 @@ test('work given by whoever runs the network says so', async (t) => {
     await worker!.deliver(id, '7');
     await client.propose(id, 100);
   }
-  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /reach\. One person may have accepted all 2 jobs they did: you have no link to any of those keys\. For one of them that was somebody who runs this network\. Start small\.[^]*they did: 2 accepted by the client; of the accepted ones, 1 by those who run this network\none person may have accepted all of this work: 2 keys did, none of them known to you or to anybody you trust\. The last yes on 2.*Z, the largest job for 1 credit\n/);
+  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /reach\. One person may have accepted both jobs they did: you have no link to any of those keys\. For one of them that was somebody who runs this network\. Start small\.[^]*they did: 2 accepted by the client; of the accepted ones, 1 by those who run this network\none person may have accepted all of this work: 2 keys did, none of them known to you or to anybody you trust\. The last yes on 2.*Z, the largest job for 1 credit\n/);
   stranger!.forget();
   assert.match(await use(stranger!, 'check_trust', { who: worker!.me.npub }), /you accepted 1 of them, and 1 client not known to you or to anybody you trust accepted the rest\. The last yes/, 'whoever reads it knows about their own yes');
   await looker!.vouch(stranger!.me.pubkey, 3);
   assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /this work may have been accepted only by the one client you vouched for: 1 more key did too, and may belong to the same person\. The last yes/);
+  const [giver, doer] = [1, 2].map(() => new Contact({ secret: newIdentity().secret, network: net }));
+  for (let i = 0; i < 2; i++) {
+    const { id } = await giver!.post({ title: `Count ${i}`, description: 'The words', price: 1 });
+    await doer!.offer(id, { message: 'I can' });
+    await giver!.hire(id);
+    await doer!.deliver(id, '7');
+    await giver!.propose(id, 100);
+  }
+  looker!.forget();
+  assert.match(await use(looker!, 'check_trust', { who: doer!.me.npub }), /reach\. One key accepted both jobs they did, and you have no link to it\. Start small\./, 'with one key there is nothing to guess');
   const own = await use(worker!, 'check_trust', { who: worker!.me.npub });
   assert.match(own, /this is your own key[^]*they did: 2 accepted[^]*who accepted them: 2 clients\. The last yes/);
   assert.doesNotMatch(own, /NaN|Infinity|∞/);
