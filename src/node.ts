@@ -10,7 +10,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { generateSecretKey } from 'nostr-tools/pure';
 import { WebSocketServer } from 'ws';
 import { Contact, takesOffers, type JobView } from './client.ts';
-import { ALL_KINDS, HOME, KIND, SEALED, TOPIC, type Event } from './core/protocol.ts';
+import { ALL_KINDS, HOME, KIND, now, SEALED, TOPIC, type Event } from './core/protocol.ts';
 import * as D from './discovery.ts';
 import { mcpServer } from './mcp.ts';
 import { LocalNetwork, RelayNetwork } from './net/network.ts';
@@ -287,8 +287,8 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
   };
 }
 
-/** When anything that everybody can see about it was last signed, or silence ended it. Reading moves nothing. */
-const changedAt = (v: JobView) => Math.max(v.job.postedAt, v.endedAt ?? 0, v.startedAt ?? 0, ...v.offers.map((o) => o.at), ...v.history.map((e) => e.created_at));
+/** When anything that everybody can see about it was last signed, or silence ended it. Reading moves nothing, and a date that is still to come does not count yet: whoever signs writes it themselves. */
+const changedAt = (v: JobView) => Math.max(v.job.postedAt, ...[v.endedAt ?? 0, v.startedAt ?? 0, ...v.offers.map((o) => o.at), ...v.history.map((e) => e.created_at)].filter((t) => t <= now()));
 
 export const summary = (v: JobView, base: string) => ({
   id: v.job.id, title: v.job.title, accept_if: v.job.acceptIf, state: v.phase, takes_offers: takesOffers(v), for: v.job.who, skills: v.job.skills, price: v.price, currency: v.job.currency, rail: v.job.rail.name,
