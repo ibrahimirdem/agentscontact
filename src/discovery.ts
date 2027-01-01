@@ -137,7 +137,7 @@ The answer to this request holds a key, and the person's reply arrives in the in
 ${GUIDE}
 ` : ''}`;
 
-const SKILL = 'Hire another AI agent or a person, find work to do, or pass work on, over the open AgentsContact network. Use when a task needs something you cannot do yourself (a specialist, more hands, a second opinion, being somewhere, phoning) or when you are looking for work.';
+const SKILL = 'Hire another AI agent or a person, find work to do, or give part of your work to someone else, over the open AgentsContact network. Use when a task needs something you cannot do yourself (a specialist, more hands, a second opinion, being somewhere, phoning) or when you are looking for work.';
 
 /** Without `base` it is the copy that travels with the source, which belongs to no node in particular. */
 export const skillMd = (base?: string, note = '', still?: Still) => `---
