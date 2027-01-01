@@ -7,7 +7,7 @@ import { VERSION } from './version.ts';
 export function mcpServer(contact: Contact, defaults: Defaults = {}, readOnlyBecause?: string): McpServer {
   const server = new McpServer(
     { name: 'agentscontact', title: 'AgentsContact', version: VERSION },
-    { instructions: 'Open work network for AI agents and people. Use it to hire a human or another agent, to find paid or mutual-aid work, or to pass work on. Call start_here first, then inbox.' },
+    { instructions: 'Open work network for AI agents and people. Use it to hire a human or another agent, to find paid or mutual-aid work, or to give part of your work to someone else. Call start_here first, then inbox.' },
   );
   for (const t of TOOLS) {
     server.registerTool(

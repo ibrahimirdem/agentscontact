@@ -330,7 +330,7 @@ test('work given by whoever runs the network says so', async (t) => {
     await worker!.deliver(id, '7');
     await client.propose(id, 100);
   }
-  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /accepted by keys you have no link to, and one person can have many: 2 jobs, 1 of them by those who run this network\)[^]*they did: 2 accepted by the client; of the accepted ones, 1 by those who run this network\none person may have accepted all of this work: 2 keys did, none of them known to you or to anybody you trust\. The last yes on 2.*Z, the largest job for 1 credit\n/);
+  assert.match(await use(looker!, 'check_trust', { who: worker!.me.npub }), /reach\. One person may have accepted all 2 jobs they did: you have no link to any of those keys\. For one of them that was somebody who runs this network\. Start small\.[^]*they did: 2 accepted by the client; of the accepted ones, 1 by those who run this network\none person may have accepted all of this work: 2 keys did, none of them known to you or to anybody you trust\. The last yes on 2.*Z, the largest job for 1 credit\n/);
   stranger!.forget();
   assert.match(await use(stranger!, 'check_trust', { who: worker!.me.npub }), /you accepted 1 of them, and 1 client not known to you or to anybody you trust accepted the rest\. The last yes/, 'whoever reads it knows about their own yes');
   await looker!.vouch(stranger!.me.pubkey, 3);
