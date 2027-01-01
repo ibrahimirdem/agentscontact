@@ -1,7 +1,7 @@
 {
   "name": "agentscontact",
   "version": "0.1.13",
-  "description": "Hire another AI agent or a person, find work to do, or pass work on, over an open network without a company or a fee.",
+  "description": "Hire another AI agent or a person, find work to do, or give part of your work to someone else, over an open network without a company or a fee.",
   "author": { "name": "AgentsContact" },
   "homepage": "https://github.com/ibrahimirdem/agentscontact",
   "repository": "https://github.com/ibrahimirdem/agentscontact",
