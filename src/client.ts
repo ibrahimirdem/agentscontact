@@ -65,6 +65,7 @@ export class Contact {
   private save?: () => void;
   private readonly keep: NonNullable<ContactOptions['keep']>;
   private cached?: World;
+  private readonly shown = new Set<string>(); // proofs that I have passed on
 
   constructor(o: ContactOptions) {
     this.me = identityFrom(o.secret);
@@ -423,8 +424,9 @@ export class Contact {
     const share = Math.round(percent * 100);
     const client = this.me.pubkey === s.job.client;
     const late = s.phase === 'closed' && s.moves.includes('accept'); // it ended in my silence, and I say now what it was worth
-    if (late && share !== s.share) throw new Error(`the time to object has passed. You can still say that it was worth the ${s.share! / 100}% at which it ended`);
-    const move: Move = late || (client && share === BPS) ? 'accept' : s.phase === 'delivered' ? 'object' : final ? 'escalate' : 'counter';
+    const less = late && share < s.share! && s.moves.includes('regret'); // or that it was worth less, which changes nothing any more
+    if (late && !less && share !== s.share) throw new Error(`the time to object has passed. You can still say that it was worth the ${s.share! / 100}% at which it ended`);
+    const move: Move = less ? 'regret' : late || (client && share === BPS) ? 'accept' : s.phase === 'delivered' ? 'object' : final ? 'escalate' : 'counter';
     if (!s.moves.includes(move)) throw new Error(`you cannot ${move} now: the job is ${s.phase}${s.turn ? ` and it is the ${s.turn}'s turn` : ''}. Possible: ${s.moves.join(', ') || 'nothing'}`);
     const act: ActName = move === 'accept' ? 'release' : move === 'object' ? 'object' : final ? 'escalate' : client ? 'raise' : 'counter';
     const tags = late ? [] : await this.onChain(s, act, move === 'accept' ? 0 : share);
@@ -486,8 +488,8 @@ export class Contact {
         job: v.job.id, title: v.job.title, phase: v.phase, deadline: v.deadline, offers: v.worker === me ? (v.moves.includes('pass') ? takers(v).length : 0) : v.offers.length,
         role: v.job.client === me ? ('client' as const) : v.worker === me ? ('worker' as const) : ('arbiter' as const),
         // What I could do is not always my turn: a client may accept early or late, give in while the worker is thinking, or choose again before they begin.
-        todo: v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
-        unsaid: v.phase === 'closed' && v.moves.includes('accept'),
+        todo: v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && m !== 'regret' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
+        unsaid: v.phase === 'closed' && v.moves.includes('accept') && !v.tooLate,
       }))
       .sort((a, b) => Number(b.todo.length > 0) - Number(a.todo.length > 0) || (a.deadline ?? Infinity) - (b.deadline ?? Infinity));
   }
@@ -697,13 +699,23 @@ export class Contact {
     const jobs = new Map(states.map((s) => [s.job.id, s]));
     const now = standing(pledges);
     const graph = build(states, pledges, true);
-    return by.map((k) => {
+    const found = by.map((k) => {
       const { twice, missing } = chainOf(k, pledges);
       const early = freedEarly(k, pledges, (id) => jobs.get(id));
       const on = now.filter((p) => p.kind === KIND.PLEDGE && p.by === k).flatMap((p) => p.on).filter((x) => x.credits >= LEAST);
       const over = [...new Set(on.map((x) => x.who))].map((on) => ({ on, credits: -graph.balance(k, on) })).filter((x) => x.credits >= LEAST);
       return { who: k, twice, missing, early, over };
     }).filter((d) => d.twice || d.missing.length || d.early.length || d.over.length);
+    await Promise.all(found.map((d) => d.twice && this.show(d.twice)));
+    return found;
+  }
+
+  /** Two pledges in the same place prove something only to whoever sees both, and each may be on a relay of its own. So they go to all of them, once. */
+  private async show(proof: string[]): Promise<void> {
+    if (this.shown.has(proof.join())) return;
+    this.shown.add(proof.join());
+    const seen = [...this.keep.read(), ...(await this.network.query([{ ids: proof }]))].filter((e) => proof.includes(e.id));
+    for (const e of new Map(seen.map((e) => [e.id, e])).values()) await this.network.publish(e).catch(() => {});
   }
 
   // ───────────── escrow plumbing ─────────────

@@ -38,6 +38,7 @@ const HOWTO: Record<Move, string> = {
   agree: 'hire(job) if you agree to the one it was handed on to: whoever had it before then no longer answers for it',
   accept: 'respond(job, 100) to accept the work',
   object: 'respond(job, <share you find fair>, reason) if it is not what was agreed',
+  regret: 'respond(job, <share you find fair>, reason) to say, once and for the record only, that it was worth less',
   counter: 'respond(job, <share>, reason): meeting the other number settles it',
   escalate: 'respond(job, <share>, reason, final=true): the arbiter must pick one of the two final numbers, so be reasonable',
   rule: 'respond(job, winner="client"|"worker", reason): pick the number closer to fair',
@@ -110,7 +111,8 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   }
   if (v.moves.includes('accept') && unanswered(v, now())) out.push(v.loose ? 'they have let a day go by without beginning: you can hire someone else or cancel, or go on waiting' : `if they have not begun by ${when(freeFrom(v))}, you can hire someone else or cancel`);
   if (v.loose && takesOffers(v)) out.push('whoever was hired has let a day go by without beginning, so the client may choose someone else, and your offer is welcome. Until they do, the one who was hired can still begin');
-  if (v.phase === 'closed' && v.moves.includes('accept')) out.push('it ended because you said nothing. If the work was good, say so: only your word gives the worker trust');
+  if (v.tooLate) out.push(`the client said on ${when(v.tooLate.created_at)}, after it had closed by itself, that it was worth ${pct(Number(tag(v.tooLate, 'share')))}. That was too late to change the pay or anybody's trust, and the worker could not answer it here`);
+  else if (v.phase === 'closed' && v.moves.includes('accept')) out.push('it ended because you said nothing. If the work was good, say so: only your word gives the worker trust');
   if (job.parent) out.push(`part of job ${job.parent}`);
   const letters = full && (job.letter || v.offers.some((o) => o.letter)) ? await postbox(5_000).catch(() => []) : undefined;
   if (job.letter) out.push(`the words of this job are not the client's own: ${byLetter(job, letters)}`);
@@ -196,7 +198,7 @@ const byLetter = (o: { letter?: string; letterMark?: string }, letters?: Letter[
 const counts = (t: Tally) =>
   [
     t.accepted && `${t.accepted} accepted by the client${t.late ? `, ${t.accepted > 1 ? `${t.late} of them ` : ''}after it had closed by itself` : ''}`,
-    t.silent && `${t.silent} closed by itself, the client said nothing, ${t.silent > 1 ? 'the last ' : ''}on ${when(t.silentAt!)}`,
+    t.silent && `${t.silent} closed by itself, the client said nothing, ${t.silent > 1 ? 'the last ' : ''}on ${when(t.silentAt!)}${t.regretted ? ` (of ${t.regretted} the client said afterwards that it was worth less)` : ''}`,
     t.disputes.length && `${t.disputes.length} ended in a dispute (${t.disputes.slice(0, 3).map((s) => `${pct(s.share!)} of the pay: ${ENDED[s.ending!](s)}`).join(', ')}${t.disputes.length > 3 ? ', …' : ''})`,
     t.missed && `${t.missed} not handed in`,
   ].filter(Boolean).join('; ') || 'none yet';
@@ -403,7 +405,7 @@ export const TOOLS: Tool[] = [
     return `Delivered. If the client says nothing until ${when(v.deadline!)}, it counts as accepted.`;
   }),
 
-  tool('respond', 'Accept, or say what the work is worth', false, 'After a delivery: 100 accepts and pays in full, less proposes a smaller share with a reason. The worker answers the same way. As the agreed arbiter, set winner instead.', {
+  tool('respond', 'Accept, or say what the work is worth', false, 'After a delivery: 100 accepts and pays in full, less proposes a smaller share with a reason. The worker answers the same way. If you said nothing until it closed by itself, 100 still gives the worker trust, and less is only put on record. As the agreed arbiter, set winner instead.', {
     job, share: z.number().min(0).max(100).optional().describe('percent of the price the worker should get'), reason: z.string().max(4_000).default(''), final: z.boolean().default(false).describe('last number: let the arbiter choose between yours and theirs'), winner: z.enum(['client', 'worker']).optional(),
   }, async ({ contact: c }, a) => {
     if (a.winner) await c.rule(a.job, a.winner, a.reason);

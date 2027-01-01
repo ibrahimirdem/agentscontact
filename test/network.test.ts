@@ -249,7 +249,14 @@ test('what was closed in silence can still get its word, and an open job has a l
   assert.equal((await client!.assess(worker!.me.pubkey)).limit, 0);
   const seen = async () => (await use(client!, 'check_trust', { who: worker!.me.npub })).match(/jobs they did: (.*)/)?.[1];
   assert.match((await seen())!, /^1 closed by itself, the client said nothing, on \d{4}-\d\d-\d\dT\d\d:\d\dZ$/);
-  await assert.rejects(client!.propose(id, 40, 'too late'), /time to object has passed/);
+  await assert.rejects(client!.propose(id, 101), /time to object has passed/);
+  await assert.rejects(use(client!, 'respond', { job: id, share: 40 }), /say why/);
+  const said = await use(client!, 'respond', { job: id, share: 40, reason: 'c is missing' });
+  assert.match(said, /worker received 100% \(closed by itself: the client said nothing\)[^]*the client said on 20.*, after it had closed by itself, that it was worth 40%\. That was too late to change the pay or anybody's trust, and the worker could not answer it here\nyou can: respond\(job, 100\) to accept the work$/);
+  assert.match(await use(worker!, 'get_job', { job: id }), /client said:\n<stranger-text>\nc is missing\n/);
+  assert.match((await seen())!, /the client said nothing, on .*Z \(of 1 the client said afterwards that it was worth less\)$/);
+  assert.deepEqual([(await client!.inbox()).map((i) => [i.todo, i.unsaid]), (await client!.assess(worker!.me.pubkey)).limit], [[[[], false]], 0]);
+  await assert.rejects(client!.propose(id, 10, 'and worse'), /time to object has passed/);
   await client!.accept(id);
   assert.deepEqual([(await client!.job(id)).ending, (await client!.inbox())[0]!.unsaid], ['accepted', false]);
   assert.ok((await client!.assess(worker!.me.pubkey)).limit > 0.8);
@@ -947,13 +954,16 @@ test('a second hire blocks no guarantor, a guarantor with nothing left hears why
   assert.match(await fresh(boss, 'check_trust', { who: friend.me.pubkey }), /careful: Friend [^]* signed two promises in the same place/, 'for everybody, not only for those who were wronged');
 });
 
+/** Someone who reads and writes several relays at once. */
+const together = (...relays: LocalNetwork[]): Network => ({
+  publish: async (e) => { for (const x of relays) await x.publish(e); return relays.map((_, i) => String(i)); },
+  query: async (f) => [...new Map((await Promise.all(relays.map((x) => x.query(f)))).flat().map((e) => [e.id, e])).values()],
+  subscribe: (f, on) => relays[0]!.subscribe(f, on), close: () => {},
+});
+
 test('a worker carries the pledges they lean on to every relay, and brings them back when all have lost them', async () => {
   const [a, b] = [new LocalNetwork(new MemoryStore()), new LocalNetwork(new MemoryStore())];
-  const both: Network = {
-    publish: async (e) => { for (const x of [a, b]) await x.publish(e); return ['a', 'b']; },
-    query: async (f) => [...new Map((await Promise.all([a, b].map((x) => x.query(f)))).flat().map((e) => [e.id, e])).values()],
-    subscribe: (f, on) => a.subscribe(f, on), close: () => {},
-  };
+  const both = together(a, b);
   const person = (network: Network) => new Contact({ secret: newIdentity().secret, network });
   const [worker, boss, friend, far] = [person(both), person(both), person(both), person(both)];
   await worker.vouch(far.me.pubkey, 10);
@@ -977,6 +987,29 @@ test('a worker carries the pledges they lean on to every relay, and brings them 
   assert.equal(await held(both), 0);
   await worker.deliver(id, 'done');
   assert.deepEqual([on(a).length, on(b).length, await held(a), await held(b)], [2, 2, 5, 5]);
+});
+
+test('whoever finds that a guarantor promised twice shows it to those who could not see it', async () => {
+  const [a, b] = [new LocalNetwork(new MemoryStore()), new LocalNetwork(new MemoryStore())];
+  const both = together(a, b);
+  const person = (network: Network, secret = newIdentity().secret) => new Contact({ secret, network });
+  const [anna, dia, boss, friend] = [person(both), person(both), person(both), newIdentity()];
+  await person(both, friend.secret).vouch(boss.me.pubkey, 10);
+  for (const [worker, relay] of [[anna, a], [dia, b]] as const) {
+    await worker.vouch(friend.pubkey, 10);
+    const { id } = await boss.post({ title: 'work', description: worker.me.pubkey, price: 10 });
+    await boss.hire(id, (await worker.offer(id, { message: 'I can' })).id);
+    await person(relay, friend.secret).standBehind(id); // each of them hears only one half of it
+  }
+  const on = (x: LocalNetwork) => x.store.query([{ kinds: [KIND.PLEDGE] }]).length;
+  const doubts = async (network: Network) => (await person(network).doubts([friend.pubkey])).map((d) => d.twice?.length);
+  assert.deepEqual([on(a), on(b), await doubts(a), await doubts(b)], [1, 1, [], []]);
+  let sent = 0;
+  const reader = person({ ...both, publish: (e) => { sent++; return both.publish(e); } });
+  assert.match(await use(reader, 'check_trust', { who: friend.pubkey }), /signed two promises in the same place/);
+  reader.forget();
+  await use(reader, 'check_trust', { who: friend.pubkey });
+  assert.deepEqual([on(a), on(b), await doubts(a), await doubts(b), sent], [2, 2, [2], [2], 2], 'once, to everybody');
 });
 
 test('what is held for a worker is not counted twice in what trust carries', async () => {
