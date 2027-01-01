@@ -204,8 +204,11 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   assert.match(await use(second, 'get_job', { job: early }), /The client agreed to you, so once you begin, nobody else answers for it/);
   const never = await again('Count the pages');
   await second.start(never);
+  assert.match(await read(client, 'inbox'), /^no job is waiting for your answer, but there is something to look at\ngiven to someone else by whoever you hired\.[^\n]*it stays so if you say nothing[^\n]*\n- Count the pages \([0-9a-f]+\): from First \([^)]*\) to Second \([^)]*\)\n(?!-)/, 'only the one that they have not agreed to');
   clock += 2 * 86_400;
   assert.match(await use(client, 'get_job', { job: never }), /You did not agree to who did it, so if it went wrong, that counts against them too/);
+  assert.match(await use(client, 'check_trust', { who: first.me.pubkey }), /jobs they did: 2 not handed in; 1 of these they had given to someone else by then, and still answered for\n/);
+  assert.doesNotMatch(await use(client, 'check_trust', { who: second.me.pubkey }), /still answered for/);
 });
 
 test('a job waits for me only when it is my turn', async () => {
@@ -254,7 +257,7 @@ test('what was closed in silence can still get its word, and an open job has a l
   const said = await use(client!, 'respond', { job: id, share: 40, reason: 'c is missing' });
   assert.match(said, /worker received 100% \(closed by itself: the client said nothing\)[^]*the client said on 20.*, after it had closed by itself, that it was worth 40%\. That was too late to change the pay or anybody's trust, and the worker could not answer it here\nyou can: respond\(job, 100\) to accept the work$/);
   assert.match(await use(worker!, 'get_job', { job: id }), /client said:\n<stranger-text>\nc is missing\n/);
-  assert.match((await seen())!, /the client said nothing, on .*Z \(of 1 the client said afterwards that it was worth less\)$/);
+  assert.match((await seen())!, /the client said nothing in time, on .*Z \(of 1 the client said afterwards that it was worth less\)$/);
   assert.deepEqual([(await client!.inbox()).map((i) => [i.todo, i.unsaid]), (await client!.assess(worker!.me.pubkey)).limit], [[[[], false]], 0]);
   await assert.rejects(client!.propose(id, 10, 'and worse'), /time to object has passed/);
   await client!.accept(id);

@@ -224,7 +224,7 @@ const asked = (i: InboxItem) => (i.phase === 'open' ? T.todo.hire(i.offers) : i.
 const inboxRow = (i: InboxItem) => {
   const mine = i.todo.length > 0;
   const until = i.deadline ? T.until(day(i.deadline)) : '';
-  return `<button class="row flat${mine ? ' ask' : ''}" data-act="open" data-arg="${i.job}"><strong>${esc(i.title)}</strong><span class="${mine ? 'cue' : 'pay'}">${mine ? T.openIt : T.phase[i.phase as keyof typeof T.phase]}</span><span class="sub">${mine ? `${asked(i)}${until ? ` (${until})` : ''}` : i.unsaid ? T.todo.late : until}</span></button>`;
+  return `<button class="row flat${mine ? ' ask' : ''}" data-act="open" data-arg="${i.job}"><strong>${esc(i.title)}</strong><span class="${mine ? 'cue' : 'pay'}">${mine ? T.openIt : T.phase[i.phase as keyof typeof T.phase]}</span><span class="sub">${mine ? `${asked(i)}${until ? ` (${until})` : ''}` : i.unsaid ? T.todo.late : i.handed ? T.todo.handed(esc(nameOf(i.handed.to))) : until}</span></button>`;
 };
 function turnScreen() {
   const todo = S.inbox.filter((i) => i.todo.length), rest = S.inbox.filter((i) => !i.todo.length), gone = S.inbox.filter((i) => i.gone.length), hid = S.inbox.filter((i) => i.hid);
@@ -273,7 +273,7 @@ async function refresh() {
       S.parts = await me.children(id);
       if (S.open === id) S.view = v;
     }
-    if (S.tab === 'turn') { S.mail = (await me.messages()).filter((m) => m.from !== me.me.pubkey); await know([...S.mail.map((m) => m.from), ...S.inbox.map((i) => i.hid?.by), S.to]); }
+    if (S.tab === 'turn') { S.mail = (await me.messages()).filter((m) => m.from !== me.me.pubkey); await know([...S.mail.map((m) => m.from), ...S.inbox.flatMap((i) => [i.hid?.by, i.handed?.to]), S.to]); }
     if (S.tab === 'people') { S.people = await me.findWorkers({ limit: 200 }); for (const p of S.people) names.set(p.pubkey, p); }
     if (S.tab === 'me') { await know([me.me.pubkey]); S.mine = await me.assess(me.me.pubkey); }
     S.offline = false;

@@ -124,8 +124,8 @@ test('an objection cannot be left out between the hire and a later yes', () => {
 test('an answer that came too late and two answers to the same message are shown', () => {
   const { job, delivery, all } = delivered();
   const late = say(client, job, KIND.PROPOSAL, 5 * DAY, share(50), { prev: delivery });
-  assert.match(tellReceipt(check(job, [...all, late])), /client said it is worth 50%\n[^]*signed only after the job had closed by itself that it was worth 50% of the price\. That is no yes/);
-  assert.match(tellReceipt(check(job, [...all, late, say(client, job, KIND.PROPOSAL, 6 * DAY, share(100), { prev: late })])), /worth 100% of the price, after the job had closed by itself\./);
+  assert.match(tellReceipt(check(job, [...all, late])), /client said it is worth 50%, after the job had closed by itself\n[^]*signed only after the job had closed by itself that it was worth 50% of the price\. That is no yes/);
+  assert.match(tellReceipt(check(job, [...all, late, say(client, job, KIND.PROPOSAL, 6 * DAY, share(100), { prev: late })])), /worth 50%, after the job had closed by itself\n[^\n]*worth 100%, after the job had closed by itself\n[^]*worth 100% of the price, after the job had closed by itself\./);
   const [no, yes] = [say(client, job, KIND.PROPOSAL, 200, share(30), { prev: delivery }), say(client, job, KIND.PROPOSAL, 210, share(100), { prev: delivery })];
   assert.match(tellReceipt(check(job, [...all, no, yes])), /client said it is worth 30% \(does not count: they signed something else in answer to the same message, and that counts\)\n[^]*WARNING: client signed two different answers/);
 

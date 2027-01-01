@@ -25,7 +25,7 @@ export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority
 /** Anybody may offer to do it: nobody has it, or whoever was hired let their day go by, so that the client may choose again. */
 export const takesOffers = (v: Pick<JobView, 'phase' | 'loose' | 'moves'>) => v.phase === 'open' || (!!v.loose && v.moves.includes('offer'));
 export type Unseen = { by: string; at: number; what: 'a start' | 'an answer' | 'a yes to your offer' };
-export type InboxItem = { job: string; client: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter' | 'bidder'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean; gone: Event[]; hid?: Unseen }; // offers: to do it, or for its worker, to take it over. unsaid: it ended because I, the client, said nothing. gone: messages of others that the relays no longer give, or will not for long. hid: the other side had something deleted that I never saw
+export type InboxItem = { job: string; client: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter' | 'bidder'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean; gone: Event[]; hid?: Unseen; handed?: { by: string[]; to: string } }; // offers: to do it, or for its worker, to take it over. unsaid: it ended because I, the client, said nothing. gone: messages of others that the relays no longer give, or will not for long. hid: the other side had something deleted that I never saw. handed: whoever I hired gave it to someone else, and I have not said whether I agree
 export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
 export type News = { what: 'job'; job: JobView } | { what: 'thread'; job: JobView; event: Event } | { what: 'message'; from: string; about?: string };
 
@@ -560,6 +560,7 @@ export class Contact {
         todo: v.phase === 'open' && v.job.client !== me ? [] : v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && m !== 'regret' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
         unsaid: v.phase === 'closed' && v.moves.includes('accept') && !v.tooLate,
         gone: (gone.get(v.job.id) ?? []).map((x) => x.event), hid: hid.get(v.job.id),
+        handed: v.moves.includes('agree') ? { by: [...new Set((v.next ?? v).passed.filter((p) => !p.agreed).map((p) => p.who))], to: (v.next ?? v).worker! } : undefined,
       }))
       .sort((a, b) => Number(b.todo.length > 0) - Number(a.todo.length > 0) || (a.deadline ?? Infinity) - (b.deadline ?? Infinity));
   }
@@ -812,7 +813,7 @@ export class Contact {
     return this.cached;
   }
 
-  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; yesFrom: number; ownYes: number; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
+  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; handedOn: number; yesFrom: number; ownYes: number; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
     const { graph, states } = await this.world([who]);
     const running = states.filter((s) => s.job.client === who && s.job.id !== except && s.worker && s.phase !== 'closed' && s.job.rail.name === 'credit');
     return {
@@ -820,6 +821,7 @@ export class Contact {
       creditLine: graph.creditLine(this.me.pubkey, who),
       balance: creditBalance(states, who),
       done: tally(states.filter((s) => countsFor(s, who))),
+      handedOn: states.filter((s) => countsFor(s, who) && s.worker !== who).length, // of those that were not paid in full, the ones that somebody else had by then
       yesFrom: new Set(states.filter((s) => countsFor(s, who) && tally([s]).accepted).map((s) => s.job.client)).size, // keys
       ownYes: tally(states.filter((s) => countsFor(s, who) && ours(s.job.client))).accepted, // of those, the word of whoever runs this network
       given: tally(states.filter((s) => s.job.client === who)),

@@ -230,7 +230,7 @@ const byLetter = (o: { letter?: string; letterMark?: string }, letters?: Letter[
 const counts = (t: Tally) =>
   [
     t.accepted && `${t.accepted} accepted by the client${t.late ? `, ${t.accepted > 1 ? `${t.late} of them ` : ''}after it had closed by itself` : ''}`,
-    t.silent && `${t.silent} closed by itself, the client said nothing, ${t.silent > 1 ? 'the last ' : ''}on ${when(t.silentAt!)}${t.regretted ? ` (of ${t.regretted} the client said afterwards that it was worth less)` : ''}`,
+    t.silent && `${t.silent} closed by itself, the client said nothing${t.regretted ? ' in time' : ''}, ${t.silent > 1 ? 'the last ' : ''}on ${when(t.silentAt!)}${t.regretted ? ` (of ${t.regretted} the client said afterwards that it was worth less)` : ''}`,
     t.disputes.length && `${t.disputes.length} ended in a dispute (${t.disputes.slice(0, 3).map((s) => `${pct(s.share!)} of the pay: ${ENDED[s.ending!](s)}`).join(', ')}${t.disputes.length > 3 ? ', …' : ''})`,
     t.missed && `${t.missed} not handed in`,
   ].filter(Boolean).join('; ') || 'none yet';
@@ -399,6 +399,7 @@ export function tellReceipt({ state: s, lines, strangers, rest, gaps, unoffered,
     : late ? 'The client signed an answer that does not count by the rules. This file holds no yes.'
     : 'No answer of the client is in this file. That is not a yes: they may have said nothing, or whoever gave you the file left out what they said.';
   // Each of them with its reason: a bare "does not count" is what gets lost when somebody sums this up.
+  const afterwards = (e: Event) => !!(s.late || s.tooLate) && e.kind === KIND.PROPOSAL && e.pubkey === job.client && e.created_at > s.endedAt!;
   const why = (e: Event, lost?: 'offer' | 'message') =>
     lost ? `it names ${lost === 'offer' ? 'an offer' : 'a message'} that is not in this file`
     : unhired ? 'the hire before it is not in this file'
@@ -411,7 +412,7 @@ export function tellReceipt({ state: s, lines, strangers, rest, gaps, unoffered,
   return [
     `job ${job.id} "${line(job.title)}", ${n(s.price)} ${line(job.currency)}${unoffered ? ' as it was posted' : ''}`,
     ...people.map((k) => `${role(k)}: ${line(k)}${ours(k) ? ` (${ours(k)})` : ''}`), '',
-    ...lines.map(({ event: e, counts, lost }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${counts ? '' : ` (does not count: ${why(e, lost)})`}`), '',
+    ...lines.map(({ event: e, counts, lost }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${afterwards(e) ? ', after the job had closed by itself' : ''}${counts ? '' : ` (does not count: ${why(e, lost)})`}`), '',
     ...(result ? [job.sealed ? 'The result is sealed: only the client and the worker can read it.' : `handed in:\n${quote(result.content, 1_000)}`] : []),
     said,
     ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [paid ? 'The worker signed that the payment arrived.' : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
@@ -551,7 +552,8 @@ export const TOOLS: Tool[] = [
     }
     const [items, mail] = await Promise.all([c.inbox(), c.messages(10)]);
     const hid = await hidden(c, items);
-    const name = await names(c, mail.map((m) => m.from));
+    const handed = items.filter((i) => i.handed);
+    const name = await names(c, [...mail.map((m) => m.from), ...handed.flatMap((i) => [...i.handed!.by, i.handed!.to])]);
     const todo = items.filter((i) => i.todo.length);
     // The day an agent learns that it was hired is the day to say so, before it does the work.
     const thin = new Map(await Promise.all(todo.filter((i) => i.role === 'worker' && i.phase === 'hired').map(async (i) => [i.job, await uncovered(c, await c.job(i.job))] as const)));
@@ -559,11 +561,12 @@ export const TOOLS: Tool[] = [
     const gone = items.filter((i) => i.gone.length);
     const rest = items.filter((i) => !i.todo.length && !['closed', 'cancelled', 'expired'].includes(i.phase));
     return [
-      todo.length ? 'waiting for you:' : unsaid.length || gone.length || hid.length ? 'no job is waiting for your answer, but there is something to look at' : 'nothing is waiting for you',
+      todo.length ? 'waiting for you:' : unsaid.length || gone.length || hid.length || handed.length ? 'no job is waiting for your answer, but there is something to look at' : 'nothing is waiting for you',
       ...todo.map((i) => `- ${i.title} (${i.job}), ${i.phase}, you are the ${i.role}${i.deadline ? `, until ${when(i.deadline)}` : ''}: ${i.todo.map((m) => HOWTO[m]).join('; ')}${i.role === 'worker' && i.offers ? `. ${i.offers === 1 ? 'Someone offers' : `${i.offers} offer`} to take it over, see get_job(job)` : ''}${thin.get(i.job) ? `\n  ${thin.get(i.job)}` : ''}`),
       ...(unsaid.length ? ['ended because you said nothing. Was the work good? Then say so, only your word gives the worker trust:', ...unsaid.map((i) => `- ${i.title} (${i.job})`)] : []),
       ...(gone.length ? ['the relays no longer have all that was signed here, or its author asked them to delete it. It is on your record too, so put it back with restore():', ...gone.slice(0, 5).map((i) => `- ${i.title} (${i.job}), ${pieces(i.gone, i.client)}`), ...(gone.length > 5 ? [`- and ${gone.length - 5} more jobs`] : [])] : []),
       ...hid,
+      ...(handed.length ? ['given to someone else by whoever you hired. If it goes wrong, that counts against all of them, and it stays so if you say nothing. Only the new one shall answer for it? Then say so with hire(job):', ...handed.map((i) => `- ${i.title} (${i.job}): from ${i.handed!.by.map(name).join(' and ')} to ${name(i.handed!.to)}`)] : []),
       ...(rest.length ? ['waiting for others:', ...rest.map((i) => `- ${i.title} (${i.job}), ${i.phase}`)] : []),
       ...(mail.length ? ['messages:', ...mail.map((m) => letter(name(m.from), m, 1_500))] : []),
     ].join('\n');
@@ -600,7 +603,7 @@ export const TOOLS: Tool[] = [
     const [t, by, doubts] = [await c.assess(key), await c.acceptedBy(key), await c.doubts([key])];
     const mine = key === c.me.pubkey; // nobody has a limit for themselves
     const name = await names(c, [key, ...doubts.flatMap((d) => d.over.map((x) => x.on))]);
-    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${mine ? 'this is your own key: how far others trust you depends on whom they know. What anybody can count is this' : `${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits`}\njobs they did: ${counts(t.done)}${t.ownYes ? `; of the accepted ones, ${t.ownYes} by those who run this network` : ''}\n${by.clients ? `${clients(by, mine)}\n` : ''}jobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}${mine ? '' : `\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`}\n${counted()}`;
+    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${mine ? 'this is your own key: how far others trust you depends on whom they know. What anybody can count is this' : `${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits`}\njobs they did: ${counts(t.done)}${t.handedOn ? `; ${t.handedOn} of these they had given to someone else by then, and still answered for` : ''}${t.ownYes ? `; of the accepted ones, ${t.ownYes} by those who run this network` : ''}\n${by.clients ? `${clients(by, mine)}\n` : ''}jobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}${mine ? '' : `\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`}\n${counted()}`;
   }),
 
   tool('show_record', 'What a key has signed', true, 'Everything that you, or someone else, signed on this network, newest first. Show it to your owner when they want to know what you did in their name.', { who: who.optional().describe('leave out for yourself'), limit: z.number().int().min(1).max(200).default(30) }, async ({ contact: c }, a) => {
