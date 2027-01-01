@@ -76,6 +76,7 @@ test('without the offer a yes shows what the client says about the work, and not
     assert.match(said, /as it was posted\n[^]*handed in:[^]*the offer that it takes is not in this file\. So it does not show what was agreed[^]*signed 100% of the price\. That is what they say about the work, and no proof of the terms/);
     assert.doesNotMatch(said, /is worth 100%\.|anybody was hired|an answer about the work/);
     assert.match(said, /client hired someone \(does not count: it names an offer that is not in this file\)\n/);
+    assert.match(said, /worker handed in \(does not count: without that offer, nobody was hired by the rules\)\n/);
   }
   assert.doesNotMatch(tellReceipt(readReceipt(writeReceipt(receipt(job, all).filter((e) => e.kind !== KIND.OFFER)))[0]!), /also signed/);
   const noise = say(other, job, KIND.DELIVERY, 90, [], { prev: all[1]! });
@@ -126,7 +127,13 @@ test('an answer that came too late and two answers to the same message are shown
   assert.match(tellReceipt(check(job, [...all, late])), /client said it is worth 50%\n[^]*signed only after the job had closed by itself that it was worth 50% of the price\. That is no yes/);
   assert.match(tellReceipt(check(job, [...all, late, say(client, job, KIND.PROPOSAL, 6 * DAY, share(100), { prev: late })])), /worth 100% of the price, after the job had closed by itself\./);
   const [no, yes] = [say(client, job, KIND.PROPOSAL, 200, share(30), { prev: delivery }), say(client, job, KIND.PROPOSAL, 210, share(100), { prev: delivery })];
-  assert.match(tellReceipt(check(job, [...all, no, yes])), /WARNING: client signed two different answers/);
+  assert.match(tellReceipt(check(job, [...all, no, yes])), /client said it is worth 30% \(does not count: they signed something else in answer to the same message, and that counts\)\n[^]*WARNING: client signed two different answers/);
+
+  // A bare "does not count" is lost when somebody sums the file up, so each of them has its reason.
+  const after = say(client, job, KIND.PROPOSAL, 300, share(20), { prev: yes });
+  assert.match(tellReceipt(check(job, [...all, yes, after])), /client said it is worth 20% \(does not count: the job was over by then\)\n/);
+  const rushed = say(worker, job, KIND.PROPOSAL, 150, share(100), { prev: delivery });
+  assert.match(tellReceipt(check(job, [...all, rushed, yes])), /worker said it is worth 100% \(does not count: by the rules, they could not say this at that point\)\n/);
 });
 
 test('a job that was handed on keeps everybody who had it, and pledges stay out', () => {

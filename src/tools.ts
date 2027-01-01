@@ -391,12 +391,20 @@ export function tellReceipt({ state: s, lines, strangers, rest, gaps, unoffered,
     : s.tooLate ? `The client signed only after the job had closed by itself that it was worth ${pct(Number(tag(s.tooLate, 'share')))} of the price. That is no yes, and the worker could not answer it.`
     : late ? 'The client signed an answer that does not count by the rules. This file holds no yes.'
     : 'No answer of the client is in this file. That is not a yes: they may have said nothing, or whoever gave you the file left out what they said.';
+  // Each of them with its reason: a bare "does not count" is what gets lost when somebody sums this up.
+  const why = (e: Event, lost?: 'offer' | 'message') =>
+    lost ? `it names ${lost === 'offer' ? 'an offer' : 'a message'} that is not in this file`
+    : unhired ? 'the hire before it is not in this file'
+    : unoffered ? 'without that offer, nobody was hired by the rules'
+    : s.history.some((h) => h.pubkey === e.pubkey && ref(h, 'prev') && ref(h, 'prev') === ref(e, 'prev')) ? 'they signed something else in answer to the same message, and that counts'
+    : s.endedAt !== undefined && e.created_at > s.endedAt ? 'the job was over by then'
+    : 'by the rules, they could not say this at that point';
   const r = job.rail;
   const yes = s.ending === 'accepted' || s.ending === 'agreed' || s.ending === 'ruled';
   return [
     `job ${job.id} "${line(job.title)}", ${n(s.price)} ${line(job.currency)}${unoffered ? ' as it was posted' : ''}`,
     ...people.map((k) => `${role(k)}: ${line(k)}${ours(k) ? ` (${ours(k)})` : ''}`), '',
-    ...lines.map(({ event: e, counts, lost }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${counts ? '' : ` (does not count${lost ? `: it names ${lost === 'offer' ? 'an offer' : 'a message'} that is not in this file` : unhired ? ': the hire before it is not in this file' : ''})`}`), '',
+    ...lines.map(({ event: e, counts, lost }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${counts ? '' : ` (does not count: ${why(e, lost)})`}`), '',
     ...(result ? [job.sealed ? 'The result is sealed: only the client and the worker can read it.' : `handed in:\n${quote(result.content, 1_000)}`] : []),
     said,
     ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [paid ? 'The worker signed that the payment arrived.' : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
