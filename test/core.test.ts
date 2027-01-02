@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { finalizeEvent } from 'nostr-tools/pure';
 import { privateKeyToAccount } from 'viem/accounts';
 import { addressOf, identityFrom, newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
-import { countsFor, freeFrom, movesFor, reduce, seenBy, takers, tally, type JobState } from '../src/core/lifecycle.ts';
+import { callOf, countsFor, freeFrom, movesFor, reduce, seenBy, takers, tally, type JobState } from '../src/core/lifecycle.ts';
 import { jobTemplate, KIND, parseJob, profileTemplate, threadTemplate, type Event, type Job, type JobDraft } from '../src/core/protocol.ts';
 import { pulse } from '../src/core/pulse.ts';
 import { screen } from '../src/core/safety.ts';
@@ -320,14 +320,70 @@ test('handing a job on is no way out of the blame for it', () => {
   assert.deepEqual([worker, other].map((x) => g.assess(client.pubkey, x.pubkey).limit), [5, 5]);
 });
 
+test('whoever the money came to can sign it when it comes, and nobody else can', () => {
+  const job = post({ passable: true, rail: { name: 'direct', how: 'by hand' }, price: 500, currency: 'TRY', within: 10 * DAY });
+  const offer = say(worker, job, KIND.OFFER, 10);
+  const hire = say(client, job, KIND.HIRE, 20, [], { offer });
+  const start = say(worker, job, KIND.START, 30, [], { prev: hire });
+  const got = (who: typeof client, at: number, prev: Event) => say(who, job, KIND.END, at, [['reason', 'received']], { prev });
+  const early = got(worker, 40, hire);
+  const second = say(other, job, KIND.OFFER, 50);
+  const pass = say(worker, job, KIND.PASS, 60, [], { prev: hire, offer: second });
+  const begun = say(other, job, KIND.START, 70, [], { prev: pass });
+  const delivery = say(other, job, KIND.DELIVERY, 100, [], { prev: pass });
+  const yes = say(client, job, KIND.PROPOSAL, 200, share(100), { prev: delivery });
+  const first = [offer, hire, start];
+  const all = [...first, second, pass, begun, delivery, yes];
+  const at = (events: Event[], t: number) => reduce(job, events, T0 + t);
+  const o = { at: T0 + 30 * DAY, rates: { TRY: 0.01 } };
+  const client2 = (s: JobState) => evidenceFrom(s, o).filter((e) => e.to === client.pubkey).map((e) => [e.from, e.good, e.bad]);
+
+  assert.ok(!movesFor(at([offer, hire], 25), worker.pubkey).includes('confirm_payment'), 'first they begin');
+  assert.ok(movesFor(at(first, 35), worker.pubkey).includes('confirm_payment'));
+  assert.ok(!movesFor(reduce(delivered().job, delivered().all, T0 + 150), worker.pubkey).includes('confirm_payment'), 'nobody pays credits');
+  const paid = at([...first, early], 45);
+  assert.deepEqual([paid.paid, paid.received.length, paid.phase, paid.head, movesFor(paid, worker.pubkey)], [true, 1, 'hired', hire.id, ['deliver', 'pass', 'quit']], 'it stands beside the chain');
+  assert.equal(at([...first, early], 39).received.length, 0, 'not before its time');
+
+  // Handed on: the word of the first one says where the money is, and nothing about what the client still owes to the second one.
+  const over = at([...all, early], 300);
+  assert.deepEqual([over.paid, over.received.map((e) => e.pubkey), over.phase, over.share], [false, [worker.pubkey], 'closed', 10_000]);
+  assert.deepEqual(client2(over), [[other.pubkey, 0, 5]], 'or a key of their own could be hired first, hand it on, and sign for the client');
+  assert.ok(movesFor(at([...all.slice(0, -2), early], 90), other.pubkey).includes('confirm_payment'));
+  const both = at([...all, early, got(other, 80, pass)], 300);
+  assert.deepEqual([both.paid, both.received.length, client2(both), movesFor(both, other.pubkey)], [true, 2, [[other.pubkey, 5, 0]], []], 'said early, it need not be said again');
+  assert.ok(movesFor(at(all, 300), worker.pubkey).includes('confirm_payment'), 'also later, by whoever does not have the job any more');
+  const after = say(other, job, KIND.END, 250, [['reason', 'paid']], { prev: yes });
+  assert.deepEqual([at([...all, early, after], 300).paid, at([...all, early, after], 300).received], [true, [early, after]]);
+  const behind = at([...all, got(other, 80, pass), got(worker, 220, hire)], 300);
+  assert.deepEqual([behind.paid, behind.received.at(-1)!.pubkey], [true, other.pubkey], 'a later word of the first one takes nothing from the second one');
+  const third = say(worker, job, KIND.OFFER, 82);
+  const again = say(other, job, KIND.PASS, 84, [], { prev: pass, offer: third });
+  const round = [...first, early, second, pass, begun, got(other, 80, pass), third, again, say(worker, job, KIND.START, 86, [], { prev: again })];
+  assert.deepEqual([at(round, 90).paid, at(round, 90).received.at(-1)!.pubkey, movesFor(at(round, 90), worker.pubkey).includes('confirm_payment')], [false, other.pubkey, true], 'it came back to the first one without the money');
+  assert.equal(at([...round, got(worker, 88, again)], 90).paid, true);
+  assert.equal(at([offer, hire, got(worker, 22, hire)], 25).received.length, 0);
+  const asked = [...first, early, second, pass];
+  assert.deepEqual([at([...asked, got(other, 65, pass)], 66).received, at([...asked, got(other, 65, pass)], 66).paid], [[early], true], 'whoever has not begun signs for nothing');
+  assert.equal(at(asked, 66).next!.paid, false);
+
+  // Only those who had the job, each in their own name, and once.
+  const none = [got(other, 80, hire), got(worker, 80, pass), got(client, 80, hire), got(judge, 80, hire), got(worker, 15, hire)];
+  assert.equal(at([...all, ...none], 300).received.length, 0);
+  assert.deepEqual(at([...all, early, got(worker, 41, hire)], 300).received, [early]);
+  const unpaid = delivered();
+  assert.equal(reduce(unpaid.job, [...unpaid.all, say(worker, unpaid.job, KIND.END, 50, [['reason', 'received']], { prev: unpaid.hire })], T0 + 150).paid, false);
+});
+
 test('whatever the moves say can be done counts when it is done, and handing on never pays', () => {
   const people = [client, worker, other, judge];
   let seed = 7;
   const rnd = () => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647;
   const one = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)]!;
   let passes = 0;
+  let signed = 0; // that the money arrived, before the end
   for (let round = 0; round < 150; round++) {
-    const job = post({ within: DAY, price: 10, title: `Round ${round}` });
+    const job = post({ within: DAY, price: 10, title: `Round ${round}`, ...(round % 2 && { rail: { name: 'direct' as const, how: 'by hand' } }) });
     const events: Event[] = [];
     let at = 1;
     let agreed = false;
@@ -354,8 +410,10 @@ test('whatever the moves say can be done counts when it is done, and handing on 
         : move === 'object' || move === 'regret' ? pay(Math.floor(rnd() * 9_000))
         : move === 'counter' ? pay(who === client ? Math.min(10_000, s.clientOffer! + 100 + Math.floor(rnd() * 4_000)) : Math.max(0, s.workerAsk! - 100 - Math.floor(rnd() * 4_000)))
         : move === 'accept' ? pay(s.phase === 'closed' ? s.share! : 10_000)
-        : end(move === 'end_unresolved' ? 'unresolved' : move);
+        : move === 'confirm_payment' && !(s.phase === 'closed' && s.worker === who.pubkey) ? say(who, job, KIND.END, at, [['reason', 'received']], { prev: events.find((x) => x.id === callOf(mine, who.pubkey)) })
+        : end(move === 'end_unresolved' ? 'unresolved' : move === 'confirm_payment' ? 'paid' : move);
       if (!e) continue;
+      if (move === 'confirm_payment') signed++;
       if (move === 'pass') {
         passes++;
         const out = reduce(job, [...events, end('quit')], T0 + at);
@@ -365,7 +423,7 @@ test('whatever the moves say can be done counts when it is done, and handing on 
       events.push(e);
       const now = reduce(job, events, T0 + at);
       const seen = seenBy(now, who.pubkey);
-      const counted = move === 'offer' ? now.offers.some((o) => o.id === e.id) : move === 'start' ? seen.start?.id === e.id && seen.worker === who.pubkey : move === 'agree' ? (now.next ?? now).passed.every((p) => p.agreed) || now.call?.id === e.id : now.head === e.id;
+      const counted = move === 'offer' ? now.offers.some((o) => o.id === e.id) : move === 'start' ? seen.start?.id === e.id && seen.worker === who.pubkey : move === 'agree' ? (now.next ?? now).passed.every((p) => p.agreed) || now.call?.id === e.id : move === 'confirm_payment' ? now.received.at(-1) === e && !movesFor(now, who.pubkey).includes(move) : now.head === e.id;
       assert.ok(counted, `${move} at step ${i} of round ${round} did not count`);
       assert.deepEqual(now, reduce(job, [...events].reverse(), T0 + at), 'the order in which messages arrive changes nothing');
       if (now.phase === 'hired') {
@@ -379,7 +437,7 @@ test('whatever the moves say can be done counts when it is done, and handing on 
     const bad = new Map(evidenceFrom(last, { at: T0 + at + 40 * DAY, rates }).map((e) => [e.to, e.bad]));
     for (const p of last.passed) assert.ok(bad.get(p.who)! >= cheap.get(p.who)! - 1e-9, `round ${round}: handing it on cost ${bad.get(p.who)}, quitting would have cost ${cheap.get(p.who)}`);
   }
-  assert.ok(passes > 60, `only ${passes} jobs were handed on`);
+  assert.ok(passes > 60 && signed > 15, `only ${passes} jobs were handed on, and ${signed} payments signed for`);
 });
 
 test('contradicting yourself can only cost you', () => {

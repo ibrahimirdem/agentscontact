@@ -43,7 +43,7 @@ const HOWTO: Record<Move, string> = {
   counter: 'respond(job, <share>, reason): meeting the other number settles it',
   escalate: 'respond(job, <share>, reason, final=true): the arbiter must pick one of the two final numbers, so be reasonable',
   rule: 'respond(job, winner="client"|"worker", reason): pick the number closer to fair',
-  confirm_payment: 'end_job(job, "paid") when the money has arrived',
+  confirm_payment: 'end_job(job, "paid") once all of the money has arrived with you, also before the end',
   end_unresolved: 'end_job(job, "unresolved") to stop at the midpoint',
 };
 
@@ -90,9 +90,10 @@ export async function tell(c: Contact, x: News): Promise<string> {
   const { job, phase } = x.job;
   const who = x.what === 'job' ? job.client : x.event.pubkey;
   const name = (await names(c, [who]))(who);
+  const got = x.what === 'thread' && x.event.kind === KIND.END && ['paid', 'received'].includes(tag(x.event, 'reason') ?? '');
   const agreed = x.what === 'thread' && x.event.kind === KIND.HIRE && (x.job.next ?? x.job).call?.id === ref(x.event, 'prev');
   if (x.what === 'job') return `new job ${job.id} "${line(job.title)}", ${n(x.job.price)} ${job.currency}, skills: ${job.skills.join(', ') || '-'}, from ${name}`;
-  return `your job ${job.id} "${line(job.title)}": ${name} ${agreed ? 'agreed to the one it was handed on to' : DID[x.event.kind] ?? 'wrote'}. It is ${phase} now`;
+  return `your job ${job.id} "${line(job.title)}": ${name} ${agreed ? 'agreed to the one it was handed on to' : got ? 'signed that the money arrived with them' : DID[x.event.kind] ?? 'wrote'}. It is ${phase} now`;
 }
 
 const railText = (v: JobView) => {
@@ -108,7 +109,8 @@ const owned = (a: Authority) => (a.status === 'changed' || a.status === 'ended' 
 export async function describe(c: Contact, v: JobView, full = false): Promise<string> {
   const { job } = v;
   const { passed, worker: last } = v.next ?? v; // `last` is whoever was named last, also if they have not begun
-  const name = await names(c, [job.client, v.worker, last, ...passed.map((p) => p.who), ...v.offers.map((o) => o.worker)]);
+  const got = v.received.at(-1); // who has the money, as far as anybody signed it
+  const name = await names(c, [job.client, v.worker, last, got?.pubkey, ...passed.map((p) => p.who), ...v.offers.map((o) => o.worker)]);
   const owner = owned(v.authority);
   const out = [
     `job ${job.id}`,
@@ -123,6 +125,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   if (job.expires && v.phase === 'open') out.push(`offers until ${when(job.expires)}`);
   if (v.worker) out.push(`worker: ${name(v.worker)}${v.phase !== 'hired' || job.rail.name === 'escrow' ? '' : v.startedAt ? `, began ${when(v.startedAt)}` : ', has not said yet that they begin'}`);
   const [mine, given] = [v.worker === c.me.pubkey, job.client === c.me.pubkey];
+  const first = v.moves.includes('agree') ? ', so settle that before you agree' : v.from && mine && unanswered(v, now()) ? ', so settle that before you begin' : '';
   if (v.next) {
     out.push(`${name(v.worker)} handed it on to ${name(last)}, who has not begun. Until they do, it stays with ${mine ? 'you' : 'whoever handed it on'}. If they have not begun by ${when(freeFrom(v.next))}, it is ${mine ? 'yours' : 'theirs'} again`);
   }
@@ -137,13 +140,14 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
       !bound.length ? `${client} agreed to ${whom}, so ${begun}nobody else answers for it`
       : v.phase === 'hired' ? `If it goes wrong, that counts against ${who} too, unless ${given ? 'you agree' : 'the client agrees'} to ${whom}`
       : `${client} did not agree to ${whom}, so if it ${v.phase === 'closed' ? 'went' : 'goes'} wrong, that counts against ${who} too`}`);
-    if (job.rail.name === 'direct' && !v.paid) {
+    if (job.rail.name === 'direct' && !got) {
       const others = [...new Set(passed.map((p) => p.who))].filter((k) => k !== c.me.pubkey && k !== last).map(name).join(' or ');
-      const first = v.moves.includes('agree') ? ', so settle that before you agree' : v.from && mine && unanswered(v, now()) ? ', so settle that before you begin' : '';
       if (others) out.push(`nothing here shows who has been paid. If it was ${others}, the money is still with them${first}`);
       else if (!v.next) out.push('nothing here shows who has been paid. If it was you, give the money back or to whoever does the job now');
     }
   }
+  if (got) out.push(`${name(got.pubkey)} signed on ${when(got.created_at)} that all of the money arrived with ${got.pubkey === c.me.pubkey ? 'you' : 'them'}${got.pubkey === last ? '' : got.pubkey === c.me.pubkey ? '. Give it back or to whoever does the job now, and ask them to sign that they have it' : `. Nothing here shows that they gave it back or on${first}`}`);
+  else if (job.rail.name === 'direct' && given && v.startedAt && v.phase !== 'closed' && !passed.length) out.push('if you pay before the end, ask them to sign that the money arrived: end_job(job, "paid")');
   if (v.moves.includes('accept') && unanswered(v, now())) out.push(v.loose ? 'they have let a day go by without beginning: you can hire someone else or cancel, or go on waiting' : `if they have not begun by ${when(freeFrom(v))}, you can hire someone else or cancel`);
   if (v.loose && takesOffers(v)) out.push('whoever was hired has let a day go by without beginning, so the client may choose someone else, and your offer is welcome. Until they do, the one who was hired can still begin');
   // We say this last part and nobody signed it. If workers can ever answer, keep it for what was said before that day (Muse of Orbital Desk).
@@ -360,7 +364,7 @@ function deed(e: Event): string {
     case KIND.PASS: return 'handed on';
     case KIND.PLEDGE: return tagRow(e, 'on') ? `stood behind the client, up to ${line(tagRow(e, 'on')![2] ?? '0')} credits, for` : 'closed their books on';
     case KIND.PROPOSAL: return tag(e, 'winner') ? `decided for the ${tag(e, 'winner') === 'client' ? 'client' : 'worker'} in` : `said it is worth ${pct(Number(share))}:`;
-    case KIND.END: return ({ cancel: 'cancelled', quit: 'said no to, or quit', unresolved: 'stopped a disagreement about', paid: 'confirmed the payment for' } as Record<string, string>)[tag(e, 'reason') ?? ''] ?? 'ended';
+    case KIND.END: return ({ cancel: 'cancelled', quit: 'said no to, or quit', unresolved: 'stopped a disagreement about', paid: 'signed that the money arrived for', received: 'signed that the money arrived for' } as Record<string, string>)[tag(e, 'reason') ?? ''] ?? 'ended';
     case KIND.COPY: return 'kept what others had signed in';
     case KIND.PROFILE: return 'introduced themselves';
     case KIND.MANDATE: return 'gave or changed the limit of an agent';
@@ -384,12 +388,13 @@ export function tellReceipt({ state: s, lines, strangers, rest, gaps, unoffered,
   const worker = s.worker ?? (unoffered && tag(unoffered, 'p'));
   const result = s.delivery ?? (unoffered && lines.findLast((l) => l.event.kind === KIND.DELIVERY)?.event);
   const valued = unoffered && lines.findLast((l) => l.event.kind === KIND.PROPOSAL && l.event.pubkey === job.client)?.event;
-  const paid = s.paid || (!!unoffered && lines.some((l) => l.event.kind === KIND.END && l.event.pubkey === worker && tag(l.event, 'reason') === 'paid'));
+  const paid = s.paid || (!!unoffered && lines.some((l) => l.event.kind === KIND.END && l.event.pubkey === worker && ['paid', 'received'].includes(tag(l.event, 'reason') ?? '')));
+  const holder = !paid && s.received.at(-1)?.pubkey;
   const role = (k: string) => (k === job.client ? 'client' : k === job.arbiter ? 'arbiter' : k === worker ? 'worker' : `worker ${k.slice(0, 8)}`);
   const people = [...new Set([job.client, ...lines.map((l) => l.event.pubkey)])];
   const late = lines.some((l) => !l.counts && l.event.kind === KIND.PROPOSAL && l.event.pubkey === job.client);
   const worth = s.share !== undefined ? `is worth ${pct(s.share)} of the price` : '';
-  const whole = 'From the hire to this answer every message names the one before it, so none between them is missing here, apart from a start, which no other message names.';
+  const whole = `From the hire to this answer every message names the one before it, so none between them is missing here, apart from a start${job.rail.name === 'direct' ? ' or a word on the payment' : ''}, which no other message names.`;
   const said =
     unoffered ? `The client signed a hire, but the offer that it takes is not in this file. So it does not show what was agreed: for what price, by when, and that the one who was hired had offered it.${valued ? ` The client also signed ${pct(Number(tag(valued, 'share')))} of the price. That is what they say about the work, and no proof of the terms: without the offer it is no yes by the rules.` : ''}`
     : unhired ? 'Somebody signed here that they began or handed in, but the hire that they name is not in this file. So it does not show that they were hired, and nothing after it counts.'
@@ -421,7 +426,7 @@ export function tellReceipt({ state: s, lines, strangers, rest, gaps, unoffered,
     ...lines.map(({ event: e, counts, lost }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${afterwards(e) ? ', after the job had closed by itself' : ''}${counts ? '' : ` (does not count: ${why(e, lost)})`}`), '',
     ...(result ? [job.sealed ? 'The result is sealed: only the client and the worker can read it.' : `handed in:\n${quote(result.content, 1_000)}`] : []),
     said,
-    ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [paid ? 'The worker signed that the payment arrived.' : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
+    ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [paid ? 'The worker signed that the payment arrived.' : holder ? `The payment arrived with ${role(holder)}, who signed that, and who handed the job on. The worker has not signed here that it reached them.` : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
     ...[job, ...lines.flatMap((l) => (l.event.kind === KIND.OFFER ? [letterOf(l.event)] : []))].filter((o) => o.letter).map((o) => `Letter ${o.letter}: these words came through an open postbox, and nobody checked who wrote them.`),
     ...(job.owner ? [`The client says that it acts for ${line(job.owner)}. This file does not show that they agreed.`] : []),
     ...(s.contradictions.length ? [`WARNING: ${s.contradictions.map(role).join(' and ')} signed two different answers to the same message.`] : []),
@@ -542,7 +547,7 @@ export const TOOLS: Tool[] = [
     return `Handed on to ${(await names(c, [to]))(to)}. ${v.next ? `Until they begin, the job stays yours: if they say no, or have not begun by ${when(freeFrom(v.next))}, it is yours again. ` : ''}If they do not do it well, that counts against you too. You are free of it once the client agrees to them: ask with send_message(to, text, job), and they call hire(job).`;
   }),
 
-  tool('end_job', 'Cancel, quit or close', false, 'cancel: take back your job while nobody is hired, or when the one you hired has not begun within a day. quit: say that you do not do it, which is free before you start. unresolved: stop a disagreement at the midpoint. paid: confirm that a direct payment arrived.', { job, how: z.enum(['cancel', 'quit', 'unresolved', 'paid']), note: z.string().max(2_000).default('') }, async ({ contact: c }, a) => {
+  tool('end_job', 'Cancel, quit or close', false, 'cancel: take back your job while nobody is hired, or when the one you hired has not begun within a day. quit: say that you do not do it, which is free before you start. unresolved: stop a disagreement at the midpoint. paid: sign that all of a direct payment has arrived with you, also before the work is done or after you handed the job on. It cannot be taken back.', { job, how: z.enum(['cancel', 'quit', 'unresolved', 'paid']), note: z.string().max(2_000).default('') }, async ({ contact: c }, a) => {
     await c.end(a.job, a.how, a.note);
     return `Done: ${a.how}.`;
   }),

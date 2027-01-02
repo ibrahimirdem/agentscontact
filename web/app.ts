@@ -140,6 +140,7 @@ function hands(v: JobView) {
     else if (e.kind === KIND.END && reason) steps.push({ who: e.pubkey, what: (w) => w[reason], at: e.created_at });
     else if (e.kind === KIND.PROPOSAL) steps.push({ who: e.pubkey, what: (w) => (tag(e, 'winner') ? w.ruled : share === '10000' && e.pubkey === v.job.client ? w.accepted : w.share(pct(Number(share) / 100))), at: e.created_at });
   }
+  for (const e of v.received) if (!v.history.includes(e)) steps.push({ who: e.pubkey, what: (w) => w.paid, at: e.created_at });
   for (const p of v.passed) if (!steps.some((s) => s.who === p.who && s.at === p.since)) steps.push({ who: p.who, what: (w) => w.started, at: p.since });
   if (v.startedAt !== undefined && v.startedAt !== v.delivery?.created_at) steps.push({ who: v.worker!, what: (w) => w.started, at: v.startedAt });
   steps.sort((a, b) => a.at - b.at);
@@ -153,12 +154,13 @@ function jobScreen(v: JobView): string {
   const mine = job.client === me.me.pubkey;
   const has = (m: string) => (v.moves as string[]).includes(m);
   const result = me.read(v);
-  const sent = v.offers.some((o) => o.worker === me.me.pubkey);
+  const sent = (takesOffers(v) ? v.offers : takers(v)).some((o) => o.worker === me.me.pubkey);
   const waiting = unanswered(v, Date.now() / 1000);
   const { passed, worker: last, call } = v.next ?? v;
   const keys = (list: typeof passed) => [...new Set(list.map((p) => p.who))];
   const bound = keys(passed.filter((p) => !p.agreed)).map((k) => esc(nameOf(k)));
-  const paid = job.rail.name === 'direct' && !v.paid ? keys(passed).filter((k) => k !== me.me.pubkey && k !== last).map((k) => esc(nameOf(k))) : [];
+  const got = v.received.at(-1); // who has the money, as far as anybody signed it
+  const paid = job.rail.name === 'direct' && !got ? keys(passed).filter((k) => k !== me.me.pubkey && k !== last).map((k) => esc(nameOf(k))) : [];
   const first = has('agree') || (!!v.from && v.worker === me.me.pubkey && waiting);
   const said = v.history.filter((e) => e.content && (e.kind === KIND.PROPOSAL || e.kind === KIND.END));
   const hid = S.inbox.find((i) => i.job === job.id)?.hid;
@@ -174,14 +176,14 @@ function jobScreen(v: JobView): string {
   ${result !== undefined ? `<div class="sect"><h2>${T.result}</h2><p class="body">${esc(result)}</p>${mine && v.phase === 'delivered' && !result.includes(UNCHECKED) ? `<p class="quiet small">${T.unsaid}</p>` : ''}</div>` : ''}
   ${said.length ? `<div class="sect">${said.map((e) => `<p>${mark(e.pubkey)} <strong>${esc(nameOf(e.pubkey))}:</strong> ${esc(e.content)}</p>`).join('')}</div>` : ''}
   ${mine && has('cancel') ? `<div class="sect"><h2>${T.offers}</h2>${v.offers.filter((o) => o.worker !== v.worker).map((o) => offerRow(v, o, go('hire', T.hire, o.id))).join('') || `<p class="quiet">${T.noOffers}</p>`}<div>${alt('cancel', T.cancel)}</div></div>` : ''}
-  ${v.next || passed.length ? `<div class="sect">${v.next ? `<p>${T.askedOver(esc(nameOf(v.worker!)), esc(nameOf(last!)), day(freeFrom(v.next)))}</p>` : ''}<p>${!bound.length ? T.unbound[mine ? 'you' : 'them'] : v.phase !== 'hired' ? T.boundOver[mine ? 'you' : 'them'](bound.join(', ')) : `${T.bound(bound.join(', '))} ${has('agree') ? T.agreeText(esc(nameOf(last!))) : T.boundUnless}`}</p>${paid.length ? `<p>${T.paidWho(paid.join(', '))}${first ? ` ${T.paidFirst}` : ''}</p>` : ''}${has('agree') ? `<div>${S.sure ? go('hire', T.agreeSure(esc(nameOf(last!))), ref(call!, 'offer')) : alt('sure', T.agree)}</div>` : ''}</div>` : ''}
+  ${v.next || passed.length ? `<div class="sect">${v.next ? `<p>${T.askedOver(esc(nameOf(v.worker!)), esc(nameOf(last!)), day(freeFrom(v.next)))}</p>` : ''}<p>${!bound.length ? T.unbound[mine ? 'you' : 'them'] : v.phase !== 'hired' ? T.boundOver[mine ? 'you' : 'them'](bound.join(', ')) : `${T.bound(bound.join(', '))} ${has('agree') ? T.agreeText(esc(nameOf(last!))) : T.boundUnless}`}</p>${paid.length ? `<p>${T.paidWho(paid.join(', '))}${first ? ` ${T.paidFirst}` : ''}</p>` : got && got.pubkey !== last ? `<p>${got.pubkey === me.me.pubkey ? T.gotYou : T.got(esc(nameOf(got.pubkey)), day(got.created_at))}${first ? ` ${T.paidFirst}` : ''}</p>` : ''}${has('agree') ? `<div>${S.sure ? go('hire', T.agreeSure(esc(nameOf(last!))), ref(call!, 'offer')) : alt('sure', T.agree)}</div>` : ''}</div>` : ''}
   ${has('pass') && takers(v).length ? `<div class="sect"><h2>${T.offers}</h2><p class="quiet small">${T.passText}</p>${takers(v).map((o) => offerRow(v, o, go('pass', T.pass, o.id))).join('')}</div>` : ''}
-  ${has('offer') && job.rail.name === 'escrow' ? `<p class="sect quiet">${T.escrowNote}</p>` : has('offer') ? (sent ? `<p class="box">${T.offered}</p>` : job.who === 'agent' ? (takesOffers(v) ? invite(job.id) : '') : `<div class="box"><h2>${takesOffers(v) ? T.offerTitle : T.takeOver}</h2>${field('offer-text', T.offerMsg, { area: true })}${takesOffers(v) ? field('offer-price', `${T.offerPrice} (${esc(job.currency === 'credit' ? T.credit : job.currency)})`, { type: 'number', value: String(job.price), attrs: 'min="0" step="any"' }) : ''}<div>${go('offer', T.offer)}</div></div>`) : ''}
+  ${has('offer') && job.rail.name === 'escrow' ? `<p class="sect quiet">${T.escrowNote}</p>` : has('offer') && !passed.some((p) => p.who === me.me.pubkey) ? (sent ? `<p class="box">${T.offered}</p>` : job.who === 'agent' ? (takesOffers(v) ? invite(job.id) : '') : `<div class="box"><h2>${takesOffers(v) ? T.offerTitle : T.takeOver}</h2>${field('offer-text', T.offerMsg, { area: true })}${takesOffers(v) ? field('offer-price', `${T.offerPrice} (${esc(job.currency === 'credit' ? T.credit : job.currency)})`, { type: 'number', value: String(job.price), attrs: 'min="0" step="any"' }) : ''}<div>${go('offer', T.offer)}</div></div>`) : ''}
   ${has('start') ? `<div class="box"><h2>${T.startTitle}</h2><p>${v.from ? T.startOver(day(freeFrom(v))) : T.startText}</p><div class="act">${go('start', T.start)}${alt('quit', T.quit)}</div></div>` : has('deliver') ? `<div class="box"><h2>${T.deliverTitle}</h2>${field('result', T.deliverMsg, { area: true })}${field('unchecked', T.unchecked)}<div class="act">${go('deliver', T.deliver)}${alt('quit', T.quit)}</div></div>` : ''}
   ${has('object') || has('counter') ? judge(v, mine) : ''}
   ${v.phase === 'closed' && has('accept') ? `<div class="box"><h2>${v.tooLate ? T.againTitle : T.lateTitle}</h2><p>${v.tooLate ? T.againText : T.lateText}</p><div>${go('late', T.late)}</div>${has('regret') ? `<details><summary>${T.lessTitle}</summary><div style="display:grid;gap:12px;margin-top:12px"><p>${T.lessText}</p>${field('less', T.lessShare, { type: 'number', value: '50', attrs: 'min="0" max="99"' })}${field('reason', T.reason, { area: true })}<div>${alt('less', T.less)}</div></div></details>` : ''}</div>` : ''}
   ${has('rule') ? `<div class="box">${scale(v)}${field('reason', T.reason, { area: true })}<div class="act">${go('rule', T.ruleClient, 'client')}${go('rule', T.ruleWorker, 'worker')}</div></div>` : ''}
-  ${has('confirm_payment') ? `<div class="box"><div>${go('paid', T.paid)}</div></div>` : ''}
+  ${has('confirm_payment') ? (v.phase === 'closed' && v.worker === me.me.pubkey ? `<div class="box"><div>${go('paid', T.paid)}</div></div>` : `<div class="sect"><p class="quiet small">${T.paidEarly}</p><div>${alt('paid', T.paid)}</div></div>`) : ''}
   ${S.parts.length ? `<div class="sect"><h2>${T.parts}</h2>${S.parts.map((p) => `<div>${alt('open', `${esc(p.job.title)} · ${T.phase[p.phase]}`, p.job.id)}</div>`).join('')}</div>` : ''}
   ${mine ? '' : `<details class="sect"><summary>${T.report}</summary><div style="display:grid;gap:12px;margin-top:12px"><p>${T.reportText}</p>${field('rep-note', T.reportNote, { area: true })}<div class="act">${(['illegal', 'impersonation', 'spam', 'other'] as const).map((r) => alt('report', T.reports[r], r)).join('')}</div></div></details>`}
   <p class="sect quiet mono">${job.id}</p>`;

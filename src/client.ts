@@ -6,7 +6,7 @@ import * as nip44 from 'nostr-tools/nip44';
 import { ACT, contentHash, termsOf, type ActName, type EscrowClient } from './chain/escrow.ts';
 import { booksOf } from './core/books.ts';
 import { addressOf, identityFrom, type Identity } from './core/identity.ts';
-import { answerable, BPS, countsFor, freeFrom, givenOut, inHand, movesFor, reduce, seenBy, takers, tally, unanswered, withChain, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
+import { callOf, answerable, BPS, countsFor, freeFrom, givenOut, inHand, movesFor, reduce, seenBy, takers, tally, unanswered, withChain, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { atStake, inside, pack, partOf, unpack, worthKeeping } from './core/copy.ts';
 import { backers, chainOf, freedEarly, isIdle, LEAST, standing, unseen, type Chain } from './core/pledge.ts';
 import * as P from './core/protocol.ts';
@@ -282,7 +282,8 @@ export class Contact {
     const s = seenBy(state, this.me.pubkey);
     const { job } = s;
     const price = s.loose && ![job.client, s.worker].includes(this.me.pubkey) ? job.price : s.price; // what the one who never began had asked for is no longer the price
-    return { ...s, price, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, price, job.currency, s.hiredAt) };
+    const got = s.paid || s.received.some((e) => e.pubkey === this.me.pubkey); // nobody has to warn them about money that is there
+    return { ...s, price, moves: movesFor(s, this.me.pubkey), warnings: screen(job).filter((w) => !got || w.rule !== 'unprotected-payment'), authority: await this.authorityOf(job.client, job.owner, price, job.currency, s.hiredAt) };
   }
 
   async job(id: string): Promise<JobView> {
@@ -510,6 +511,9 @@ export class Contact {
     const move: Move = reason === 'paid' ? 'confirm_payment' : reason === 'unresolved' ? 'end_unresolved' : reason;
     const s = await this.expect(jobId, move);
     const tags = reason === 'quit' ? await this.onChain(s, 'quit') : [];
+    // Once it is over, the worker says it in the chain, where older programs read it too. Before that, and from whoever handed it on, it stands beside the chain.
+    const call = reason === 'paid' && !(s.phase === 'closed' && s.worker === this.me.pubkey) ? callOf(s, this.me.pubkey) : undefined;
+    if (call) return this.send(P.threadTemplate(KIND.END, s.job, { prev: call, to: [...new Set([s.job.client, s.worker!, (s.next ?? s).worker!])].filter((k) => k !== this.me.pubkey), content: note, tags: [['reason', 'received']], at: this.when(s) }));
     return this.send(P.threadTemplate(KIND.END, s.job, { prev: s.head, to: [this.me.pubkey === s.job.client ? s.worker ?? s.job.client : s.job.client], content: note, tags: [['reason', reason], ...tags], at: this.when(s) }));
   }
 
@@ -557,7 +561,7 @@ export class Contact {
         job: v.job.id, client: v.job.client, title: v.job.title, phase: v.phase, deadline: v.deadline, offers: v.worker === me ? (v.moves.includes('pass') ? takers(v).length : 0) : v.offers.length,
         role: v.job.client === me ? ('client' as const) : v.worker === me ? ('worker' as const) : v.phase === 'arbitrated' ? ('arbiter' as const) : ('bidder' as const),
         // What I could do is not always my turn: a client may accept early or late, give in while the worker is thinking, or choose again before they begin.
-        todo: v.phase === 'open' && v.job.client !== me ? [] : v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && m !== 'regret' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
+        todo: v.phase === 'open' && v.job.client !== me ? [] : v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && m !== 'regret' && !(m === 'confirm_payment' && v.phase !== 'closed') && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
         unsaid: v.phase === 'closed' && v.moves.includes('accept') && !v.tooLate,
         gone: (gone.get(v.job.id) ?? []).map((x) => x.event), hid: hid.get(v.job.id),
         handed: v.moves.includes('agree') ? { by: [...new Set((v.next ?? v).passed.filter((p) => !p.agreed).map((p) => p.who))], to: (v.next ?? v).worker! } : undefined,

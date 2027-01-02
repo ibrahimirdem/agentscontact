@@ -89,6 +89,18 @@ test('without the offer a yes shows what the client says about the work, and not
   const end = say(client, direct.job, KIND.PROPOSAL, 200, share(100), { prev: direct.delivery });
   const paid = say(worker, direct.job, KIND.END, 300, [['reason', 'paid']], { prev: end });
   assert.match(tellReceipt(readReceipt(writeReceipt([direct.job.event, direct.hire, direct.delivery, end, paid]))[0]!), /The worker signed that the payment arrived/);
+  // Signed before the end, and by someone who handed the job on.
+  const open = post({ currency: 'EUR', rail: { name: 'direct', how: 'transfer' }, passable: true });
+  const offer = say(worker, open, KIND.OFFER, 10);
+  const hire = say(client, open, KIND.HIRE, 20, [], { offer });
+  const got = say(worker, open, KIND.END, 30, [['reason', 'received']], { prev: hire });
+  const next = say(other, open, KIND.OFFER, 40);
+  const pass = say(worker, open, KIND.PASS, 50, [], { prev: hire, offer: next });
+  const done = say(other, open, KIND.DELIVERY, 100, [], { prev: pass });
+  const tellAll = (more: Event[]) => tellReceipt(readReceipt(writeReceipt(receipt(open, [offer, hire, got, next, pass, done, ...more])))[0]!);
+  const who = `worker ${worker.pubkey.slice(0, 8)}`;
+  assert.match(tellAll([]), new RegExp(`${who} signed that the money arrived\n[^]*The payment arrived with ${who}, who signed that, and who handed the job on\\. The worker has not signed here that it reached them\\.`));
+  assert.match(tellAll([say(other, open, KIND.END, 110, [['reason', 'received']], { prev: pass })]), /\nThe worker signed that the payment arrived\./);
 });
 
 test('without the hire nobody was hired, and the file says that it is what is missing', () => {

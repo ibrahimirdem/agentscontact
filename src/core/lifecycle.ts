@@ -52,7 +52,8 @@ export type JobState = {
   late?: boolean; // silence had closed it, and the client said yes only then
   tooLate?: Event; // silence had closed it, and the client said only then that it was worth less. That is shown, and changes nothing
   endedAt?: number;
-  paid: boolean; // direct rail: the worker confirmed the money arrived
+  paid: boolean; // direct rail: the worker signed that the money arrived, and nobody had it after them
+  received: Event[]; // direct rail: everybody who had the job and signed that the money arrived with them. The last one has it
   passed: Passer[]; // who had it before the worker, the first one first
   next?: JobState; // it was handed on to someone who has not begun: how it looks for them. Until they begin, `worker` is who had it
   from?: JobState; // how it stood before it was handed on to the worker, for as long as it may go back
@@ -63,14 +64,14 @@ export type JobState = {
   pledges: Pledge[]; // who stands behind the client, for which worker
 };
 
-/** Someone who had the job and handed it on. `since`: when they began, or handed it on before they did. `until`: when they would have had to deliver. */
-export type Passer = { who: string; since: number; until: number; agreed?: boolean };
+/** Someone who had the job and handed it on. `since`: when they began, or handed it on before they did. `until`: when they would have had to deliver. `call`: the message that had given it to them. */
+export type Passer = { who: string; since: number; until: number; call: string; agreed?: boolean };
 
 const byTime = (a: Event, b: Event) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1);
 
 export function reduce(job: Job, events: Event[], at: number): JobState {
   const thread = [...new Map(events.filter((e) => ref(e, 'root') === job.id).map((e) => [e.id, e])).values()].sort(byTime);
-  const base: JobState = { job, phase: 'open', offers: [], price: job.price, paid: false, passed: [], asOf: at, history: [], contradictions: [], pledges: thread.filter((e) => e.kind === KIND.PLEDGE).map(parsePledge).filter((p) => p !== undefined) };
+  const base: JobState = { job, phase: 'open', offers: [], price: job.price, paid: false, received: [], passed: [], asOf: at, history: [], contradictions: [], pledges: thread.filter((e) => e.kind === KIND.PLEDGE).map(parsePledge).filter((p) => p !== undefined) };
 
   const latest = new Map<string, Offer>();
   const all = new Map<string, Offer>();
@@ -135,8 +136,28 @@ export function reduce(job: Job, events: Event[], at: number): JobState {
     final = { ...final, next: asked, contradictions: asked.contradictions };
     final.loose = loose(final, at);
   }
+  const received = receivedBy(final, thread, at);
+  for (const s of [final, asked]) Object.assign(s, { received, paid: !!received.length && received.at(-1)!.pubkey === s.worker });
   return final;
 }
+
+/**
+ * Who signed that the money arrived. `received` stands beside the chain and names the hire or the pass that gave its author the
+ * job, so it can be said before the work is done, and also by someone who handed the job on. Older programs do not know the word.
+ * The order is that of the hands the job went through and not that of the dates: nobody can take the money back from the next one with a later word.
+ */
+function receivedBy(s: JobState, thread: Event[], at: number): Event[] {
+  if (s.job.rail.name !== 'direct') return [];
+  const had = [...s.passed, ...(s.worker && s.startedAt !== undefined ? [{ who: s.worker, call: s.call!.id }] : [])];
+  const said = had.flatMap(({ who, call }) => {
+    const since = s.history.find((e) => e.id === call)!.created_at;
+    return thread.find((e) => e.kind === KIND.END && tag(e, 'reason') === 'received' && e.pubkey === who && ref(e, 'prev') === call && e.created_at >= since && e.created_at <= at) ?? [];
+  });
+  return [...said, ...s.history.filter((e) => e.kind === KIND.END && tag(e, 'reason') === 'paid')];
+}
+
+/** The last hire or pass that gave someone the job, also if they do not have it any more. */
+export const callOf = (s: JobState, who: string) => (s.worker === who ? s.call?.id : s.passed.findLast((p) => p.who === who)?.call);
 
 /** What `me` sees of it: whoever was asked to take it over sees it as theirs to begin. */
 export const seenBy = (s: JobState, me: string): JobState => (s.next?.worker === me ? s.next : s);
@@ -225,7 +246,7 @@ function step(before: JobState, e: Event, offers: Map<string, Offer>, starts: Ma
   if (e.kind === KIND.PASS) {
     const o = offers.get(ref(e, 'offer') ?? '');
     if (s.phase !== 'hired' || !isWorker || !job.passable || !o || o.worker === s.worker) return;
-    const passer: Passer = { who: e.pubkey, since: unanswered(s, e.created_at) ? e.created_at : s.startedAt ?? s.call!.created_at, until: s.deadline! };
+    const passer: Passer = { who: e.pubkey, since: unanswered(s, e.created_at) ? e.created_at : s.startedAt ?? s.call!.created_at, until: s.deadline!, call: s.call!.id };
     const passed = [...s.passed, passer].map((p) => (agreed.has(e.id) ? { ...p, agreed: true } : p));
     // Same price and, once the clock runs, the same deadline: the client was promised a day.
     const asked: JobState = { ...s, from: s, worker: o.worker, call: e, startedAt: undefined, start: undefined, passed };
@@ -305,6 +326,7 @@ export function tally(states: JobState[]): Tally {
 
 /** What older programs count otherwise, the newest change first. Add a line whenever `tally` or `countsFor` changes so that a number can differ: the version alone moves with every release. */
 export const COUNTED_BEFORE = [
+  'up to 0.1.13, a payment that was signed for before the end did not count',
   'up to 0.1.12, a job that was handed on and not paid in full counted only for whoever had it last',
   'up to 0.1.10 (27 December 2026), silence counted like a yes',
 ];
@@ -333,6 +355,13 @@ export type Move = 'offer' | 'hire' | 'cancel' | 'start' | 'deliver' | 'quit' | 
 /** What `me` can do next. */
 export function movesFor(state: JobState, me: string): Move[] {
   const s = seenBy(state, me);
+  // The money may come before the work is done, and to someone who hands the job on afterwards. Whoever it came to can say so once for each time they had the job.
+  const call = s.job.rail.name === 'direct' && !s.paid && s.phase !== 'open' ? callOf(s, me) : undefined;
+  const had = call && (me !== s.worker || (s.phase !== 'closed' && s.startedAt !== undefined)) && !s.received.some((e) => ref(e, 'prev') === call);
+  return [...turnOf(s, me), ...(had ? (['confirm_payment'] as Move[]) : [])];
+}
+
+function turnOf(s: JobState, me: string): Move[] {
   const waiting = s.phase === 'hired' && s.job.rail.name !== 'escrow' && s.startedAt === undefined;
   const client = me === s.job.client;
   const worker = me === s.worker;
