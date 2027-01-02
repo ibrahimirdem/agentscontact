@@ -59,7 +59,7 @@ export function readReceipt(text: string): Receipt[] {
     // A start and a delivery name the hire. Who was hired cannot be known without it, so whoever signed them stays a stranger.
     const unhired = !hired && !state.history.length && mine.some((e) => (e.kind === KIND.START || e.kind === KIND.DELIVERY) && e.pubkey !== job.client && !known.has(ref(e, 'prev') ?? job.id));
     const named = new Set(state.history.map((e) => e.id));
-    const counts = (e: Event) => named.has(e.id) || (e.kind === KIND.OFFER && state.history.some((h) => ref(h, 'offer') === e.id)) || (e.kind === KIND.START && named.has(ref(e, 'prev') ?? ''));
+    const counts = (e: Event) => named.has(e.id) || (e.kind === KIND.OFFER && state.history.some((h) => ref(h, 'offer') === e.id)) || (e.kind === KIND.START && named.has(ref(e, 'prev') ?? '')) || state.received.includes(e);
     const lost = (e: Event) => (!known.has(ref(e, 'offer') ?? job.id) ? 'offer' as const : !known.has(ref(e, 'prev') ?? job.id) ? 'message' as const : undefined);
     const rest = mine.filter((e) => !kept.includes(e));
     return {

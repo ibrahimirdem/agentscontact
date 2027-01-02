@@ -15,7 +15,7 @@ export const KIND = {
   HIRE: 4722, // "You do it"
   DELIVERY: 4723, // "Here it is"
   PROPOSAL: 4724, // "The worker should get this share": 100% accepts, less objects or counters
-  END: 4725, // cancel, quit, unresolved, paid
+  END: 4725, // cancel, quit, unresolved, paid, received
   PASS: 4726, // "Someone else takes it from here"
   START: 4727, // "I begin now": only this binds the one who was hired
   PLEDGE: 4728, // "I stand behind the client, for this worker and this job"

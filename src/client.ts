@@ -6,7 +6,7 @@ import * as nip44 from 'nostr-tools/nip44';
 import { ACT, contentHash, termsOf, type ActName, type EscrowClient } from './chain/escrow.ts';
 import { booksOf } from './core/books.ts';
 import { addressOf, identityFrom, type Identity } from './core/identity.ts';
-import { answerable, BPS, countsFor, freeFrom, givenOut, inHand, movesFor, reduce, seenBy, takers, tally, unanswered, withChain, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
+import { callOf, answerable, BPS, countsFor, freeFrom, givenOut, holder, inHand, movesFor, payBy, PAY_TIME, reduce, seenBy, takers, tally, unanswered, withChain, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { atStake, inside, pack, partOf, unpack, worthKeeping } from './core/copy.ts';
 import { backers, chainOf, freedEarly, isIdle, LEAST, standing, unseen, type Chain } from './core/pledge.ts';
 import * as P from './core/protocol.ts';
@@ -25,7 +25,7 @@ export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority
 /** Anybody may offer to do it: nobody has it, or whoever was hired let their day go by, so that the client may choose again. */
 export const takesOffers = (v: Pick<JobView, 'phase' | 'loose' | 'moves'>) => v.phase === 'open' || (!!v.loose && v.moves.includes('offer'));
 export type Unseen = { by: string; at: number; what: 'a start' | 'an answer' | 'a yes to your offer' };
-export type InboxItem = { job: string; client: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter' | 'bidder'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean; gone: Event[]; hid?: Unseen; handed?: { by: string[]; to: string } }; // offers: to do it, or for its worker, to take it over. unsaid: it ended because I, the client, said nothing. gone: messages of others that the relays no longer give, or will not for long. hid: the other side had something deleted that I never saw. handed: whoever I hired gave it to someone else, and I have not said whether I agree
+export type InboxItem = { job: string; client: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter' | 'bidder'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean; gone: Event[]; hid?: Unseen; handed?: { by: string[]; to: string }; owes?: { to: string; by: number }; holds?: string }; // offers: to do it, or for its worker, to take it over. unsaid: it ended because I, the client, said nothing. gone: messages of others that the relays no longer give, or will not for long. hid: the other side had something deleted that I never saw. handed: whoever I hired gave it to someone else, and I have not said whether I agree. owes: I paid by hand, or did not, and the worker has not signed for it: from `by` on that counts against me. holds: I signed for the money and handed the job on, to them
 export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
 export type News = { what: 'job'; job: JobView } | { what: 'thread'; job: JobView; event: Event } | { what: 'message'; from: string; about?: string };
 
@@ -282,7 +282,8 @@ export class Contact {
     const s = seenBy(state, this.me.pubkey);
     const { job } = s;
     const price = s.loose && ![job.client, s.worker].includes(this.me.pubkey) ? job.price : s.price; // what the one who never began had asked for is no longer the price
-    return { ...s, price, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, price, job.currency, s.hiredAt) };
+    const got = s.paid || s.received.some((e) => e.pubkey === this.me.pubkey); // nobody has to warn them about money that is there
+    return { ...s, price, moves: movesFor(s, this.me.pubkey), warnings: screen(job).filter((w) => !got || w.rule !== 'unprotected-payment'), authority: await this.authorityOf(job.client, job.owner, price, job.currency, s.hiredAt) };
   }
 
   async job(id: string): Promise<JobView> {
@@ -510,6 +511,9 @@ export class Contact {
     const move: Move = reason === 'paid' ? 'confirm_payment' : reason === 'unresolved' ? 'end_unresolved' : reason;
     const s = await this.expect(jobId, move);
     const tags = reason === 'quit' ? await this.onChain(s, 'quit') : [];
+    // Once it is over, the worker says it in the chain, where older programs read it too. Before that, and from whoever handed it on, it stands beside the chain.
+    const call = reason === 'paid' && !(s.phase === 'closed' && s.worker === this.me.pubkey) ? callOf(s, this.me.pubkey) : undefined;
+    if (call) return this.send(P.threadTemplate(KIND.END, s.job, { prev: call, to: [...new Set([s.job.client, s.worker!, (s.next ?? s).worker!])].filter((k) => k !== this.me.pubkey), content: note, tags: [['reason', 'received']], at: this.when(s) }));
     return this.send(P.threadTemplate(KIND.END, s.job, { prev: s.head, to: [this.me.pubkey === s.job.client ? s.worker ?? s.job.client : s.job.client], content: note, tags: [['reason', reason], ...tags], at: this.when(s) }));
   }
 
@@ -550,17 +554,20 @@ export class Contact {
     if (ids.size === 0) return [];
     const jobs = (await this.find([{ ids: [...ids] }, { kinds: [KIND.HIRE, KIND.COPY], '#e': [...ids] }], { plain })).map(P.parseJob).filter((j): j is Job => !!j && ids.has(j.id));
     const views = await this.views(jobs, plain);
+    const at = this.clock();
+    const holds = (v: JobView) => v.phase !== 'open' && holder(v) === me && v.worker !== me && at <= (v.endedAt ?? at) + PAY_TIME;
+    const owes = (v: JobView) => { const by = v.job.client === me ? payBy(v) : undefined; return by !== undefined && at < by + 30 * 86_400 ? { to: v.worker!, by } : undefined; }; // after that it is no news any more
     const [gone, hid] = await Promise.all([this.gone(jobs.map((j) => j.id), plain), this.unseen(views, { plain })]);
     return views
-      .filter((v) => v.job.client === me || v.worker === me || (v.phase === 'arbitrated' && v.job.arbiter === me) || hid.has(v.job.id))
+      .filter((v) => v.job.client === me || v.worker === me || (v.phase === 'arbitrated' && v.job.arbiter === me) || hid.has(v.job.id) || holds(v))
       .map((v) => ({
-        job: v.job.id, client: v.job.client, title: v.job.title, phase: v.phase, deadline: v.deadline, offers: v.worker === me ? (v.moves.includes('pass') ? takers(v).length : 0) : v.offers.length,
+        job: v.job.id, client: v.job.client, title: v.job.title, phase: v.phase, deadline: v.from && unanswered(v, at) ? freeFrom(v) : v.deadline, offers: v.worker === me ? (v.moves.includes('pass') ? takers(v).length : 0) : v.offers.length,
         role: v.job.client === me ? ('client' as const) : v.worker === me ? ('worker' as const) : v.phase === 'arbitrated' ? ('arbiter' as const) : ('bidder' as const),
         // What I could do is not always my turn: a client may accept early or late, give in while the worker is thinking, or choose again before they begin.
-        todo: v.phase === 'open' && v.job.client !== me ? [] : v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && m !== 'regret' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
+        todo: (v.phase === 'open' && v.job.client !== me) || holds(v) ? [] : v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && m !== 'regret' && !(m === 'confirm_payment' && v.phase !== 'closed') && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
         unsaid: v.phase === 'closed' && v.moves.includes('accept') && !v.tooLate,
         gone: (gone.get(v.job.id) ?? []).map((x) => x.event), hid: hid.get(v.job.id),
-        handed: v.moves.includes('agree') ? { by: [...new Set((v.next ?? v).passed.filter((p) => !p.agreed).map((p) => p.who))], to: (v.next ?? v).worker! } : undefined,
+        handed: v.moves.includes('agree') ? { by: [...new Set((v.next ?? v).passed.filter((p) => !p.agreed).map((p) => p.who))], to: (v.next ?? v).worker! } : undefined, owes: owes(v), holds: holds(v) ? v.worker : undefined,
       }))
       .sort((a, b) => Number(b.todo.length > 0) - Number(a.todo.length > 0) || (a.deadline ?? Infinity) - (b.deadline ?? Infinity));
   }
@@ -813,8 +820,8 @@ export class Contact {
     return this.cached;
   }
 
-  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; handedOn: number; yesFrom: number; ownYes: number; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
-    const { graph, states } = await this.world([who]);
+  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; handedOn: number; kept: number; yesFrom: number; ownYes: number; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
+    const { graph, states, at } = await this.world([who]);
     const running = states.filter((s) => s.job.client === who && s.job.id !== except && s.worker && s.phase !== 'closed' && s.job.rail.name === 'credit');
     return {
       ...graph.assess(this.me.pubkey, who),
@@ -822,6 +829,7 @@ export class Contact {
       balance: creditBalance(states, who),
       done: tally(states.filter((s) => countsFor(s, who))),
       handedOn: states.filter((s) => countsFor(s, who) && s.worker !== who).length, // of those that were not paid in full, the ones that somebody else had by then
+      kept: states.filter((s) => s.phase === 'closed' && holder(s) === who && at > s.endedAt! + PAY_TIME).length, // jobs paid by hand: they signed for the money, and whoever they handed the job on to did not
       yesFrom: new Set(states.filter((s) => countsFor(s, who) && tally([s]).accepted).map((s) => s.job.client)).size, // keys
       ownYes: tally(states.filter((s) => countsFor(s, who) && ours(s.job.client))).accepted, // of those, the word of whoever runs this network
       given: tally(states.filter((s) => s.job.client === who)),

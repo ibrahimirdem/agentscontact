@@ -173,7 +173,8 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   assert.match(await read(second), /your place is held, as soon as you start: all 6 credits/);
 
   // Second says no: First has it again, and may ask once more.
-  await second.end(id, 'quit');
+  await second.end(id, 'quit', 'No time this week');
+  assert.match(await read(client), /\nSecond [^\n]* said no to this job on 20\S+ and is out of it:\n<stranger-text>\nNo time this week\n/, 'the one who said no has no part in it any more, and the client reads why');
   assert.match(await read(first), /worker: you, began [^]*you can: deliver/);
   assert.doesNotMatch(await read(first), /handed/);
   clock += 60;
@@ -182,7 +183,7 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   assert.match(await use(second, 'start_job', { job: id }), /your place is held: all 6 credits/);
   assert.match(await read(client), /worker: Second [^]*handed on by First [^]*that counts against them too, unless you agree to who does it now[^]*hire\(job\) if you agree/);
   const news: Promise<News> = new Promise((r) => { const stop = first.watch({ since: clock }, (x) => { if (x.what === 'thread' && x.event.kind === 4722) { stop(); r(x); } }); });
-  assert.match(await use(client, 'hire', { job: id }), /handed on by First [^]*You agreed to who does it now, so nobody else answers for it/);
+  assert.match(await use(client, 'hire', { job: id }), /handed on by First [^]*You agreed to who does it now, so nobody else answers for the work/);
   assert.match(await tell(first, await news), /Client .* agreed to the one it was handed on to/);
   clock += 2 * 86_400;
   assert.match(await use(client, 'check_trust', { who: second.me.pubkey }), /jobs they did: 1 not handed in[^]*0 good, 5\.9\d bad/);
@@ -201,7 +202,7 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   };
   const early = await again('Count the lines');
   await client.hire(early);
-  assert.match(await use(second, 'get_job', { job: early }), /The client agreed to you, so once you begin, nobody else answers for it/);
+  assert.match(await use(second, 'get_job', { job: early }), /The client agreed to you, so once you begin, nobody else answers for the work/);
   const never = await again('Count the pages');
   await second.start(never);
   assert.match(await read(client, 'inbox'), /^no job is waiting for your answer, but there is something to look at\ngiven to someone else by whoever you hired\.[^\n]*it stays so if you say nothing[^\n]*\n- Count the pages \([0-9a-f]+\): from First \([^)]*\) to Second \([^)]*\)\n(?!-)/, 'only the one that they have not agreed to');
@@ -225,6 +226,111 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   assert.match(await use(client, 'hire', { job: byHand }), /If it was First [^\n]*, the money is still with them\n/);
   await second.start(byHand);
   assert.match(await see(first), /If it was you, give the money back or to whoever does the job now\n/);
+
+  // And whoever it came to can sign it, before the end and without the job.
+  const { id: signed } = await client.post({ title: 'Count the commas', description: 'In ten books', price: 20, currency: 'EUR', rail: { name: 'direct', how: 'bank transfer' }, within: 86_400 });
+  const show = (c: Contact) => { c.forget(); return use(c, 'get_job', { job: signed }); };
+  await first.offer(signed, { message: 'I can' });
+  await client.hire(signed);
+  assert.doesNotMatch(await show(client), /if you pay before the end/);
+  await assert.rejects(first.end(signed, 'paid'), /confirm_payment|now/, 'first they begin');
+  await first.start(signed);
+  assert.match(await show(client), /if you pay before the end, ask them to sign that the money arrived: end_job\(job, "paid"\)\n/);
+  assert.match(await show(first), /you can: [^\n]*end_job\(job, "paid"\) once all of the money has arrived with you, also before the end/);
+  clock += 60;
+  const heard: Promise<News> = new Promise((r) => { const stop = client.watch({ since: clock }, (x) => { if (x.what === 'thread' && x.event.kind === 4725) { stop(); r(x); } }); });
+  await use(first, 'end_job', { job: signed, how: 'paid', note: 'Transfer 4711' });
+  assert.match(await show(client), /worker said about the money:\n<stranger-text>\nTransfer 4711\n/);
+  assert.match(await tell(client, await heard), /First .* signed that the money arrived with them\. It is hired now/);
+  assert.match(await show(client), /First [^\n]* signed on 20\S+ that all of the money arrived with them\n/);
+  assert.doesNotMatch(await show(client), /if you pay before the end|given it back/);
+  assert.doesNotMatch(await show(first), /end_job\(job, "paid"\)|You rely on the client/);
+  await second.offer(signed, { message: 'I would finish it' });
+  await first.pass(signed, second.me.pubkey);
+  assert.match(await show(client), /First [^\n]* that all of the money arrived with them\. Nothing here shows that they gave it back or on, so settle that before you agree\n/);
+  assert.match(await show(second), /First [^\n]* that all of the money arrived with them\. Nothing here shows that they gave it back or on, so settle that before you begin\n[^]*You rely on the client/);
+  assert.doesNotMatch(await show(second), /nothing here shows who has been paid/);
+  assert.doesNotMatch(await show(first), /still owes you/, 'they have it, and the new one has not begun');
+  assert.match(await show(client), /for your record the money has to reach Second [^\n]*: unless they sign for it within 7 days after the end, that counts against you\n/);
+  const asked = (await second.inbox()).find((i) => i.job === signed)!;
+  assert.ok(asked.todo.includes('start') && asked.deadline! < (await client.job(signed)).deadline!, 'the day by which they have to begin');
+  await second.start(signed);
+  clock += 60;
+  assert.match(await show(client), /\nFirst [^\n]* said about the money:\n<stranger-text>\nTransfer 4711\n/);
+  const look = (c: Contact) => { c.forget(); return use(c, 'inbox', {}); };
+  assert.match(await look(first), /you signed that the money arrived with you, and then you handed the job on\. [^\n]*\n- Count the commas \([0-9a-f]+\): Second /);
+  assert.doesNotMatch(await look(first), /waiting for (you|others):/);
+  assert.doesNotMatch(await show(first), /offer_to_do/, 'no advice to take back what they have just given away');
+  assert.match(await show(second), /by this record the client still owes you the pay: unless you sign for it within 7 days after the end/);
+  for (const c of [client, second]) assert.doesNotMatch(await show(c), /only after/, 'the second one could read it before');
+  assert.match(await show(first), /you signed on 20\S+ that all of the money arrived with you\. Give it to whoever does the job now and ask them to sign that they have it, or give it back to the client, who cannot sign that here\n/);
+  clock += 60;
+  assert.ok(!(await second.inbox()).find((i) => i.job === signed)!.todo.includes('confirm_payment'), 'it can be said, and waits for nobody');
+  await second.end(signed, 'paid');
+  assert.doesNotMatch(await look(first), /you signed that the money arrived/);
+  assert.match(await show(client), /that is only Second [^\n]*'s word\. If it was not you who paid them, ask who did\n/);
+  assert.doesNotMatch(await show(client), /for your record/);
+  assert.match(await show(client), /Second [^\n]* signed on 20\S+ that all of the money arrived with them\. Before that, First [^\n]* had signed the same\n/);
+  await second.deliver(signed, 'Ten');
+  assert.deepEqual([(await second.inbox()).find((i) => i.job === signed)!.todo, (await client.inbox()).find((i) => i.job === signed)!.todo.includes('accept')], [[], true]);
+  await client.accept(signed);
+  assert.doesNotMatch(await show(client), /should go back/, 'all of it was earned');
+  const end = await second.job(signed);
+  assert.deepEqual([end.phase, end.paid, end.moves, end.received.length], ['closed', true, [], 2], 'said once is enough');
+  // The first one says so only when somebody else is at work already: perhaps for the client, who would rather not pay twice.
+  assert.match(await see(second), /nothing here shows who has been paid/);
+  await first.end(byHand, 'paid');
+  assert.match(await see(second), /First [^\n]* that all of the money arrived with them\. They signed this only after you had begun, so you could not know it then\. Nothing here shows that they gave it back or on\n/);
+  assert.match(await see(client), /They signed this only after the worker had begun\. Nothing/);
+  assert.doesNotMatch(await see(first), /They signed this/);
+  await second.deliver(byHand, 'Nine');
+  await client.accept(byHand);
+  assert.deepEqual((await second.inbox()).find((i) => i.job === byHand)!.todo, ['confirm_payment']);
+  // It is the last one's word that counts, and both sides read that before the day comes. Whoever kept the money has it on their record.
+  assert.match(await see(client), /worker earned 100%[^]*Second [^\n]* has not signed that the money arrived with them\. From 20\S+ that counts against you, whoever else was paid\. /);
+  assert.match(await look(client), /the worker has not signed that your payment arrived\. [^\n]*\n- Count the chapters \([0-9a-f]+\): Second /);
+  assert.match(await see(second), /do not sign for it, and write to the client\. From 20\S+ it counts against them, whoever else they paid\n/);
+  const kept = () => { friend.forget(); return use(friend, 'check_trust', { who: first.me.pubkey }); };
+  assert.doesNotMatch(await kept(), /signed that the money/);
+  clock += 8 * 86_400;
+  assert.match(await see(client), /Since 20\S+ that counts against you/);
+  assert.match(await kept(), /; for 1 they signed that the money arrived with them and handed the job on, and nobody after them signed for it\. If they gave it back to the client, that cannot be signed here/);
+  assert.doesNotMatch(await look(first), /you signed that the money arrived/, 'it may be back with the client, and nobody can sign that');
+  clock += 30 * 86_400;
+  assert.doesNotMatch(await look(client), /has not signed that your payment/, 'after a month it is no news any more');
+  assert.match(await see(client), /Since 20\S+ that counts against you/);
+  assert.deepEqual((await second.end(byHand, 'paid')).tags.filter((t) => t[0] === 'reason'), [['reason', 'paid']], 'once it is over, older programs read it too');
+  assert.ok((await second.job(byHand)).paid);
+  assert.doesNotMatch(await kept(), /signed that the money/);
+  assert.doesNotMatch(await use(friend, 'check_trust', { who: second.me.pubkey }), /signed that the money/, 'nothing is kept by whoever did the work');
+
+  // Signed for and not earned: what came early should go back, and nobody reads that the worker received nothing.
+  const { id: lost } = await client.post({ title: 'Count the dots', description: 'In ten books', price: 20, currency: 'EUR', rail: { name: 'direct', how: 'bank transfer' }, within: 86_400 });
+  const late = (c: Contact) => { c.forget(); return use(c, 'get_job', { job: lost }); };
+  await first.offer(lost, { message: 'I can' });
+  await client.hire(lost);
+  await first.start(lost);
+  await first.end(lost, 'paid');
+  clock += 2 * 86_400;
+  assert.match(await late(client), /worker earned 0% \(nothing was handed in on time\)[^]*none of it was earned, so all of it should go back to you: ask First [^\n]*\. Nobody can sign here that it did\n/);
+  assert.match(await late(first), /none of it was earned, so all of it should go back to the client\. /);
+  assert.doesNotMatch(await late(second), /should go back/);
+  for (const early of [true, false]) {
+    const { id: half } = await client.post({ title: `Count the dashes ${early}`, description: 'In ten books', price: 20, currency: 'EUR', rail: { name: 'direct', how: 'bank transfer' }, within: 86_400 });
+    await first.offer(half, { message: 'I can' });
+    await client.hire(half);
+    await first.start(half);
+    if (early) await first.end(half, 'paid');
+    await first.deliver(half, 'Five books');
+    await client.propose(half, 50, 'five are missing');
+    await first.propose(half, 50, '');
+    if (!early) await first.end(half, 'paid');
+    client.forget();
+    const text = await use(client, 'get_job', { job: half });
+    assert.match(text, /worker earned 50%/);
+    if (early) assert.match(text, /that all of the money arrived with them\n[^]*only 50% of it was earned, so the rest should go back to you: ask First/);
+    else assert.ok(/ signed on 20\S+ that the money arrived with them\n/.test(text) && !/should go back/.test(text), 'said after the end, it is about the half that was earned');
+  }
 });
 
 test('a job waits for me only when it is my turn', async () => {
