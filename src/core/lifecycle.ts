@@ -166,6 +166,9 @@ export const payBy = (s: JobState) => (s.phase === 'closed' && s.job.rail.name =
 /** Who signed for the money, handed the job on, and has nobody after them who signed that it reached them. */
 export const holder = (s: JobState) => (s.received.length && !s.paid ? s.received.at(-1)!.pubkey : undefined);
 
+/** Less was earned than the whole price, which came before the end: part of it should go back. `paid` is said after the end, about what was earned. */
+export const tooMuch = (s: JobState) => s.phase === 'closed' && s.share! < BPS && s.received.length > 0 && tag(s.received.at(-1)!, 'reason') === 'received';
+
 /** The last hire or pass that gave someone the job, also if they do not have it any more. */
 export const callOf = (s: JobState, who: string) => (s.worker === who ? s.call?.id : s.passed.findLast((p) => p.who === who)?.call);
 

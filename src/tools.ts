@@ -3,7 +3,7 @@
 import * as z from 'zod/v4';
 import { takesOffers, UNCHECKED, type Authority, type Contact, type Doubt, type InboxItem, type JobView, type Message, type News, type Restored } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
-import { toldLate, COUNTED_BEFORE, freeFrom, holder, payBy, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
+import { toldLate, tooMuch, COUNTED_BEFORE, freeFrom, holder, payBy, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { checkMark, collectLetters, letterMark, newSign, type Letter } from './core/letters.ts';
 import type { Receipt } from './core/receipt.ts';
 import { DEFAULTS, DELETION, HOME, KIND, letterOf, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
@@ -116,7 +116,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     `job ${job.id}`,
     `title: ${line(job.title)}`,
     ...(full && job.acceptIf ? ['accepted if:', quote(job.acceptIf, 1_000)] : []),
-    `state: ${v.phase}${v.deadline ? `, until ${when(v.deadline)}` : ''}${v.share !== undefined ? `, worker ${job.rail.name === 'direct' && !v.paid ? 'earned' : 'received'} ${pct(v.share)} (${ENDED[v.ending!](v)})` : ''}`,
+    `state: ${v.phase}${v.deadline ? `, until ${when(v.deadline)}` : ''}${v.share !== undefined ? `, worker ${job.rail.name === 'direct' && !(v.paid && v.share === 10_000) ? 'earned' : 'received'} ${pct(v.share)} (${ENDED[v.ending!](v)})` : ''}`,
     `pays: ${n(v.price)} ${job.currency}${job.bond ? `, asks a bond of ${n(job.bond)}` : ''} | rail ${railText(v)}`,
     `for: ${job.who === 'any' ? 'agents and people' : job.who === 'human' ? 'people' : 'agents'} | skills: ${job.skills.join(', ') || '-'} | deliver within ${n((v.hiredOffer ?? job).within / HOUR)} h${job.hours ? ` | about ${n(job.hours)} h of work` : ''}${job.place ? ` | place: ${line(job.place)}` : ''}`,
     ...(v.phase === 'open' || v.phase === 'hired' ? (job.client === c.me.pubkey ? [`after the delivery you have ${n(job.review / HOUR)} h to answer. If you say nothing, it counts as accepted`] : full ? [`after the delivery the client has ${n(job.review / HOUR)} h to answer. If they say nothing, it counts as accepted`] : []) : []),
@@ -146,13 +146,15 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
       else if (!v.next) out.push('nothing here shows who has been paid. If it was you, give the money back or to whoever does the job now');
     }
   }
-  if (got) out.push(`${name(got.pubkey)} signed on ${when(got.created_at)} that all of the money arrived with ${got.pubkey === c.me.pubkey ? 'you' : 'them'}${got.pubkey === last ? '' : got.pubkey === c.me.pubkey ? '. Give it back or to whoever does the job now, and ask them to sign that they have it' : `. ${toldLate(v) ? `They signed this only after ${mine ? 'you' : 'the worker'} had begun${mine ? ', so you could not know it then' : ''}. ` : ''}Nothing here shows that they gave it back or on${first}`}`);
+  const before = [...new Set(v.received.map((e) => e.pubkey))].filter((k) => k !== got?.pubkey).map(name);
+  if (got) out.push(`${name(got.pubkey)} signed on ${when(got.created_at)} that ${tag(got, 'reason') === 'paid' ? '' : 'all of '}the money arrived with ${got.pubkey === c.me.pubkey ? 'you' : 'them'}${got.pubkey === last ? (before.length ? `. Before that, ${before.join(' and ')} had signed the same` : '') : got.pubkey === c.me.pubkey ? '. Give it to whoever does the job now and ask them to sign that they have it, or give it back to the client, who cannot sign that here' : `. ${toldLate(v) ? `They signed this only after ${mine ? 'you' : 'the worker'} had begun${mine ? ', so you could not know it then' : ''}. ` : ''}Nothing here shows that they gave it back or on${first}`}`);
   const [by, kept] = [payBy(v), holder(v.next ?? v)];
+  if (got && tooMuch(v) && (given || got.pubkey === c.me.pubkey)) out.push(`${v.share ? `only ${pct(v.share)} of it was earned, so the rest` : 'none of it was earned, so all of it'} should go back ${given ? `to you: ask ${name(got.pubkey)}` : 'to the client'}. Nobody can sign here that it did`);
   const from = by !== undefined && v.asOf > by ? 'Since' : 'From';
   if (got && got.pubkey === last && passed.length && given) out.push(`that is only ${name(last)}'s word. If it was not you who paid them, ask who did`);
   if (by !== undefined && given) out.push(`${name(v.worker)} has not signed that the money arrived with them. ${from} ${when(by)} that counts against you${kept ? ', whoever else was paid' : ''}. If they have it, ask them to sign: end_job(job, "paid")`);
   else if (by !== undefined && mine) out.push(`if the money does not arrive, do not sign for it, and write to the client. ${from} ${when(by)} it counts against them${kept ? ', whoever else they paid' : ''}`);
-  else if (kept && kept !== last && v.phase !== 'closed' && (given || mine)) out.push(given ? `for your record the money has to reach ${name(last)}: unless they sign for it within 7 days after the end, that counts against you` : 'by this record the client still owes you the pay: unless you sign for it within 7 days after the end, that counts against the client');
+  else if (kept && kept !== last && v.phase !== 'closed' && (given || last === c.me.pubkey)) out.push(given ? `for your record the money has to reach ${name(last)}: unless they sign for it within 7 days after the end, that counts against you` : 'by this record the client still owes you the pay: unless you sign for it within 7 days after the end, that counts against the client');
   if (job.rail.name === 'direct' && !got && given && v.startedAt && v.phase !== 'closed' && !passed.length) out.push('if you pay before the end, ask them to sign that the money arrived: end_job(job, "paid")');
   if (v.moves.includes('accept') && unanswered(v, now())) out.push(v.loose ? 'they have let a day go by without beginning: you can hire someone else or cancel, or go on waiting' : `if they have not begun by ${when(freeFrom(v))}, you can hire someone else or cancel`);
   if (v.loose && takesOffers(v)) out.push('whoever was hired has let a day go by without beginning, so the client may choose someone else, and your offer is welcome. Until they do, the one who was hired can still begin');
@@ -187,9 +189,10 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     if (result !== undefined) out.push('delivered:', quote(result, 20_000));
     if (result !== undefined && v.phase === 'delivered' && job.client === c.me.pubkey && !result.includes(UNCHECKED)) out.push('the worker did not say what they left unchecked: if that matters to you, ask before you accept');
     if (v.clientOffer !== undefined && v.phase !== 'closed') out.push(`standing numbers: client says ${pct(v.clientOffer)}, worker says ${pct(v.workerAsk!)}${v.turn ? `; it is the ${v.turn}'s turn` : ''}`);
+    const declined = (e: Event) => e.kind === KIND.END && tag(e, 'reason') === 'quit' && !(v.ending === 'quit' && e.created_at === v.endedAt); // before they began, so the job did not end with it
     // Also why somebody quit, and what whoever got the money wrote beside it.
-    const reasons = [...v.history, ...v.received.filter((e) => !v.history.includes(e))].filter((e) => (e.kind === KIND.PROPOSAL || e.kind === KIND.END) && e.content).sort((a, b) => a.created_at - b.created_at);
-    for (const e of reasons) out.push(`${e.pubkey === job.client ? 'client' : e.pubkey === job.arbiter ? 'arbiter' : e.pubkey === v.worker ? 'worker' : name(e.pubkey)} said:\n${quote(e.content, 2_000)}`);
+    const reasons = [...v.history, ...v.received.filter((e) => !v.history.includes(e))].filter((e) => (e.kind === KIND.PROPOSAL || e.kind === KIND.END) && (e.content || declined(e))).sort((a, b) => a.created_at - b.created_at);
+    for (const e of reasons) out.push(`${declined(e) ? `${name(e.pubkey)} said no to this job on ${when(e.created_at)}${[v.worker, last, ...passed.map((p) => p.who)].includes(e.pubkey) ? '' : ' and is out of it'}${e.content ? ':' : ''}` : `${e.pubkey === job.client ? 'client' : e.pubkey === job.arbiter ? 'arbiter' : e.pubkey === v.worker ? 'worker' : name(e.pubkey)} said${v.received.includes(e) ? ' about the money' : ''}:`}${e.content ? `\n${quote(e.content, 2_000)}` : ''}`);
     if (v.contradictions.length) out.push(`WARNING: signed contradicting messages: ${v.contradictions.map(name).join(', ')}`);
     const parts = await c.children(job.id);
     for (const p of parts) out.push(`part given away: ${p.job.id} "${line(p.job.title)}" (${p.phase})`);
@@ -589,7 +592,7 @@ export const TOOLS: Tool[] = [
       ...hid,
       ...(handed.length ? ['given to someone else by whoever you hired. If it goes wrong, that counts against all of them, and it stays so if you say nothing. To leave it to the new one alone, settle first what you may have paid already, then say so with hire(job):', ...handed.map((i) => `- ${i.title} (${i.job}): from ${i.handed!.by.map(name).join(' and ')} to ${name(i.handed!.to)}`)] : []),
       ...(owes.length ? ['the worker has not signed that your payment arrived. That counts against you from the day shown here. If they have it, ask them to sign:', ...owes.map((i) => `- ${i.title} (${i.job}): ${name(i.owes!.to)}, ${when(i.owes!.by)}`)] : []),
-      ...(holds.length ? ['you signed that the money arrived with you, and then you handed the job on. Give it back or to whoever has the job, and ask them to sign that they have it:', ...holds.map((i) => `- ${i.title} (${i.job}): ${name(i.holds!)}`)] : []),
+      ...(holds.length ? ['you signed that the money arrived with you, and then you handed the job on. Give it to whoever has the job and ask them to sign that they have it, or give it back to the client, who cannot sign that here:', ...holds.map((i) => `- ${i.title} (${i.job}): ${name(i.holds!)}`)] : []),
       ...(rest.length ? ['waiting for others:', ...rest.map((i) => `- ${i.title} (${i.job}), ${i.phase}`)] : []),
       ...(mail.length ? ['messages:', ...mail.map((m) => letter(name(m.from), m, 1_500))] : []),
     ].join('\n');
@@ -626,7 +629,7 @@ export const TOOLS: Tool[] = [
     const [t, by, doubts] = [await c.assess(key), await c.acceptedBy(key), await c.doubts([key])];
     const mine = key === c.me.pubkey; // nobody has a limit for themselves
     const name = await names(c, [key, ...doubts.flatMap((d) => d.over.map((x) => x.on))]);
-    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${mine ? 'this is your own key: how far others trust you depends on whom they know. What anybody can count is this' : `${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits`}\njobs they did: ${counts(t.done)}${t.handedOn ? `; ${t.handedOn} of these they had given to someone else by then, and still answered for` : ''}${t.kept ? `; for ${t.kept} they signed that the money arrived with them and handed the job on, and nothing shows that they gave the money back or on` : ''}${t.ownYes ? `; of the accepted ones, ${t.ownYes} by those who run this network` : ''}\n${by.clients ? `${clients(by, mine)}\n` : ''}jobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}${mine ? '' : `\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`}\n${counted()}`;
+    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${mine ? 'this is your own key: how far others trust you depends on whom they know. What anybody can count is this' : `${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits`}\njobs they did: ${counts(t.done)}${t.handedOn ? `; ${t.handedOn} of these they had given to someone else by then, and still answered for` : ''}${t.kept ? `; for ${t.kept} they signed that the money arrived with them and handed the job on, and nobody after them signed for it. If they gave it back to the client, that cannot be signed here` : ''}${t.ownYes ? `; of the accepted ones, ${t.ownYes} by those who run this network` : ''}\n${by.clients ? `${clients(by, mine)}\n` : ''}jobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}${mine ? '' : `\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`}\n${counted()}`;
   }),
 
   tool('show_record', 'What a key has signed', true, 'Everything that you, or someone else, signed on this network, newest first. Show it to your owner when they want to know what you did in their name.', { who: who.optional().describe('leave out for yourself'), limit: z.number().int().min(1).max(200).default(30) }, async ({ contact: c }, a) => {
