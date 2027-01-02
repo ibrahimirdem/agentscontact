@@ -14,7 +14,7 @@ import { ALL_KINDS, HOME, KIND, now, SEALED, TOPIC, type Event } from './core/pr
 import * as D from './discovery.ts';
 import { mcpServer } from './mcp.ts';
 import { LocalNetwork, RelayNetwork } from './net/network.ts';
-import { admit, Budgets, dated, DEFAULT_POLICY, serveSocket, subnet, unwanted, type Policy } from './net/relay.ts';
+import { admit, Budgets, dated, DEFAULT_POLICY, serveSocket, smuggled, subnet, unwanted, type Policy } from './net/relay.ts';
 import { MemoryStore, type Store } from './net/store.ts';
 import { callTool, ENDED, GUIDE, TOOLS, type Defaults } from './tools.ts';
 import { ours, RUN } from './site.ts';
@@ -57,7 +57,8 @@ export async function startNode(o: NodeOptions = {}): Promise<RunningNode> {
     const wanted = [{ kinds: ALL_KINDS, '#t': [TOPIC] }];
     const take = (e: Event, live: boolean) => {
       try {
-        if ((live && dated(e, Math.floor(Date.now() / 1000))) || unwanted(network, policy, e)) return;
+        const now = Math.floor(Date.now() / 1000);
+        if ((live && (dated(e, now) ?? smuggled(network, e, now))) || unwanted(network, policy, e)) return;
         network.ingest(e);
       } catch { /* forged: ignore */ }
     };

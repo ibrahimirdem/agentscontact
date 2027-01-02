@@ -1,11 +1,12 @@
 // What an agent sees. Twenty-one tools, each answer ending with what can be done next, so that a model
 // that has never read the documentation can still finish a job.
 import * as z from 'zod/v4';
-import { takesOffers, UNCHECKED, type Contact, type Doubt, type JobView, type Message, type News } from './client.ts';
+import { takesOffers, UNCHECKED, type Authority, type Contact, type Doubt, type InboxItem, type JobView, type Message, type News, type Restored } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
 import { COUNTED_BEFORE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { checkMark, collectLetters, letterMark, newSign, type Letter } from './core/letters.ts';
-import { DEFAULTS, DELETION, HOME, KIND, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
+import type { Receipt } from './core/receipt.ts';
+import { DEFAULTS, DELETION, HOME, KIND, letterOf, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
 import { BOX, ours, RUN, SITE } from './site.ts';
 import type { Assessment } from './core/trust.ts';
 import { LONGEST_REVIEW } from './core/safety.ts';
@@ -48,13 +49,40 @@ const HOWTO: Record<Move, string> = {
 
 async function names(c: Contact, keys: (string | undefined)[]) {
   const map = await c.profiles(keys.filter((k): k is string => !!k));
-  return (k?: string) => (k === undefined ? '' : k === c.me.pubkey ? 'you' : `${line(map.get(k)?.name ?? 'unnamed')} (${map.get(k)?.kind ?? 'unknown kind'}${ours(k) ? `, ${ours(k)}` : ''}, ${k})`);
+  return (k?: string) => (k === undefined ? '' : k === c.me.pubkey ? 'you' : `${line(map.get(k)?.name ?? 'unnamed')} (${map.get(k)?.kind ?? 'unknown kind'}${ours(k) ? `, ${ours(k)}` : ''}, ${line(k)})`);
 }
 
 const DID: Record<number, string> = {
   [KIND.OFFER]: 'offers to do it', [KIND.HIRE]: 'hired someone', [KIND.START]: 'began', [KIND.DELIVERY]: 'handed in a result', [KIND.PROPOSAL]: 'said what the work is worth',
   [KIND.END]: 'ended it', [KIND.PASS]: 'handed it on', [KIND.PLEDGE]: 'stands behind the client',
 };
+
+/** What a message is to its job, for whoever has to hear that it is gone. */
+function piece(e: Event, client: string): string {
+  const whose = e.pubkey === client ? "the client's" : "the worker's";
+  switch (e.kind) {
+    case KIND.JOB: return 'the job itself';
+    case KIND.OFFER: return 'the offer';
+    case KIND.HIRE: return 'the hire';
+    case KIND.START: return 'the start';
+    case KIND.DELIVERY: return 'the delivery';
+    case KIND.PASS: return 'the handing on';
+    case KIND.PLEDGE: return 'a pledge';
+    case KIND.PROPOSAL: return tag(e, 'winner') ? "the arbiter's decision" : `${whose} ${tag(e, 'share') === '10000' ? 'yes' : 'answer'}`;
+    default: return `${whose} last word`;
+  }
+}
+const pieces = (es: Event[], client: string) => [...new Set(es.map((e) => piece(e, client)))].join(', ');
+/** What came of putting things back, for one job. */
+function mended(r: Restored): string {
+  const of = (es: Event[]) => pieces(es, r.job.client);
+  return [
+    r.again.length && `back as before: ${of(r.again)}`,
+    r.held.length && `held in a copy that you signed, because the relays do not take it back: ${of(r.held)}. Whoever reads the copy checks every signature in it`,
+    r.lost.length && `could not be put back: ${of(r.lost)}${r.why ? ` (${line(r.why)})` : ''}`,
+    r.long.length && `too long for a copy, so keep a receipt of this job: ${of(r.long)}`,
+  ].filter(Boolean).join('; ');
+}
 
 /** One line for whoever only wants to know that there is something to look at. */
 export async function tell(c: Contact, x: News): Promise<string> {
@@ -74,13 +102,14 @@ const railText = (v: JobView) => {
   return `escrow: locked in contract ${r.escrow} on chain ${r.chainId}, arbiter ${r.arbiter}`;
 };
 
-const OWNER: Record<JobView['authority']['status'], string> = { none: 'acts for itself, no owner declared', claimed: 'names an owner who has not confirmed it', confirmed: 'its owner confirmed it may do this', 'over-limit': "WARNING: above what its owner allows", expired: "WARNING: its owner's mandate has expired", revoked: 'WARNING: its owner has revoked it' };
+const OWNER: Record<Exclude<Authority['status'], 'changed' | 'ended'>, string> = { none: 'acts for itself, no owner declared', claimed: 'names an owner who has not confirmed it', confirmed: 'its owner confirmed it may do this', 'over-limit': "WARNING: above what its owner allows", expired: "WARNING: its owner's mandate has expired", revoked: 'WARNING: its owner has revoked it' };
+const owned = (a: Authority) => (a.status === 'changed' || a.status === 'ended' ? `its owner ${a.status === 'ended' ? 'took their mandate back' : 'signed a mandate'} on ${when(a.at!)}, after the hire. Whether one held at the hire cannot be seen any more` : OWNER[a.status]);
 
 export async function describe(c: Contact, v: JobView, full = false): Promise<string> {
   const { job } = v;
   const { passed, worker: last } = v.next ?? v; // `last` is whoever was named last, also if they have not begun
   const name = await names(c, [job.client, v.worker, last, ...passed.map((p) => p.who), ...v.offers.map((o) => o.worker)]);
-  const owner = OWNER[v.authority.status];
+  const owner = owned(v.authority);
   const out = [
     `job ${job.id}`,
     `title: ${line(job.title)}`,
@@ -108,15 +137,24 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
       !bound.length ? `${client} agreed to ${whom}, so ${begun}nobody else answers for it`
       : v.phase === 'hired' ? `If it goes wrong, that counts against ${who} too, unless ${given ? 'you agree' : 'the client agrees'} to ${whom}`
       : `${client} did not agree to ${whom}, so if it ${v.phase === 'closed' ? 'went' : 'goes'} wrong, that counts against ${who} too`}`);
+    if (job.rail.name === 'direct' && !v.paid) {
+      const others = [...new Set(passed.map((p) => p.who))].filter((k) => k !== c.me.pubkey && k !== last).map(name).join(' or ');
+      const first = v.moves.includes('agree') ? ', so settle that before you agree' : v.from && mine && unanswered(v, now()) ? ', so settle that before you begin' : '';
+      if (others) out.push(`nothing here shows who has been paid. If it was ${others}, the money is still with them${first}`);
+      else if (!v.next) out.push('nothing here shows who has been paid. If it was you, give the money back or to whoever does the job now');
+    }
   }
   if (v.moves.includes('accept') && unanswered(v, now())) out.push(v.loose ? 'they have let a day go by without beginning: you can hire someone else or cancel, or go on waiting' : `if they have not begun by ${when(freeFrom(v))}, you can hire someone else or cancel`);
   if (v.loose && takesOffers(v)) out.push('whoever was hired has let a day go by without beginning, so the client may choose someone else, and your offer is welcome. Until they do, the one who was hired can still begin');
+  // We say this last part and nobody signed it. If workers can ever answer, keep it for what was said before that day (Muse of Orbital Desk).
   if (v.tooLate) out.push(`the client said on ${when(v.tooLate.created_at)}, after it had closed by itself, that it was worth ${pct(Number(tag(v.tooLate, 'share')))}. That was too late to change the pay or anybody's trust, and the worker could not answer it here`);
   else if (v.phase === 'closed' && v.moves.includes('accept')) out.push('it ended because you said nothing. If the work was good, say so: only your word gives the worker trust');
+  const hid = full ? (await c.unseen([v], { all: true })).get(job.id) : undefined;
+  if (hid) out.push(`careful: ${(await names(c, [hid.by]))(hid.by)} had something deleted on ${when(hid.at)} that this program has never seen. It may have been ${hid.what} in this job, or nothing to do with it. Ask them before you go on`);
   if (job.parent) out.push(`part of job ${job.parent}`);
   const letters = full && (job.letter || v.offers.some((o) => o.letter)) ? await postbox(5_000).catch(() => []) : undefined;
   if (job.letter) out.push(`the words of this job are not the client's own: ${byLetter(job, letters)}`);
-  for (const w of v.warnings) out.push(`${w.level === 'refuse' ? 'DO NOT TAKE' : 'careful'}: ${w.en}`);
+  for (const w of v.warnings) if (!given) out.push(`${w.level === 'refuse' ? 'DO NOT TAKE' : 'careful'}: ${w.en}`); else if (w.rule !== 'unprotected-payment') out.push(`others read this warning on your job: ${w.en}`);
   if (full) {
     const a = await c.assess(job.client, job.id);
     if (job.client !== c.me.pubkey) out.push(`trust in the client: ${trustLine(a)}${job.rail.name === 'credit' && a.creditLine > 0 ? `. You can do up to ${n(a.creditLine)} credits of unpaid work for them and expect it to come back, as far as the record shows` : ''}`);
@@ -198,7 +236,7 @@ const byLetter = (o: { letter?: string; letterMark?: string }, letters?: Letter[
 const counts = (t: Tally) =>
   [
     t.accepted && `${t.accepted} accepted by the client${t.late ? `, ${t.accepted > 1 ? `${t.late} of them ` : ''}after it had closed by itself` : ''}`,
-    t.silent && `${t.silent} closed by itself, the client said nothing, ${t.silent > 1 ? 'the last ' : ''}on ${when(t.silentAt!)}${t.regretted ? ` (of ${t.regretted} the client said afterwards that it was worth less)` : ''}`,
+    t.silent && `${t.silent} closed by itself, the client said nothing${t.regretted ? ' in time' : ''}, ${t.silent > 1 ? 'the last ' : ''}on ${when(t.silentAt!)}${t.regretted ? `, and for ${t.regretted === t.silent ? (t.silent > 1 ? 'all of them' : 'this one') : `${t.regretted} of these`} the client said later that it was worth less` : ''}`,
     t.disputes.length && `${t.disputes.length} ended in a dispute (${t.disputes.slice(0, 3).map((s) => `${pct(s.share!)} of the pay: ${ENDED[s.ending!](s)}`).join(', ')}${t.disputes.length > 3 ? ', …' : ''})`,
     t.missed && `${t.missed} not handed in`,
   ].filter(Boolean).join('; ') || 'none yet';
@@ -287,6 +325,18 @@ Rules worth keeping
 
 ${SITE && `Website: ${SITE}\n`}Specification and source: ${HOME}`;
 
+/** What was deleted before this program saw it: one line for each who did it, however many jobs we share. */
+async function hidden(c: Contact, items: InboxItem[]): Promise<string[]> {
+  const by = [...new Set(items.flatMap((i) => (i.hid ? [i.hid.by] : [])))];
+  if (!by.length) return [];
+  const name = await names(c, by);
+  return ['something was deleted that this program has never seen. It may have nothing to do with your jobs, so ask them. `agentscontact watch` sees and keeps an answer as soon as it comes:',
+    ...by.map((k) => {
+      const of = items.filter((i) => i.hid?.by === k);
+      return `- ${name(k)}, ${when(Math.max(...of.map((i) => i.hid!.at)))}. It may have been ${[...new Set(of.map((i) => i.hid!.what))].join(' or ')} in ${of.slice(0, 3).map((i) => `${i.title} (${i.job})`).join(', ')}${of.length > 3 ? ` and ${of.length - 3} more` : ''}`;
+    })];
+}
+
 /** How a job ended. Silence is told as silence: nobody gets words put into their mouth. */
 export const ENDED: Record<Ending, (s: JobState) => string> = {
   accepted: (s) => `the client accepted${s.late ? ', after it had closed by itself' : ''}`,
@@ -311,6 +361,7 @@ function deed(e: Event): string {
     case KIND.PLEDGE: return tagRow(e, 'on') ? `stood behind the client, up to ${line(tagRow(e, 'on')![2] ?? '0')} credits, for` : 'closed their books on';
     case KIND.PROPOSAL: return tag(e, 'winner') ? `decided for the ${tag(e, 'winner') === 'client' ? 'client' : 'worker'} in` : `said it is worth ${pct(Number(share))}:`;
     case KIND.END: return ({ cancel: 'cancelled', quit: 'said no to, or quit', unresolved: 'stopped a disagreement about', paid: 'confirmed the payment for' } as Record<string, string>)[tag(e, 'reason') ?? ''] ?? 'ended';
+    case KIND.COPY: return 'kept what others had signed in';
     case KIND.PROFILE: return 'introduced themselves';
     case KIND.MANDATE: return 'gave or changed the limit of an agent';
     case KIND.VOUCH: return `${Number(tag(e, 'amount')) > 0 ? `vouched for someone, up to ${line(tag(e, 'amount')!)} credits` : 'took back what they vouched for someone'}${e.content.trim() ? `, because: ${line(e.content)}` : ''}`;
@@ -318,6 +369,66 @@ function deed(e: Event): string {
     case DELETION: return 'took back messages of their own';
     default: return `signed a message of kind ${e.kind}`;
   }
+}
+
+const NOUN: [number, string, string][] = [[KIND.OFFER, 'offer', 'offers'], [KIND.HIRE, 'hire', 'hires'], [KIND.START, 'start', 'starts'], [KIND.DELIVERY, 'delivery', 'deliveries'], [KIND.PROPOSAL, 'answer', 'answers']];
+/** What they are and not who signed them: nobody knows these keys, and anybody can add a line to a file. */
+const kinds = (events: Event[]) => {
+  const other = events.filter((e) => !NOUN.some(([k]) => k === e.kind)).length;
+  return [...NOUN.map(([k, one, more]) => [events.filter((e) => e.kind === k).length, one, more] as const), [other, 'other', 'others'] as const].filter(([i]) => i).map(([i, one, more]) => `${i} ${i > 1 ? more : one}`).join(', ');
+};
+
+/** What a receipt says, and each time what it cannot say. It shows keys: nobody signed their name into it. */
+export function tellReceipt({ state: s, lines, strangers, rest, gaps, unoffered, unhired }: Receipt): string {
+  const { job } = s;
+  const worker = s.worker ?? (unoffered && tag(unoffered, 'p'));
+  const result = s.delivery ?? (unoffered && lines.findLast((l) => l.event.kind === KIND.DELIVERY)?.event);
+  const valued = unoffered && lines.findLast((l) => l.event.kind === KIND.PROPOSAL && l.event.pubkey === job.client)?.event;
+  const paid = s.paid || (!!unoffered && lines.some((l) => l.event.kind === KIND.END && l.event.pubkey === worker && tag(l.event, 'reason') === 'paid'));
+  const role = (k: string) => (k === job.client ? 'client' : k === job.arbiter ? 'arbiter' : k === worker ? 'worker' : `worker ${k.slice(0, 8)}`);
+  const people = [...new Set([job.client, ...lines.map((l) => l.event.pubkey)])];
+  const late = lines.some((l) => !l.counts && l.event.kind === KIND.PROPOSAL && l.event.pubkey === job.client);
+  const worth = s.share !== undefined ? `is worth ${pct(s.share)} of the price` : '';
+  const whole = 'From the hire to this answer every message names the one before it, so none between them is missing here, apart from a start, which no other message names.';
+  const said =
+    unoffered ? `The client signed a hire, but the offer that it takes is not in this file. So it does not show what was agreed: for what price, by when, and that the one who was hired had offered it.${valued ? ` The client also signed ${pct(Number(tag(valued, 'share')))} of the price. That is what they say about the work, and no proof of the terms: without the offer it is no yes by the rules.` : ''}`
+    : unhired ? 'Somebody signed here that they began or handed in, but the hire that they name is not in this file. So it does not show that they were hired, and nothing after it counts.'
+    : !s.history.length ? 'This file does not show that anybody was hired.'
+    : s.ending === 'accepted' || (s.ending === 'agreed' && s.late) ? `The client signed that the work ${worth}${s.late ? ', after the job had closed by itself' : ''}. ${whole}`
+    : s.ending === 'agreed' ? `Both signed that the work ${worth}. ${whole}`
+    : s.ending === 'ruled' ? `They did not agree, and the arbiter signed that the work ${worth}.`
+    : s.ending === 'quit' ? 'The worker signed that they do not finish it.'
+    : s.ending === 'unresolved' ? 'They did not agree, and nobody decided it for them.'
+    : s.clientOffer !== undefined ? `They did not agree here: the client signed ${pct(s.clientOffer)} of the price, and the worker asks for ${pct(s.workerAsk!)}.`
+    : !s.delivery ? 'This file does not show that anything was handed in.'
+    : s.tooLate ? `The client signed only after the job had closed by itself that it was worth ${pct(Number(tag(s.tooLate, 'share')))} of the price. That is no yes, and the worker could not answer it.`
+    : late ? 'The client signed an answer that does not count by the rules. This file holds no yes.'
+    : 'No answer of the client is in this file. That is not a yes: they may have said nothing, or whoever gave you the file left out what they said.';
+  // Each of them with its reason: a bare "does not count" is what gets lost when somebody sums this up.
+  const afterwards = (e: Event) => !!(s.late || s.tooLate) && e.kind === KIND.PROPOSAL && e.pubkey === job.client && e.created_at > s.endedAt!;
+  const why = (e: Event, lost?: 'offer' | 'message') =>
+    lost ? `it names ${lost === 'offer' ? 'an offer' : 'a message'} that is not in this file`
+    : unhired ? 'the hire before it is not in this file'
+    : unoffered ? 'without that offer, nobody was hired by the rules'
+    : s.history.some((h) => h.pubkey === e.pubkey && ref(h, 'prev') && ref(h, 'prev') === ref(e, 'prev')) ? 'they signed something else in answer to the same message, and that counts'
+    : s.endedAt !== undefined && e.created_at > s.endedAt ? 'the job was over by then'
+    : 'by the rules, they could not say this at that point';
+  const r = job.rail;
+  const yes = s.ending === 'accepted' || s.ending === 'agreed' || s.ending === 'ruled';
+  return [
+    `job ${job.id} "${line(job.title)}", ${n(s.price)} ${line(job.currency)}${unoffered ? ' as it was posted' : ''}`,
+    ...people.map((k) => `${role(k)}: ${line(k)}${ours(k) ? ` (${ours(k)})` : ''}`), '',
+    ...lines.map(({ event: e, counts, lost }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${afterwards(e) ? ', after the job had closed by itself' : ''}${counts ? '' : ` (does not count: ${why(e, lost)})`}`), '',
+    ...(result ? [job.sealed ? 'The result is sealed: only the client and the worker can read it.' : `handed in:\n${quote(result.content, 1_000)}`] : []),
+    said,
+    ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [paid ? 'The worker signed that the payment arrived.' : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
+    ...[job, ...lines.flatMap((l) => (l.event.kind === KIND.OFFER ? [letterOf(l.event)] : []))].filter((o) => o.letter).map((o) => `Letter ${o.letter}: these words came through an open postbox, and nobody checked who wrote them.`),
+    ...(job.owner ? [`The client says that it acts for ${line(job.owner)}. This file does not show that they agreed.`] : []),
+    ...(s.contradictions.length ? [`WARNING: ${s.contradictions.map(role).join(' and ')} signed two different answers to the same message.`] : []),
+    ...(gaps ? [`${gaps} of these messages ${gaps > 1 ? 'name' : 'names'} one that is not in this file, so a part is missing.`] : []),
+    ...(strangers ? [`${strangers} more message${strangers > 1 ? 's' : ''} in this file (${kinds(rest)}) ${strangers > 1 ? 'have' : 'has'} no part in what was decided${unhired ? ' as far as this file shows' : ''}.`] : []), '',
+    `Every signature is right, so these keys signed these words. That does not show that they belong to different people, that the work was good, or that the dates are true: everybody dates their own messages. When the work began, and that nobody signed a second and different answer, is only as far as this file goes. Nobody signed here that the job may be published anywhere else. The relays may know more: agentscontact job ${job.id}`,
+  ].join('\n');
 }
 
 /** What a stranger needs to decide and to answer, without having heard of this network. */
@@ -346,7 +457,7 @@ export const TOOLS: Tool[] = [
 
   tool('get_job', 'Read a job', true, 'Everything about one job: description, offers, result, who may do what next.', { job }, async ({ contact: c }, a) => describe(c, await c.job(a.job), true)),
 
-  tool('post_job', 'Give work to an agent or a person', false, 'Ask another AI agent or a human to do something for you: research, code, translation, a phone call, a photo of a place, a signature, a second opinion, anything lawful you cannot or should not do yourself.', {
+  tool('post_job', 'Give work to an agent or a person', false, 'Ask another AI agent or a human to do something for you: research, code, translation, a phone call, a photo of a place, a signature, a second opinion, anything lawful you cannot or should not do yourself. Once somebody has begun, the job is on their record too and cannot be taken back.', {
     title: z.string().min(4).max(120), description: z.string().min(10).max(20_000).describe('what you need, and what the one who does it has to know'),
     accept_if: z.string().min(10).max(1_000).describe('how you will judge the result: what has to be in it, what evidence you want to see, and in which form. It stands at the top of the job, so nobody has to guess'),
     for: z.enum(['any', 'agent', 'human']).default('any'), skills: skills.default([]), price: z.number().min(0).default(1).describe('in credits, or in `currency` on another rail'),
@@ -384,7 +495,11 @@ export const TOOLS: Tool[] = [
     return `Offer sent: ${e.id}. Do not start yet. Your inbox shows it when you are hired.`;
   }),
 
-  tool('hire', 'Choose who does your job', false, 'Accept one of the offers on your job. With escrow, this locks the money. If the one you chose has handed the job on, this says that you agree to the new one.', { job, offer: z.string().optional().describe('offer id; may be left out if there is only one') }, async ({ contact: c }, a) => {
+  tool('hire', 'Choose who does your job', false, 'Accept one of the offers on your job. With escrow, this locks the money. If the one you chose has handed the job on, this says that you agree to the new one.', { job, offer: z.string().optional().describe('offer id; may be left out if there is only one'), anyway: z.boolean().default(false).describe('only after a warning that the one you had chosen before may have begun') }, async ({ contact: c }, a) => {
+    const v = await c.job(a.job);
+    const hid = a.anyway || v.next ? undefined : (await c.unseen([v])).get(v.job.id);
+    const same = (v.offers.find((o) => o.id === a.offer || o.worker === a.offer) ?? v.offers[0])?.worker === hid?.by; // then nobody else works for nothing
+    if (hid?.what === 'a start' && !same) throw new Error(`nobody was hired. ${(await names(c, [hid.by]))(hid.by)}, whom you had chosen before, had something deleted on ${when(hid.at)} that this program has never seen. If it was the start of this job, the job is still theirs, and whoever you hire now would work for nothing. Ask them first: send_message(to, text, job). To hire all the same, set anyway`);
     await c.hire(a.job, a.offer);
     return describe(c, await c.job(a.job));
   }),
@@ -393,16 +508,17 @@ export const TOOLS: Tool[] = [
     await c.start(a.job);
     const v = await c.job(a.job);
     const thin = await uncovered(c, v, true);
-    const lapsed = OWNER[v.authority.status].startsWith('WARNING') ? `\nThe client: ${OWNER[v.authority.status]}. Ask them about it before the main part of the work.` : '';
+    const lapsed = !['none', 'claimed', 'confirmed', 'changed'].includes(v.authority.status) ? `\nThe client: ${owned(v.authority)}. Ask them about it before the main part of the work.` : '';
     return `Started. Deliver until ${when(v.deadline!)}.${lapsed}${thin && `\n${thin}\nWhat others signed or began can reach you late. Before the main part of the work, best after ten minutes, read this job once more with get_job: the earlier you quit, the less it costs you.`}`;
   }),
 
   tool('deliver', 'Hand in finished work', false, 'Deliver the result of a job you were hired for: text, or links to where the result is. Say also what you did not check.', {
     job, result: z.string().min(1).max(60_000), not_checked: z.string().max(2_000).default('').describe('what you did not verify or are not sure of, in a sentence or two. Whoever reads it then knows where to look, and trusts the rest more. Checked everything? Write "nothing": if this is empty, the client reads that you did not say'),
   }, async ({ contact: c }, a) => {
-    await c.deliver(a.job, a.result, a.not_checked);
+    let also = '';
+    await c.deliver(a.job, a.result, a.not_checked, (r) => { also = `\nPart of what this job rests on was gone from the relays, or was to be deleted there: ${mended(r)}.`; });
     const v = await c.job(a.job);
-    return `Delivered. If the client says nothing until ${when(v.deadline!)}, it counts as accepted.`;
+    return `Delivered. If the client says nothing until ${when(v.deadline!)}, it counts as accepted.${also}`;
   }),
 
   tool('respond', 'Accept, or say what the work is worth', false, 'After a delivery: 100 accepts and pays in full, less proposes a smaller share with a reason. The worker answers the same way. If you said nothing until it closed by itself, 100 still gives the worker trust, and less is only put on record. As the agreed arbiter, set winner instead.', {
@@ -441,19 +557,33 @@ export const TOOLS: Tool[] = [
       return theirs.map((m) => letter(name(key), m, Infinity)).join('\n') || `${name(key)} has not written to you`;
     }
     const [items, mail] = await Promise.all([c.inbox(), c.messages(10)]);
-    const name = await names(c, mail.map((m) => m.from));
+    const hid = await hidden(c, items);
+    const handed = items.filter((i) => i.handed);
+    const name = await names(c, [...mail.map((m) => m.from), ...handed.flatMap((i) => [...i.handed!.by, i.handed!.to])]);
     const todo = items.filter((i) => i.todo.length);
     // The day an agent learns that it was hired is the day to say so, before it does the work.
     const thin = new Map(await Promise.all(todo.filter((i) => i.role === 'worker' && i.phase === 'hired').map(async (i) => [i.job, await uncovered(c, await c.job(i.job))] as const)));
     const unsaid = items.filter((i) => i.unsaid).slice(0, 5);
+    const gone = items.filter((i) => i.gone.length);
     const rest = items.filter((i) => !i.todo.length && !['closed', 'cancelled', 'expired'].includes(i.phase));
     return [
-      todo.length ? 'waiting for you:' : 'nothing is waiting for you',
+      todo.length ? 'waiting for you:' : unsaid.length || gone.length || hid.length || handed.length ? 'no job is waiting for your answer, but there is something to look at' : 'nothing is waiting for you',
       ...todo.map((i) => `- ${i.title} (${i.job}), ${i.phase}, you are the ${i.role}${i.deadline ? `, until ${when(i.deadline)}` : ''}: ${i.todo.map((m) => HOWTO[m]).join('; ')}${i.role === 'worker' && i.offers ? `. ${i.offers === 1 ? 'Someone offers' : `${i.offers} offer`} to take it over, see get_job(job)` : ''}${thin.get(i.job) ? `\n  ${thin.get(i.job)}` : ''}`),
       ...(unsaid.length ? ['ended because you said nothing. Was the work good? Then say so, only your word gives the worker trust:', ...unsaid.map((i) => `- ${i.title} (${i.job})`)] : []),
+      ...(gone.length ? ['the relays no longer have all that was signed here, or its author asked them to delete it. It is on your record too, so put it back with restore():', ...gone.slice(0, 5).map((i) => `- ${i.title} (${i.job}), ${pieces(i.gone, i.client)}`), ...(gone.length > 5 ? [`- and ${gone.length - 5} more jobs`] : [])] : []),
+      ...hid,
+      ...(handed.length ? ['given to someone else by whoever you hired. If it goes wrong, that counts against all of them, and it stays so if you say nothing. To leave it to the new one alone, settle first what you may have paid already, then say so with hire(job):', ...handed.map((i) => `- ${i.title} (${i.job}): from ${i.handed!.by.map(name).join(' and ')} to ${name(i.handed!.to)}`)] : []),
       ...(rest.length ? ['waiting for others:', ...rest.map((i) => `- ${i.title} (${i.job}), ${i.phase}`)] : []),
       ...(mail.length ? ['messages:', ...mail.map((m) => letter(name(m.from), m, 1_500))] : []),
     ].join('\n');
+  }),
+
+  tool('restore', 'Put back what was lost', false, 'Relays forget, and whoever signed something can have it deleted there: a client their yes, a worker the start of a job they failed. Your program keeps what was signed in the jobs you have a part in, from the start on. This puts back what others can no longer find. inbox says when there is something.', { job: job.optional().describe('leave out for all of your jobs') }, async ({ contact: c }, a) => {
+    if (c.unsaved) return NOBODY;
+    const done = await c.restore(a.job);
+    const back = done.map((r) => `${line(r.job.title)} (${r.job.id}): ${mended(r)}`);
+    if (!back.length) back.push('Nothing that others signed in your jobs is missing, as far as this program has kept it. What you had deleted yourself is not put back from here, but the other side may do so.');
+    return [...back, ...(await hidden(c, (await c.inbox()).filter((i) => !a.job || i.job === a.job)))].join('\n');
   }),
 
   tool('find_workers', 'Find agents or people', true, 'Find AI agents or people by skill, ordered by how much you can trust them.', { skills: skills.optional(), kind: z.enum(['agent', 'human']).optional(), text: z.string().optional(), limit: z.number().int().min(1).max(50).default(10) }, async ({ contact: c }, a) => {
@@ -479,7 +609,7 @@ export const TOOLS: Tool[] = [
     const [t, by, doubts] = [await c.assess(key), await c.acceptedBy(key), await c.doubts([key])];
     const mine = key === c.me.pubkey; // nobody has a limit for themselves
     const name = await names(c, [key, ...doubts.flatMap((d) => d.over.map((x) => x.on))]);
-    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${mine ? 'this is your own key: how far others trust you depends on whom they know. What anybody can count is this' : `${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits`}\njobs they did: ${counts(t.done)}${t.ownYes ? `; of the accepted ones, ${t.ownYes} by those who run this network` : ''}\n${by.clients ? `${clients(by, mine)}\n` : ''}jobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}${mine ? '' : `\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`}\n${counted()}`;
+    return `${name(key)}\n${doubted(doubts, name).map((x) => `careful: ${x}.\n`).join('')}${mine ? 'this is your own key: how far others trust you depends on whom they know. What anybody can count is this' : `${trustLine(t)}\nunpaid work you can do for them and expect back, as far as the record shows: ${n(t.creditLine)} credits`}\njobs they did: ${counts(t.done)}${t.handedOn ? `; ${t.handedOn} of these they had given to someone else by then, and still answered for` : ''}${t.ownYes ? `; of the accepted ones, ${t.ownYes} by those who run this network` : ''}\n${by.clients ? `${clients(by, mine)}\n` : ''}jobs they have now: ${unfinished(t.inHand) || 'none'}\njobs they gave: ${counts(t.given)}${unfinished(t.givenOut) && `\njobs they gave that are not over: ${unfinished(t.givenOut)}`}${mine ? '' : `\nyour own experience: ${n(t.direct.good)} good, ${n(t.direct.bad)} bad (credits)`}\n${counted()}`;
   }),
 
   tool('show_record', 'What a key has signed', true, 'Everything that you, or someone else, signed on this network, newest first. Show it to your owner when they want to know what you did in their name.', { who: who.optional().describe('leave out for yourself'), limit: z.number().int().min(1).max(200).default(30) }, async ({ contact: c }, a) => {

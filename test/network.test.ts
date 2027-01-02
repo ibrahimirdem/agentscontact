@@ -11,7 +11,7 @@ import { Relay } from 'nostr-tools/relay';
 import { WebSocketServer } from 'ws';
 import { Contact, type News } from '../src/client.ts';
 import { newIdentity } from '../src/core/identity.ts';
-import { jobTemplate, KIND, tag, threadTemplate, type Event } from '../src/core/protocol.ts';
+import { deletionTemplate, jobTemplate, KIND, tag, threadTemplate, type Event } from '../src/core/protocol.ts';
 import { LocalNetwork, RelayNetwork, type Network } from '../src/net/network.ts';
 import { SqliteStore } from '../src/net/sqlite.ts';
 import { MemoryStore } from '../src/net/store.ts';
@@ -204,8 +204,27 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   assert.match(await use(second, 'get_job', { job: early }), /The client agreed to you, so once you begin, nobody else answers for it/);
   const never = await again('Count the pages');
   await second.start(never);
+  assert.match(await read(client, 'inbox'), /^no job is waiting for your answer, but there is something to look at\ngiven to someone else by whoever you hired\.[^\n]*it stays so if you say nothing[^\n]*\n- Count the pages \([0-9a-f]+\): from First \([^)]*\) to Second \([^)]*\)\n(?!-)/, 'only the one that they have not agreed to');
   clock += 2 * 86_400;
   assert.match(await use(client, 'get_job', { job: never }), /You did not agree to who did it, so if it went wrong, that counts against them too/);
+  assert.match(await use(client, 'check_trust', { who: first.me.pubkey }), /jobs they did: 2 not handed in; 1 of these they had given to someone else by then, and still answered for\n/);
+  assert.doesNotMatch(await use(client, 'check_trust', { who: second.me.pubkey }), /still answered for/);
+
+  // Paid by hand: nobody signed who has the money, so whoever could lose it is told before they agree or begin.
+  const { id: byHand } = await client.post({ title: 'Count the chapters', description: 'In ten books', price: 20, currency: 'EUR', rail: { name: 'direct', how: 'bank transfer' }, within: 86_400 });
+  await first.offer(byHand, { message: 'I can' });
+  await client.hire(byHand);
+  await first.start(byHand);
+  clock += 60;
+  await second.offer(byHand, { message: 'I would finish it' });
+  await first.pass(byHand, second.me.pubkey);
+  const see = (c: Contact) => { c.forget(); return use(c, 'get_job', { job: byHand }); };
+  assert.match(await see(client), /nothing here shows who has been paid\. If it was First [^\n]*, the money is still with them, so settle that before you agree\n/);
+  assert.doesNotMatch(await see(client), /You rely on the client/);
+  assert.match(await see(second), /If it was First [^\n]*, so settle that before you begin\n[^]*You rely on the client/);
+  assert.match(await use(client, 'hire', { job: byHand }), /If it was First [^\n]*, the money is still with them\n/);
+  await second.start(byHand);
+  assert.match(await see(first), /If it was you, give the money back or to whoever does the job now\n/);
 });
 
 test('a job waits for me only when it is my turn', async () => {
@@ -254,7 +273,7 @@ test('what was closed in silence can still get its word, and an open job has a l
   const said = await use(client!, 'respond', { job: id, share: 40, reason: 'c is missing' });
   assert.match(said, /worker received 100% \(closed by itself: the client said nothing\)[^]*the client said on 20.*, after it had closed by itself, that it was worth 40%\. That was too late to change the pay or anybody's trust, and the worker could not answer it here\nyou can: respond\(job, 100\) to accept the work$/);
   assert.match(await use(worker!, 'get_job', { job: id }), /client said:\n<stranger-text>\nc is missing\n/);
-  assert.match((await seen())!, /the client said nothing, on .*Z \(of 1 the client said afterwards that it was worth less\)$/);
+  assert.match((await seen())!, /the client said nothing in time, on .*Z, and for this one the client said later that it was worth less$/);
   assert.deepEqual([(await client!.inbox()).map((i) => [i.todo, i.unsaid]), (await client!.assess(worker!.me.pubkey)).limit], [[[[], false]], 0]);
   await assert.rejects(client!.propose(id, 10, 'and worse'), /time to object has passed/);
   await client!.accept(id);
@@ -507,8 +526,40 @@ test('an owner can bound and stop their agent', async () => {
   await boss.mandate(ai.me.pubkey, { perJob: 0, until: 0 });
   assert.equal(await status('Later'), 'revoked');
   await assert.rejects(ai.hire(later), /does not hold any more \(revoked\)/);
-  assert.match(await use(worker, 'start_job', { job: small }), /Started\. Deliver until .*\nThe client: WARNING: its owner has revoked it\. Ask them/);
+  assert.match(await use(worker, 'start_job', { job: small }), /Started\. Deliver until .*\nThe client: its owner took their mandate back on .*, after the hire\. .*\. Ask them/);
   await assert.rejects(ai.post({ title: 'After', description: 'Revoked', price: 1 }), /revoked/);
+});
+
+test('a mandate that runs out after the hire was good for that job', async () => {
+  let at = 1_800_000_000;
+  const network = new LocalNetwork(new MemoryStore());
+  const [boss, worker] = [1, 2].map(() => new Contact({ secret: newIdentity().secret, network, clock: () => at }));
+  const ai = new Contact({ secret: newIdentity().secret, network, clock: () => at, owner: boss!.me.pubkey });
+  await boss!.mandate(ai.me.pubkey, { perJob: 5, until: at + 100 });
+  const [taken, open] = [await ai.post({ title: 'Taken', description: 'The words', price: 1 }), await ai.post({ title: 'Open', description: 'The words', price: 1 })];
+  for (const j of [taken, open]) await worker!.offer(j.id, { message: 'I can' });
+  at += 90;
+  await ai.hire(taken.id);
+  at += 60;
+  const status = async (id: string) => (await worker!.job(id)).authority.status;
+  assert.deepEqual([await status(taken.id), await status(open.id)], ['confirmed', 'expired']);
+
+  // The relays keep only the newest one. When that is newer than the hire, it says nothing about the day of the hire.
+  await boss!.mandate(ai.me.pubkey, { perJob: 5, until: at + 1_000 });
+  assert.deepEqual([await status(taken.id), await status(open.id)], ['changed', 'confirmed']);
+  const said = async () => describe(worker!, await worker!.job(taken.id));
+  assert.match(await said(), /; its owner signed a mandate on [^,]*, after the hire\. Whether one held at the hire cannot be seen any more/);
+  at += 60;
+  await boss!.mandate(ai.me.pubkey, { perJob: 0, until: 0 });
+  assert.deepEqual([await status(taken.id), await status(open.id)], ['ended', 'revoked']);
+  assert.match(await said(), /; its owner took their mandate back on [^,]*, after the hire/);
+  assert.doesNotMatch(await said(), /WARNING/);
+  const start = TOOLS.find((t) => t.name === 'start_job')!;
+  assert.match(await start.run({ contact: worker! } as never, { job: taken.id } as never), /The client: its owner took their mandate back on .*\. Ask them about it before the main part of the work/);
+  // Another program may hire all the same.
+  const { offers } = await worker!.job(open.id);
+  await network.publish(finalizeEvent(threadTemplate(KIND.HIRE, open, { offer: offers[0]!.id, to: [worker!.me.pubkey], at }), ai.me.secret));
+  assert.match(await start.run({ contact: worker! } as never, { job: open.id } as never), /The client: WARNING: its owner has revoked it\. Ask them/);
 });
 
 test('private messages reach only their reader', async () => {
@@ -767,6 +818,12 @@ test('the operator can remove a job, and people can take back their own words', 
   assert.equal(store.query([{ kinds: [1984], '#e': [loose.id] }]).length, 1);
   await assert.rejects(new Contact({ secret: b.me.secret, network: b.network }).erase().then(() => a.job(loose.id)).then((v) => { assert.equal(v.job.id, loose.id); throw new Error('still there'); }), /still there/); // others cannot erase it
 
+  const taken = store.query([{ kinds: [KIND.OFFER], authors: [b.me.pubkey] }]);
+  await b.offer(loose.id, { message: 'me too' });
+  assert.equal(await b.erase(), 1);
+  assert.deepEqual(store.query([{ kinds: [KIND.OFFER], authors: [b.me.pubkey] }]).map((e) => e.id), taken.map((e) => e.id), 'an offer that nobody took up goes, the other one is part of the job');
+  await b.network.publish(finalizeEvent(deletionTemplate(taken), b.me.secret));
+  assert.equal((await b.job(kept.id)).phase, 'hired');
   assert.equal(await a.erase(), 2);
   await assert.rejects(b.job(loose.id), /not found/);
   assert.equal((await a.profiles([a.me.pubkey])).size, 0);

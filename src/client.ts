@@ -7,19 +7,25 @@ import { ACT, contentHash, termsOf, type ActName, type EscrowClient } from './ch
 import { booksOf } from './core/books.ts';
 import { addressOf, identityFrom, type Identity } from './core/identity.ts';
 import { answerable, BPS, countsFor, freeFrom, givenOut, inHand, movesFor, reduce, seenBy, takers, tally, unanswered, withChain, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
+import { atStake, inside, pack, partOf, unpack, worthKeeping } from './core/copy.ts';
 import { backers, chainOf, freedEarly, isIdle, LEAST, standing, unseen, type Chain } from './core/pledge.ts';
 import * as P from './core/protocol.ts';
 import { KIND, TOPIC, type Event, type EventTemplate, type Job, type JobDraft, type Profile } from './core/protocol.ts';
+import { receipt } from './core/receipt.ts';
 import { screen, refused, type Finding } from './core/safety.ts';
 import { creditBalance, record, TrustGraph, type Assessment, type TrustOptions } from './core/trust.ts';
+import type { Filter } from './net/filter.ts';
 import type { Network } from './net/network.ts';
+import { MemoryStore } from './net/store.ts';
 import { ours } from './site.ts';
 
-export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' };
+/** `changed` and `ended`: the owner signed the only mandate that is still to be had on `at`, after the hire, so nobody can tell any more what they allowed when it counted. */
+export type Authority = { owner?: string; status: 'none' | 'claimed' | 'confirmed' | 'over-limit' | 'expired' | 'revoked' | 'changed' | 'ended'; at?: number };
 export type JobView = JobState & { moves: Move[]; warnings: Finding[]; authority: Authority; onChain?: { state: string; deadline: number } };
 /** Anybody may offer to do it: nobody has it, or whoever was hired let their day go by, so that the client may choose again. */
 export const takesOffers = (v: Pick<JobView, 'phase' | 'loose' | 'moves'>) => v.phase === 'open' || (!!v.loose && v.moves.includes('offer'));
-export type InboxItem = { job: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean }; // offers: to do it, or for its worker, to take it over. unsaid: it ended because I, the client, said nothing
+export type Unseen = { by: string; at: number; what: 'a start' | 'an answer' | 'a yes to your offer' };
+export type InboxItem = { job: string; client: string; title: string; phase: string; role: 'client' | 'worker' | 'arbiter' | 'bidder'; todo: Move[]; offers: number; deadline?: number; unsaid: boolean; gone: Event[]; hid?: Unseen; handed?: { by: string[]; to: string } }; // offers: to do it, or for its worker, to take it over. unsaid: it ended because I, the client, said nothing. gone: messages of others that the relays no longer give, or will not for long. hid: the other side had something deleted that I never saw. handed: whoever I hired gave it to someone else, and I have not said whether I agree
 export type Message = { id: string; from: string; to: string; text: string; at: number; about?: string };
 export type News = { what: 'job'; job: JobView } | { what: 'thread'; job: JobView; event: Event } | { what: 'message'; from: string; about?: string };
 
@@ -45,7 +51,18 @@ export type ContactOptions = {
   stopped?: () => string | undefined; // asked before anything is signed: why nothing may be, if so
   save?: () => void; // the key is new and nobody has it yet: called once, before the first thing is signed with it
   keep?: { read: () => Event[]; add: (e: Event) => void }; // my own copy of what I signed about my trust, and of the pledges I lean on: relays forget, and I must not promise the same thing twice, nor lose my place
+  past?: { read: () => Event[]; add: (e: Event) => void }; // what was signed in the jobs I have a part in, from the start on. Without it nothing is kept: a relay may forget, and an author may have their half deleted
 };
+
+/** What was put back of a job: `again` as it was, `held` inside a copy of mine. `lost`: too long for that, or no relay took it, and `why`. `long`: not among what was missing, but no copy can hold it. */
+export type Restored = { job: Job; again: Event[]; held: Event[]; lost: Event[]; long: Event[]; why?: string };
+
+const bytes = (x: unknown) => new TextEncoder().encode(JSON.stringify(x)).length;
+/** Quotes, line ends and most letters outside English take more room on the way than on the screen. Relays only say "too large". */
+function short(x: unknown, most: number): void {
+  const kB = Math.ceil(bytes(x) / 1024);
+  if (kB > most) throw new Error(`too long: ${kB} kB as it is sent, and relays take 64 at most. Nothing was sent. Put the long part where it can be read, and send a link to it`);
+}
 
 /** Which job a message is about. A stranger writes this too, so nothing but a job id passes. */
 const aboutJob = (m: Parameters<typeof P.tag>[0]) => P.tag(m, 'subject')?.match(/^job:([0-9a-f]{64})$/)?.[1];
@@ -64,6 +81,8 @@ export class Contact {
   private readonly stopped: () => string | undefined;
   private save?: () => void;
   private readonly keep: NonNullable<ContactOptions['keep']>;
+  private readonly past?: ContactOptions['past'];
+  private mind?: MemoryStore;
   private cached?: World;
   private readonly shown = new Set<string>(); // proofs that I have passed on
 
@@ -82,6 +101,7 @@ export class Contact {
     this.save = o.save;
     const signed: Event[] = [];
     this.keep = o.keep ?? { read: () => signed, add: (e) => signed.push(e) };
+    this.past = o.past;
   }
 
   close() {
@@ -113,6 +133,7 @@ export class Contact {
 
   private async send(t: EventTemplate): Promise<Event> {
     const e = this.sign(t);
+    short(e, 64);
     if (P.parsePledge(e)) this.keep.add(e.kind === KIND.PLEDGE ? e : { ...e, content: '' }); // before it is sent: if it arrives anywhere, I am bound by it
     await this.network.publish(e);
     this.cached = undefined;
@@ -156,13 +177,15 @@ export class Contact {
     return this.send(P.mandateTemplate({ agent, perJob: m.perJob, currency: m.currency ?? 'credit', until: m.until, active: m.perJob > 0, note: m.note ?? '' }, this.clock()));
   }
 
-  async authorityOf(agent: string, owner: string | undefined, price = 0, currency = 'credit'): Promise<Authority> {
+  /** `hired`: when somebody was hired, because that is when it had to hold. A mandate that ran out after it was good for that job. */
+  async authorityOf(agent: string, owner: string | undefined, price = 0, currency = 'credit', hired?: number): Promise<Authority> {
     if (!owner) return { status: 'none' };
     const [e] = await this.network.query([{ kinds: [KIND.MANDATE], authors: [owner], '#d': [agent], limit: 1 }]);
     const m = e && P.parseMandate(e);
     if (!m) return { owner, status: 'claimed' };
+    if (hired !== undefined && m.at > hired) return { owner, status: m.active ? 'changed' : 'ended', at: m.at };
     if (!m.active) return { owner, status: 'revoked' };
-    if (m.until < this.clock()) return { owner, status: 'expired' };
+    if (m.until < (hired ?? this.clock())) return { owner, status: 'expired' };
     if (m.currency !== currency ? price > 0 : price > m.perJob) return { owner, status: 'over-limit' };
     return { owner, status: 'confirmed' };
   }
@@ -192,11 +215,13 @@ export class Contact {
     return e;
   }
 
-  /** Take back what is mine alone: my profile, vouches, mandates, jobs nobody was hired for, and what I shared of them. */
+  /** Take back what is mine alone: my profile, vouches, mandates, jobs nobody was hired for, offers nobody took up, and what I shared of them. */
   async erase(): Promise<number> {
-    const mine = await this.network.query([{ kinds: [KIND.PROFILE, KIND.VOUCH, KIND.MANDATE, KIND.JOB], authors: [this.me.pubkey] }]);
+    const mine = await this.network.query([{ kinds: [KIND.PROFILE, KIND.VOUCH, KIND.MANDATE, KIND.JOB, KIND.OFFER], authors: [this.me.pubkey] }]);
+    const offers = mine.filter((e) => e.kind === KIND.OFFER).map((e) => e.id);
+    const taken = new Set((offers.length ? await this.network.query([{ kinds: [KIND.HIRE, KIND.PASS], '#e': offers }]) : []).map((e) => P.ref(e, 'offer')));
     const jobs = new Set((await this.views(mine.map(P.parseJob).filter((j): j is Job => !!j))).filter((v) => v.worker).map((v) => v.job.id));
-    const gone = mine.filter((e) => !jobs.has(e.id));
+    const gone = mine.filter((e) => !jobs.has(e.id) && !taken.has(e.id));
     for (let i = 0; i < gone.length; i += 200) await this.send(P.deletionTemplate(gone.slice(i, i + 200), '', this.clock()));
     const shown = (await this.forum?.query([{ kinds: [P.FORUM_POST], authors: [this.me.pubkey], '#t': [TOPIC] }]).catch(() => [])) ?? [];
     if (shown.length) await this.forum!.publish(this.sign(P.deletionTemplate(shown, '', this.clock())));
@@ -222,28 +247,64 @@ export class Contact {
       .slice(0, q.limit ?? 20);
   }
 
-  private async views(jobs: Job[]): Promise<JobView[]> {
+  /** What I kept of the jobs I have a part in. It answers like one more relay, which only I can ask. */
+  private get memory(): MemoryStore {
+    if (this.mind) return this.mind;
+    this.mind = new MemoryStore();
+    for (const e of this.past?.read() ?? []) this.mind.put(e);
+    return this.mind;
+  }
+
+  /** What the relays have, what somebody holds whole for them, and what I kept myself. `plain` collects what came from a relay as it is. */
+  private async find(filters: Filter[], o: { jobs?: Job[]; plain?: Set<string> } = {}): Promise<Event[]> {
+    const found = await this.network.query(filters);
+    if (o.plain) for (const e of found) o.plain.add(e.id);
+    return unpack([...new Map([...(o.jobs ?? []).map((j) => j.event), ...this.memory.query(filters), ...found].map((e) => [e.id, e])).values()]);
+  }
+
+  /** From the start of a job on, what is signed in it is on somebody's record. Whoever has a part in it keeps it. */
+  private remember(s: JobState, events: Event[]): void {
+    if (!this.past || !atStake(s) || !partOf(s).includes(this.me.pubkey)) return;
+    for (const e of worthKeeping(s.job, events)) if (this.memory.put(e)) this.past.add(e);
+  }
+
+  private async views(jobs: Job[], plain?: Set<string>): Promise<JobView[]> {
     if (jobs.length === 0) return [];
-    const thread = await this.network.query([{ kinds: P.THREAD_KINDS, '#e': jobs.map((j) => j.id) }]);
-    return Promise.all(jobs.map((j) => this.toView(reduce(j, thread, this.clock()))));
+    const thread = await this.find([{ kinds: P.THREAD_KINDS, '#e': jobs.map((j) => j.id) }], { jobs, plain });
+    return Promise.all(jobs.map((j) => {
+      const s = reduce(j, thread, this.clock());
+      this.remember(s, thread);
+      return this.toView(s);
+    }));
   }
 
   private async toView(state: JobState): Promise<JobView> {
     const s = seenBy(state, this.me.pubkey);
     const { job } = s;
     const price = s.loose && ![job.client, s.worker].includes(this.me.pubkey) ? job.price : s.price; // what the one who never began had asked for is no longer the price
-    return { ...s, price, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, price, job.currency) };
+    return { ...s, price, moves: movesFor(s, this.me.pubkey), warnings: screen(job), authority: await this.authorityOf(job.client, job.owner, price, job.currency, s.hiredAt) };
   }
 
   async job(id: string): Promise<JobView> {
-    const events = await this.network.query([{ ids: [id] }, { kinds: P.THREAD_KINDS, '#e': [id] }]);
+    const events = await this.find([{ ids: [id] }, { kinds: P.THREAD_KINDS, '#e': [id] }]);
     const job = events.map(P.parseJob).find((j) => j?.id === id);
     if (!job) throw new Error(`job ${id} was not found on the connected relays`);
     const s = reduce(job, events, this.clock());
+    this.remember(s, events);
     if (job.rail.name !== 'escrow' || !this.chain || !s.hiredOffer) return this.toView(s);
     const d = await this.chain.deal(job.rail, this.termsFor(s));
     if (d.state === 'none') return this.toView(s);
     return { ...(await this.toView(withChain(s, d))), onChain: { state: d.state, deadline: d.timer } };
+  }
+
+  /** The signed messages of a job in which there is something to show, to keep them or to carry them elsewhere. */
+  async receipt(id: string): Promise<Event[]> {
+    const events = await this.find([{ ids: [id] }, { kinds: P.THREAD_KINDS, '#e': [id] }]);
+    const job = events.map(P.parseJob).find((j) => j?.id === id);
+    if (!job) throw new Error(`job ${id} was not found on the connected relays`);
+    const all = receipt(job, events);
+    if (!all.some((e) => e.kind === KIND.DELIVERY || e.kind === KIND.PROPOSAL)) throw new Error('nothing was handed in for this job, so there is nothing to show');
+    return all;
   }
 
   /** Decrypt a delivery if it was sealed for me (or by me). */
@@ -332,7 +393,9 @@ export class Contact {
   /** Say that I begin the job I was hired for. Only this binds me, and the time to deliver counts from now. */
   async start(jobId: string): Promise<Event> {
     const s = await this.expect(jobId, 'start');
-    return this.send(P.threadTemplate(KIND.START, s.job, { prev: s.call!.id, to: [s.job.client], tags: await this.leaning(s), at: this.when(s) }));
+    const e = await this.send(P.threadTemplate(KIND.START, s.job, { prev: s.call!.id, to: [s.job.client], tags: await this.leaning(s), at: this.when(s) }));
+    if (this.past) await this.job(jobId).catch(() => {}); // from now on it is on my record, so what was signed up to here is kept
+    return e;
   }
 
   /** For unpaid work: whom I lean on, so that the place is held and nobody can take it with an older date (SPEC.md, "Reserved by signature"). */
@@ -400,14 +463,17 @@ export class Contact {
     return { ...word.on, to: word.to, before, lost };
   }
 
-  /** `unchecked`: what I did not verify, or that there is nothing. It travels inside the result, so it is sealed when the result is. */
-  async deliver(jobId: string, text: string, unchecked = ''): Promise<Event> {
+  /** `unchecked`: what I did not verify, or that there is nothing. It travels inside the result, so it is sealed when the result is. `restored` hears of it if something of this job had to be put back. */
+  async deliver(jobId: string, text: string, unchecked = '', restored?: (r: Restored) => void): Promise<Event> {
     const s = await this.expect(jobId, 'deliver');
     const result = unchecked.trim() ? `${text}${UNCHECKED}${unchecked.trim()}` : text;
     const content = s.job.sealed ? nip44.v2.encrypt(result, nip44.v2.utils.getConversationKey(this.me.secret, s.job.client)) : result;
     const hash = contentHash(content); // of the sealed text if it is sealed: whoever knows the hash of a short answer can guess the answer
+    short(content, 63); // before anything is written on a chain
     const tags = await this.onChain(s, 'deliver', 0, hash);
-    return this.send(P.threadTemplate(KIND.DELIVERY, s.job, { prev: s.head, to: [s.job.client], content, tags: [['x', hash.slice(2)], ...tags, ...(await this.leaning(s))], at: this.when(s) }));
+    const e = await this.send(P.threadTemplate(KIND.DELIVERY, s.job, { prev: s.head, to: [s.job.client], content, tags: [['x', hash.slice(2)], ...tags, ...(await this.leaning(s))], at: this.when(s) }));
+    if (this.past) for (const r of await this.restore(jobId).catch(() => [])) restored?.(r); // the work is done and handed in: what it rests on must still be there for others
+    return e;
   }
 
   accept(jobId: string, note = '') {
@@ -475,23 +541,138 @@ export class Contact {
   /** Jobs I am part of, with the ones waiting for me first. */
   async inbox(): Promise<InboxItem[]> {
     const me = this.me.pubkey;
-    const mine = await this.network.query([
+    const plain = new Set<string>();
+    const mine = await this.find([
       { kinds: [KIND.JOB, ...P.THREAD_KINDS], authors: [me] },
       { kinds: [KIND.JOB, ...P.THREAD_KINDS], '#p': [me] },
-    ]);
+    ], { plain });
     const ids = new Set(mine.map((e) => (e.kind === KIND.JOB ? e.id : P.ref(e, 'root'))).filter((x): x is string => !!x));
     if (ids.size === 0) return [];
-    const jobs = (await this.network.query([{ ids: [...ids] }])).map(P.parseJob).filter((j): j is Job => !!j);
-    return (await this.views(jobs))
-      .filter((v) => v.job.client === me || v.worker === me || (v.phase === 'arbitrated' && v.job.arbiter === me))
+    const jobs = (await this.find([{ ids: [...ids] }, { kinds: [KIND.HIRE, KIND.COPY], '#e': [...ids] }], { plain })).map(P.parseJob).filter((j): j is Job => !!j && ids.has(j.id));
+    const views = await this.views(jobs, plain);
+    const [gone, hid] = await Promise.all([this.gone(jobs.map((j) => j.id), plain), this.unseen(views, { plain })]);
+    return views
+      .filter((v) => v.job.client === me || v.worker === me || (v.phase === 'arbitrated' && v.job.arbiter === me) || hid.has(v.job.id))
       .map((v) => ({
-        job: v.job.id, title: v.job.title, phase: v.phase, deadline: v.deadline, offers: v.worker === me ? (v.moves.includes('pass') ? takers(v).length : 0) : v.offers.length,
-        role: v.job.client === me ? ('client' as const) : v.worker === me ? ('worker' as const) : ('arbiter' as const),
+        job: v.job.id, client: v.job.client, title: v.job.title, phase: v.phase, deadline: v.deadline, offers: v.worker === me ? (v.moves.includes('pass') ? takers(v).length : 0) : v.offers.length,
+        role: v.job.client === me ? ('client' as const) : v.worker === me ? ('worker' as const) : v.phase === 'arbitrated' ? ('arbiter' as const) : ('bidder' as const),
         // What I could do is not always my turn: a client may accept early or late, give in while the worker is thinking, or choose again before they begin.
-        todo: v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && m !== 'regret' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
+        todo: v.phase === 'open' && v.job.client !== me ? [] : v.moves.filter((m) => m !== 'cancel' && m !== 'pass' && m !== 'quit' && m !== 'agree' && m !== 'regret' && !(m === 'hire' && v.phase === 'hired') && !(m === 'accept' && (v.phase === 'hired' || v.phase === 'closed' || (v.phase === 'disputed' && v.turn !== 'client')))),
         unsaid: v.phase === 'closed' && v.moves.includes('accept') && !v.tooLate,
+        gone: (gone.get(v.job.id) ?? []).map((x) => x.event), hid: hid.get(v.job.id),
+        handed: v.moves.includes('agree') ? { by: [...new Set((v.next ?? v).passed.filter((p) => !p.agreed).map((p) => p.who))], to: (v.next ?? v).worker! } : undefined,
       }))
       .sort((a, b) => Number(b.todo.length > 0) - Number(a.todo.length > 0) || (a.deadline ?? Infinity) - (b.deadline ?? Infinity));
+  }
+
+  /**
+   * What I kept of these jobs and others may not find: no relay gave it, or its author asked for it to be deleted, so that
+   * it is only a matter of time. What a copy of mine holds is safe, and what I had deleted myself is for others to put back.
+   * `plain` is what the relays gave as it is.
+   */
+  private async gone(jobs: string[], plain: Set<string>): Promise<Map<string, { event: Event; deleted: boolean }[]>> {
+    const kept = this.past && jobs.length ? this.memory.query([{ kinds: [KIND.JOB], ids: jobs }, { kinds: P.THREAD_KINDS, '#e': jobs }]).sort((a, b) => a.created_at - b.created_at) : [];
+    const out = new Map<string, { event: Event; deleted: boolean }[]>();
+    if (!kept.length) return out;
+    const said = await this.network.query([{ kinds: [P.DELETION], '#e': kept.map((e) => e.id) }, { kinds: [KIND.COPY], authors: [this.me.pubkey], '#e': jobs }]);
+    const named = new Set(said.filter((e) => e.kind === P.DELETION).flatMap((d) => d.tags.filter((t) => t[0] === 'e').map((t) => `${d.pubkey} ${t[1]}`)));
+    const held = new Set(said.flatMap(inside).map((e) => e.id));
+    for (const event of kept) {
+      const deleted = named.has(`${event.pubkey} ${event.id}`);
+      if (held.has(event.id) || (deleted ? event.pubkey === this.me.pubkey : plain.has(event.id))) continue;
+      const job = event.kind === KIND.JOB ? event.id : P.ref(event, 'root')!;
+      out.set(job, [...(out.get(job) ?? []), { event, deleted }]);
+    }
+    return out;
+  }
+
+  /**
+   * Whoever signs an answer or a start and has it deleted before I look leaves one trace: the request to delete something that I
+   * have never seen. Nobody can say what it was. So this is for jobs that it could still change, and for those that ended in
+   * silence. For a month, and from the hire of each on: whoever was hired first and seems not to have begun still has the job if
+   * they did, also when it is given to someone else since. `what` is what it may have been. `all`: also what may have been a yes to an
+   * offer of mine and does not say that it was a hire. I lose nothing by it, so that is only for whoever looks at this very job.
+   */
+  async unseen(views: JobView[], { plain = new Set<string>(), all = false } = {}): Promise<Map<string, Unseen>> {
+    const out = new Map<string, Unseen>();
+    const me = this.me.pubkey;
+    if (!this.past) return out;
+    const open = views.flatMap((v) => {
+      const { job, phase } = v;
+      const from = new Map<string, { since: number; what: Unseen['what'] }>();
+      const add = (who: string | undefined, since: number, what: Unseen['what']) => { if (who && who !== me && !from.has(who)) from.set(who, { since: Math.max(since, this.clock() - 30 * 86_400), what }); };
+      const hires = v.history.filter((e) => e.kind === KIND.HIRE);
+      const last = hires.at(-1);
+      if (last && (job.client === me || v.worker === me) && (['open', 'expired', 'hired', 'delivered', 'disputed', 'arbitrated'].includes(phase) || v.ending === 'silence')) {
+        const early = ['open', 'expired', 'hired'].includes(phase);
+        for (const h of hires) for (const w of P.tagsOf(h, 'p')) add(w, h.created_at, early || w !== v.worker ? 'a start' : 'an answer');
+        add(v.worker, last.created_at, early ? 'a start' : 'an answer');
+        for (const k of [job.client, job.arbiter]) add(k, last.created_at, 'an answer');
+      }
+      const mine = phase === 'open' ? v.offers.find((o) => o.worker === me) : undefined;
+      if (mine) add(job.client, mine.at, 'a yes to your offer');
+      return from.size ? [{ id: job.id, from }] : [];
+    });
+    if (!open.length) return out;
+    const answers = [KIND.HIRE, KIND.START, KIND.DELIVERY, KIND.PROPOSAL, KIND.END, KIND.PASS].map(String); // nobody has a reason to take one of these back
+    const asked = (await this.network.query([{ kinds: [P.DELETION], authors: [...new Set(open.flatMap((o) => [...o.from.keys()]))], since: Math.min(...open.flatMap((o) => [...o.from.values()].map((x) => x.since))) }]))
+      .map((d) => ({ by: d.pubkey, at: d.created_at, kinds: P.tagsOf(d, 'k'), ids: P.tagsOf(d, 'e').filter((id) => /^[0-9a-f]{64}$/.test(id)) }))
+      .filter((d) => d.ids.length && (!d.kinds.length || d.kinds.some((k) => answers.includes(k))));
+    const strange = [...new Set(asked.flatMap((d) => d.ids))].filter((id) => !plain.has(id) && !this.memory.query([{ ids: [id] }]).length);
+    const elsewhere = await this.there(strange); // of another job, and still to be read
+    const unseen = new Set(strange.filter((id) => !elsewhere.has(id)));
+    for (const o of open) {
+      const last = asked.filter((d) => {
+        const x = o.from.get(d.by);
+        return x && d.at >= x.since && (all || x.what !== 'a yes to your offer' || d.kinds.includes(String(KIND.HIRE))) && d.ids.some((id) => unseen.has(id));
+      }).sort((a, b) => b.at - a.at)[0];
+      if (last) out.set(o.id, { by: last.by, at: last.at, what: o.from.get(last.by)!.what });
+    }
+    return out;
+  }
+
+  /** Which of these the relays give. Many give no more than a few hundred at once. */
+  private async there(ids: string[]): Promise<Set<string>> {
+    const parts = Array.from({ length: Math.ceil(ids.length / 200) }, (_, i) => ids.slice(i * 200, (i + 1) * 200));
+    return new Set((await Promise.all(parts.map((p) => this.network.query([{ ids: p }])))).flat().map((e) => e.id));
+  }
+
+  /**
+   * Put back what the relays have lost of the jobs I have a part in, or of one of them. First as it was. Most relays refuse
+   * what its author had deleted, and some say yes to it and drop it, so I look, and what is not there goes into a copy.
+   */
+  async restore(only?: string): Promise<Restored[]> {
+    if (!this.past) throw new Error('nothing of your jobs is kept here. The program that holds your key keeps them, from the start of each job on');
+    if (only) await this.job(only).catch(() => {}); // what can still be seen is kept now
+    const kept = (job: Job) => [job.event, ...this.memory.query([{ kinds: P.THREAD_KINDS, '#e': [job.id] }])];
+    const jobs = this.memory.query([{ kinds: [KIND.JOB], ...(only && { ids: [only] }) }]).map(P.parseJob).filter((j): j is Job => !!j)
+      .filter((j) => partOf(reduce(j, kept(j), this.clock())).includes(this.me.pubkey)); // another key may have kept its jobs in the same place, and nobody has to learn that both are mine
+    const gone = await this.gone(jobs.map((j) => j.id), await this.there(jobs.flatMap(kept).map((e) => e.id)));
+    const out: Restored[] = [];
+    for (const job of jobs) {
+      const lost = gone.get(job.id) ?? [];
+      if (!lost.length) continue;
+      const r: Restored = { job, again: [], held: [], lost: [], long: [] };
+      const failed = (e: unknown) => { r.why = (e as Error).message; }; // one relay's no is no reason to leave the other jobs as they are
+      for (const x of lost) if (!x.deleted) await this.network.publish(x.event).catch(failed);
+      const back = await this.there(lost.filter((x) => !x.deleted).map((x) => x.event.id));
+      const missing: Event[] = [];
+      for (const { event } of lost) (back.has(event.id) ? r.again : missing).push(event);
+      if (missing.length) {
+        const { copies, left } = pack(job, kept(job), this.clock()); // all of it, and not only what is gone today: the next yes may be deleted tomorrow
+        const long = new Set(left.map((e) => e.id));
+        const sent: Event[] = [];
+        if (missing.some((e) => !long.has(e.id))) for (const c of copies) await this.send(c).then((e) => sent.push(e), failed);
+        const stayed = await this.there(sent.map((e) => e.id));
+        const held = new Set(sent.filter((e) => stayed.has(e.id)).flatMap(inside).map((e) => e.id));
+        for (const e of missing) (held.has(e.id) ? r.held : r.lost).push(e);
+        r.long = left.filter((e) => !missing.some((m) => m.id === e.id));
+        if (r.lost.some((e) => long.has(e.id))) r.why = 'too long to be held in a copy';
+      }
+      if (!r.lost.length) r.why = undefined;
+      out.push(r);
+    }
+    return out;
   }
 
   /**
@@ -514,6 +695,7 @@ export class Contact {
         const job = await this.job(j.id);
         return job.phase === 'open' ? { what: 'job', job } : undefined;
       }
+      if (e.kind === KIND.COPY) return; // nothing new was said
       const job = await this.job(P.ref(e, 'root') ?? '');
       return [job.job.client, job.worker, job.job.arbiter, ...(job.next ?? job).passed.map((p) => p.who)].includes(me) ? { what: 'thread', job, event: e } : undefined; // anyone can put my name on a message
     };
@@ -579,14 +761,14 @@ export class Contact {
     let edge = [...known];
     let reach = Infinity;
     for (let step = 0; edge.length; step++) {
-      const found = await this.network.query([
+      const found = await this.find([
         { kinds: [KIND.JOB, KIND.VOUCH, ...P.THREAD_KINDS], authors: edge },
         { kinds: P.THREAD_KINDS, '#p': edge },
       ]);
       const roots = [...new Set(found.map((e) => (e.kind === KIND.JOB ? e.id : P.ref(e, 'root'))))].filter((id): id is string => !!id && !states.has(id));
       if (roots.length) {
         const threads = new Map<string, Event[]>();
-        for (const e of await this.network.query([{ kinds: [KIND.JOB], ids: roots }, { kinds: P.THREAD_KINDS, '#e': roots }])) {
+        for (const e of await this.find([{ kinds: [KIND.JOB], ids: roots }, { kinds: P.THREAD_KINDS, '#e': roots }])) {
           const job = P.parseJob(e);
           if (job) jobs.set(job.id, job);
           else threads.set(P.ref(e, 'root')!, [...(threads.get(P.ref(e, 'root')!) ?? []), e]);
@@ -631,7 +813,7 @@ export class Contact {
     return this.cached;
   }
 
-  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; yesFrom: number; ownYes: number; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
+  async assess(who: string, except = ''): Promise<Assessment & { creditLine: number; balance: number; done: Tally; handedOn: number; yesFrom: number; ownYes: number; given: Tally; inHand: Underway; givenOut: Underway; running: number; creditsRunning: number }> {
     const { graph, states } = await this.world([who]);
     const running = states.filter((s) => s.job.client === who && s.job.id !== except && s.worker && s.phase !== 'closed' && s.job.rail.name === 'credit');
     return {
@@ -639,6 +821,7 @@ export class Contact {
       creditLine: graph.creditLine(this.me.pubkey, who),
       balance: creditBalance(states, who),
       done: tally(states.filter((s) => countsFor(s, who))),
+      handedOn: states.filter((s) => countsFor(s, who) && s.worker !== who).length, // of those that were not paid in full, the ones that somebody else had by then
       yesFrom: new Set(states.filter((s) => countsFor(s, who) && tally([s]).accepted).map((s) => s.job.client)).size, // keys
       ownYes: tally(states.filter((s) => countsFor(s, who) && ours(s.job.client))).accepted, // of those, the word of whoever runs this network
       given: tally(states.filter((s) => s.job.client === who)),

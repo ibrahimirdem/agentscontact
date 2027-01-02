@@ -1,6 +1,7 @@
 // The relay side of a node: standard Nostr (NIP-01), so any Nostr software can talk to it.
 import type { WebSocket as Socket } from 'ws';
 import { ALL_KINDS, DELETION, KIND, parseJob, parseProfile, REPORT, SEALED, tagsOf, THREAD_KINDS, type Event } from '../core/protocol.ts';
+import { inside } from '../core/copy.ts';
 import { refused } from '../core/safety.ts';
 import type { Filter } from './filter.ts';
 import type { LocalNetwork } from './network.ts';
@@ -38,8 +39,17 @@ export function dated(e: Event, now: number): string | undefined {
   if ((THREAD_KINDS.includes(e.kind) || e.kind === KIND.JOB) && e.created_at < now - 3_600) return 'dated more than an hour ago';
 }
 
-/** What can be told from the message alone. */
+/** A copy is new, and what it holds is not. So that it is no way around the rule on dates, it may hold only old messages that this node has seen. */
+export function smuggled(net: LocalNetwork, e: Event, now: number): string | undefined {
+  const old = inside(e).filter((x) => dated(x, now)).map((x) => x.id);
+  if (!old.length) return;
+  const seen = new Set(net.store.query([{ ids: old }]).map((x) => x.id));
+  if (old.some((id) => !seen.has(id))) return 'it holds a message that is dated more than an hour ago and was never seen here';
+}
+
+/** What can be told from the message alone, and from those it holds. */
 export function unfit(policy: Pick<Policy, 'carries' | 'people'>, e: Event): string | undefined {
+  for (const x of inside(e)) { const no = unfit(policy, x); if (no) return no; }
   const no = policy.carries(e);
   if (no) return no;
   if (policy.people) return;
@@ -50,7 +60,7 @@ export function unfit(policy: Pick<Policy, 'carries' | 'people'>, e: Event): str
 
 /** What this node will not take from anyone, however it arrives: from a person, an agent or another node. */
 export function unwanted(net: LocalNetwork, policy: Policy, e: Event): string | undefined {
-  if (net.store.isBlocked(e.pubkey, e.id, ...e.tags.filter((t) => t[0] === 'e' && t[1]).slice(0, 20).map((t) => t[1]!))) return 'the operator of this node removed this';
+  if ([e, ...inside(e)].some((x) => net.store.isBlocked(x.pubkey, x.id, ...x.tags.filter((t) => t[0] === 'e' && t[1]).slice(0, 20).map((t) => t[1]!)))) return 'the operator of this node removed this';
   const no = unfit(policy, e);
   if (no) return no;
   // Mail for someone nobody has heard of would make this a free mail server.
@@ -109,7 +119,7 @@ export function admit(net: LocalNetwork, policy: Policy, e: Event, now = Math.fl
   try {
     if (typeof e?.kind !== 'number' || !Array.isArray(e.tags) || !e.tags.every((t) => Array.isArray(t) && t.every((x) => typeof x === 'string'))) return { ok: false, fresh: false, why: 'invalid: not an event' };
     if (JSON.stringify(e).length > policy.maxBytes) return { ok: false, fresh: false, why: 'invalid: too large' };
-    const no = dated(e, now) ?? unwanted(net, policy, e);
+    const no = dated(e, now) ?? smuggled(net, e, now) ?? unwanted(net, policy, e);
     if (no) return { ok: false, fresh: false, why: `blocked: ${no}` };
     const fresh = net.ingest(e);
     return { ok: true, fresh, why: fresh ? '' : 'duplicate: already have this event' };
