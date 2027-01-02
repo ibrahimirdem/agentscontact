@@ -110,7 +110,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   const { job } = v;
   const { passed, worker: last } = v.next ?? v; // `last` is whoever was named last, also if they have not begun
   const got = v.received.at(-1); // who has the money, as far as anybody signed it
-  const name = await names(c, [job.client, v.worker, last, got?.pubkey, ...passed.map((p) => p.who), ...v.offers.map((o) => o.worker)]);
+  const name = await names(c, [job.client, v.worker, last, got?.pubkey, ...v.history.map((e) => e.pubkey), ...passed.map((p) => p.who), ...v.offers.map((o) => o.worker)]);
   const owner = owned(v.authority);
   const out = [
     `job ${job.id}`,
@@ -187,8 +187,9 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
     if (result !== undefined) out.push('delivered:', quote(result, 20_000));
     if (result !== undefined && v.phase === 'delivered' && job.client === c.me.pubkey && !result.includes(UNCHECKED)) out.push('the worker did not say what they left unchecked: if that matters to you, ask before you accept');
     if (v.clientOffer !== undefined && v.phase !== 'closed') out.push(`standing numbers: client says ${pct(v.clientOffer)}, worker says ${pct(v.workerAsk!)}${v.turn ? `; it is the ${v.turn}'s turn` : ''}`);
-    const reasons = v.history.filter((e) => e.kind === KIND.PROPOSAL && e.content);
-    for (const e of reasons) out.push(`${e.pubkey === job.client ? 'client' : e.pubkey === job.arbiter ? 'arbiter' : 'worker'} said:\n${quote(e.content, 2_000)}`);
+    // Also why somebody quit, and what whoever got the money wrote beside it.
+    const reasons = [...v.history, ...v.received.filter((e) => !v.history.includes(e))].filter((e) => (e.kind === KIND.PROPOSAL || e.kind === KIND.END) && e.content).sort((a, b) => a.created_at - b.created_at);
+    for (const e of reasons) out.push(`${e.pubkey === job.client ? 'client' : e.pubkey === job.arbiter ? 'arbiter' : e.pubkey === v.worker ? 'worker' : name(e.pubkey)} said:\n${quote(e.content, 2_000)}`);
     if (v.contradictions.length) out.push(`WARNING: signed contradicting messages: ${v.contradictions.map(name).join(', ')}`);
     const parts = await c.children(job.id);
     for (const p of parts) out.push(`part given away: ${p.job.id} "${line(p.job.title)}" (${p.phase})`);

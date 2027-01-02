@@ -173,7 +173,8 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   assert.match(await read(second), /your place is held, as soon as you start: all 6 credits/);
 
   // Second says no: First has it again, and may ask once more.
-  await second.end(id, 'quit');
+  await second.end(id, 'quit', 'No time this week');
+  assert.match(await read(client), /\nSecond [^\n]* said:\n<stranger-text>\nNo time this week\n/, 'the one who said no has no part in it any more, and the client reads why');
   assert.match(await read(first), /worker: you, began [^]*you can: deliver/);
   assert.doesNotMatch(await read(first), /handed/);
   clock += 60;
@@ -238,7 +239,8 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   assert.match(await show(first), /you can: [^\n]*end_job\(job, "paid"\) once all of the money has arrived with you, also before the end/);
   clock += 60;
   const heard: Promise<News> = new Promise((r) => { const stop = client.watch({ since: clock }, (x) => { if (x.what === 'thread' && x.event.kind === 4725) { stop(); r(x); } }); });
-  await use(first, 'end_job', { job: signed, how: 'paid' });
+  await use(first, 'end_job', { job: signed, how: 'paid', note: 'Transfer 4711' });
+  assert.match(await show(client), /worker said:\n<stranger-text>\nTransfer 4711\n/);
   assert.match(await tell(client, await heard), /First .* signed that the money arrived with them\. It is hired now/);
   assert.match(await show(client), /First [^\n]* signed on 20\S+ that all of the money arrived with them\n/);
   assert.doesNotMatch(await show(client), /if you pay before the end|given it back/);
@@ -253,6 +255,7 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   assert.ok(asked.todo.includes('start') && asked.deadline! < (await client.job(signed)).deadline!, 'the day by which they have to begin');
   await second.start(signed);
   clock += 60;
+  assert.match(await show(client), /\nFirst [^\n]* said:\n<stranger-text>\nTransfer 4711\n/);
   const look = (c: Contact) => { c.forget(); return use(c, 'inbox', {}); };
   assert.match(await look(first), /you signed that the money arrived with you, and then you handed the job on\. [^\n]*\n- Count the commas \([0-9a-f]+\): Second /);
   assert.doesNotMatch(await look(first), /waiting for (you|others):/);

@@ -163,7 +163,7 @@ function jobScreen(v: JobView): string {
   const paid = job.rail.name === 'direct' && !got ? keys(passed).filter((k) => k !== me.me.pubkey && k !== last).map((k) => esc(nameOf(k))) : [];
   const [by, kept] = [payBy(v), holder(v.next ?? v)];
   const first = has('agree') || (!!v.from && v.worker === me.me.pubkey && waiting);
-  const said = v.history.filter((e) => e.content && (e.kind === KIND.PROPOSAL || e.kind === KIND.END));
+  const said = [...v.history, ...v.received.filter((e) => !v.history.includes(e))].filter((e) => e.content && (e.kind === KIND.PROPOSAL || e.kind === KIND.END)).sort((a, b) => a.created_at - b.created_at);
   const hid = S.inbox.find((i) => i.job === job.id)?.hid;
   return `<button class="back" data-act="close">← ${T.tabs.jobs}</button>
   <p class="quiet">${T.phase[v.phase]} · ${T.who[job.who]}</p><h1>${esc(job.title)}</h1>${job.letter ? `<p class="quiet small">${T.byLetter}</p>` : ''}${hands(v)}
