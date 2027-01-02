@@ -13,7 +13,7 @@
 // So all faces of a gang together can take no more than they once gave, as long as everybody sees the same record.
 // Signed messages cannot show what is being hidden. What closes that is a signature of the one whose trust is used:
 // pledge.ts, and SPEC.md, "Hidden, or taken back" and "Reserved by signature".
-import { answerable, BPS, type JobState } from './lifecycle.ts';
+import { answerable, BPS, PAY_TIME, type JobState } from './lifecycle.ts';
 import { legsOf, leanOn, signedWays, standing, total } from './pledge.ts';
 import type { Pledge, Vouch } from './protocol.ts';
 
@@ -56,7 +56,7 @@ export function evidenceFrom(s: JobState, o: Pick<TrustOptions, 'at' | 'rates'>)
   if (s.job.rail.name === 'escrow' && share > 0) out.push({ from: s.worker, to: s.job.client, good: value * share, bad: 0, ...base });
   if (s.job.rail.name === 'direct' && share > 0) {
     if (s.paid) out.push({ from: s.worker, to: s.job.client, good: value * share, bad: 0, ...base });
-    else if (o.at > s.endedAt + 7 * 86_400) out.push({ from: s.worker, to: s.job.client, good: 0, bad: value * share, ...base });
+    else if (o.at > s.endedAt + PAY_TIME) out.push({ from: s.worker, to: s.job.client, good: 0, bad: value * share, ...base });
   }
   return out;
 }
@@ -333,7 +333,7 @@ export function record(graph: TrustGraph, states: JobState[], { pledges = [], vi
     }, idle);
 
     if (active) for (const { who } of answerable(s)) graph.expose(client, who, value);
-    if (rail.name === 'direct' && !s.paid && s.phase !== 'hired' && at <= (s.endedAt ?? at) + 7 * 86_400) graph.expose(worker, client, given);
+    if (rail.name === 'direct' && !s.paid && s.phase !== 'hired' && at <= (s.endedAt ?? at) + PAY_TIME) graph.expose(worker, client, given);
     if (active) continue;
     const ended = s.endedAt!;
     event(ended, () => {

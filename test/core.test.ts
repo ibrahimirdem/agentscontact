@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { finalizeEvent } from 'nostr-tools/pure';
 import { privateKeyToAccount } from 'viem/accounts';
 import { addressOf, identityFrom, newIdentity, parsePubkey, parseSecret } from '../src/core/identity.ts';
-import { callOf, countsFor, freeFrom, movesFor, reduce, seenBy, takers, tally, type JobState } from '../src/core/lifecycle.ts';
+import { callOf, countsFor, freeFrom, holder, movesFor, PAY_TIME, payBy, reduce, seenBy, takers, tally, type JobState } from '../src/core/lifecycle.ts';
 import { jobTemplate, KIND, parseJob, profileTemplate, threadTemplate, type Event, type Job, type JobDraft } from '../src/core/protocol.ts';
 import { pulse } from '../src/core/pulse.ts';
 import { screen } from '../src/core/safety.ts';
@@ -363,6 +363,13 @@ test('whoever the money came to can sign it when it comes, and nobody else can',
   assert.deepEqual([at(round, 90).paid, at(round, 90).received.at(-1)!.pubkey, movesFor(at(round, 90), worker.pubkey).includes('confirm_payment')], [false, other.pubkey, true], 'it came back to the first one without the money');
   assert.equal(at([...round, got(worker, 88, again)], 90).paid, true);
   assert.equal(at([offer, hire, got(worker, 22, hire)], 25).received.length, 0);
+  // Whose word is missing, and from which day it counts.
+  const end = T0 + 200 + PAY_TIME;
+  assert.deepEqual([payBy(at([...all, early], 300)), holder(at([...all, early], 300))], [end, worker.pubkey]);
+  assert.deepEqual([payBy(both), holder(both), payBy(paid), holder(paid)], [undefined, undefined, undefined, undefined], 'nobody waits for a word that is there');
+  assert.deepEqual([payBy(at(all.slice(0, -1), 150)), payBy(at([...all.slice(0, -2), early], 12 * DAY)), holder(at([...all.slice(0, -2), early], 12 * DAY))], [undefined, undefined, worker.pubkey], 'nothing is owed before the end, or for work that never came');
+  const gift = delivered({ rail: { name: 'direct', how: 'by hand' }, price: 0 });
+  assert.equal(payBy(reduce(gift.job, [...gift.all, say(client, gift.job, KIND.PROPOSAL, 200, share(100), { prev: gift.delivery })], T0 + 300)), undefined);
   const asked = [...first, early, second, pass];
   assert.deepEqual([at([...asked, got(other, 65, pass)], 66).received, at([...asked, got(other, 65, pass)], 66).paid], [[early], true], 'whoever has not begun signs for nothing');
   assert.equal(at(asked, 66).next!.paid, false);

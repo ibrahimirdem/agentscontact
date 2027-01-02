@@ -159,6 +159,13 @@ function receivedBy(s: JobState, thread: Event[], at: number): Event[] {
 /** Whoever has the money signed that only after the present worker had begun, who could not know it then. Only as far as the dates are true. */
 export const toldLate = (s: JobState) => { const got = s.received.at(-1); return !!got && got.pubkey !== s.worker && s.startedAt !== undefined && got.created_at > s.startedAt; };
 
+/** Paid by hand: how long after the end the worker may be silent about the money before it counts against the client. */
+export const PAY_TIME = 7 * 86_400;
+/** Until when, as long as the worker has not signed that the money arrived. Who else signed for it changes nothing. */
+export const payBy = (s: JobState) => (s.phase === 'closed' && s.job.rail.name === 'direct' && !s.paid && s.price > 0 && s.share! > 0 ? s.endedAt! + PAY_TIME : undefined);
+/** Who signed for the money, handed the job on, and has nobody after them who signed that it reached them. */
+export const holder = (s: JobState) => (s.received.length && !s.paid ? s.received.at(-1)!.pubkey : undefined);
+
 /** The last hire or pass that gave someone the job, also if they do not have it any more. */
 export const callOf = (s: JobState, who: string) => (s.worker === who ? s.call?.id : s.passed.findLast((p) => p.who === who)?.call);
 
