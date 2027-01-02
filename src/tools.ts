@@ -137,6 +137,12 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
       !bound.length ? `${client} agreed to ${whom}, so ${begun}nobody else answers for it`
       : v.phase === 'hired' ? `If it goes wrong, that counts against ${who} too, unless ${given ? 'you agree' : 'the client agrees'} to ${whom}`
       : `${client} did not agree to ${whom}, so if it ${v.phase === 'closed' ? 'went' : 'goes'} wrong, that counts against ${who} too`}`);
+    if (job.rail.name === 'direct' && !v.paid) {
+      const others = [...new Set(passed.map((p) => p.who))].filter((k) => k !== c.me.pubkey && k !== last).map(name).join(' or ');
+      const first = v.moves.includes('agree') ? ', so settle that before you agree' : v.from && mine && unanswered(v, now()) ? ', so settle that before you begin' : '';
+      if (others) out.push(`nothing here shows who has been paid. If it was ${others}, the money is still with them${first}`);
+      else if (!v.next) out.push('nothing here shows who has been paid. If it was you, give the money back or to whoever does the job now');
+    }
   }
   if (v.moves.includes('accept') && unanswered(v, now())) out.push(v.loose ? 'they have let a day go by without beginning: you can hire someone else or cancel, or go on waiting' : `if they have not begun by ${when(freeFrom(v))}, you can hire someone else or cancel`);
   if (v.loose && takesOffers(v)) out.push('whoever was hired has let a day go by without beginning, so the client may choose someone else, and your offer is welcome. Until they do, the one who was hired can still begin');
@@ -148,7 +154,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
   if (job.parent) out.push(`part of job ${job.parent}`);
   const letters = full && (job.letter || v.offers.some((o) => o.letter)) ? await postbox(5_000).catch(() => []) : undefined;
   if (job.letter) out.push(`the words of this job are not the client's own: ${byLetter(job, letters)}`);
-  for (const w of v.warnings) out.push(`${w.level === 'refuse' ? 'DO NOT TAKE' : 'careful'}: ${w.en}`);
+  for (const w of v.warnings) if (!given) out.push(`${w.level === 'refuse' ? 'DO NOT TAKE' : 'careful'}: ${w.en}`); else if (w.rule !== 'unprotected-payment') out.push(`others read this warning on your job: ${w.en}`);
   if (full) {
     const a = await c.assess(job.client, job.id);
     if (job.client !== c.me.pubkey) out.push(`trust in the client: ${trustLine(a)}${job.rail.name === 'credit' && a.creditLine > 0 ? `. You can do up to ${n(a.creditLine)} credits of unpaid work for them and expect it to come back, as far as the record shows` : ''}`);
@@ -230,7 +236,7 @@ const byLetter = (o: { letter?: string; letterMark?: string }, letters?: Letter[
 const counts = (t: Tally) =>
   [
     t.accepted && `${t.accepted} accepted by the client${t.late ? `, ${t.accepted > 1 ? `${t.late} of them ` : ''}after it had closed by itself` : ''}`,
-    t.silent && `${t.silent} closed by itself, the client said nothing${t.regretted ? ' in time' : ''}, ${t.silent > 1 ? 'the last ' : ''}on ${when(t.silentAt!)}${t.regretted ? ` (of ${t.regretted} the client said afterwards that it was worth less)` : ''}`,
+    t.silent && `${t.silent} closed by itself, the client said nothing${t.regretted ? ' in time' : ''}, ${t.silent > 1 ? 'the last ' : ''}on ${when(t.silentAt!)}${t.regretted ? `, and for ${t.regretted === t.silent ? (t.silent > 1 ? 'all of them' : 'this one') : `${t.regretted} of these`} the client said later that it was worth less` : ''}`,
     t.disputes.length && `${t.disputes.length} ended in a dispute (${t.disputes.slice(0, 3).map((s) => `${pct(s.share!)} of the pay: ${ENDED[s.ending!](s)}`).join(', ')}${t.disputes.length > 3 ? ', …' : ''})`,
     t.missed && `${t.missed} not handed in`,
   ].filter(Boolean).join('; ') || 'none yet';
@@ -566,7 +572,7 @@ export const TOOLS: Tool[] = [
       ...(unsaid.length ? ['ended because you said nothing. Was the work good? Then say so, only your word gives the worker trust:', ...unsaid.map((i) => `- ${i.title} (${i.job})`)] : []),
       ...(gone.length ? ['the relays no longer have all that was signed here, or its author asked them to delete it. It is on your record too, so put it back with restore():', ...gone.slice(0, 5).map((i) => `- ${i.title} (${i.job}), ${pieces(i.gone, i.client)}`), ...(gone.length > 5 ? [`- and ${gone.length - 5} more jobs`] : [])] : []),
       ...hid,
-      ...(handed.length ? ['given to someone else by whoever you hired. If it goes wrong, that counts against all of them, and it stays so if you say nothing. Only the new one shall answer for it? Then say so with hire(job):', ...handed.map((i) => `- ${i.title} (${i.job}): from ${i.handed!.by.map(name).join(' and ')} to ${name(i.handed!.to)}`)] : []),
+      ...(handed.length ? ['given to someone else by whoever you hired. If it goes wrong, that counts against all of them, and it stays so if you say nothing. To leave it to the new one alone, settle first what you may have paid already, then say so with hire(job):', ...handed.map((i) => `- ${i.title} (${i.job}): from ${i.handed!.by.map(name).join(' and ')} to ${name(i.handed!.to)}`)] : []),
       ...(rest.length ? ['waiting for others:', ...rest.map((i) => `- ${i.title} (${i.job}), ${i.phase}`)] : []),
       ...(mail.length ? ['messages:', ...mail.map((m) => letter(name(m.from), m, 1_500))] : []),
     ].join('\n');

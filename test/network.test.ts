@@ -209,6 +209,22 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   assert.match(await use(client, 'get_job', { job: never }), /You did not agree to who did it, so if it went wrong, that counts against them too/);
   assert.match(await use(client, 'check_trust', { who: first.me.pubkey }), /jobs they did: 2 not handed in; 1 of these they had given to someone else by then, and still answered for\n/);
   assert.doesNotMatch(await use(client, 'check_trust', { who: second.me.pubkey }), /still answered for/);
+
+  // Paid by hand: nobody signed who has the money, so whoever could lose it is told before they agree or begin.
+  const { id: byHand } = await client.post({ title: 'Count the chapters', description: 'In ten books', price: 20, currency: 'EUR', rail: { name: 'direct', how: 'bank transfer' }, within: 86_400 });
+  await first.offer(byHand, { message: 'I can' });
+  await client.hire(byHand);
+  await first.start(byHand);
+  clock += 60;
+  await second.offer(byHand, { message: 'I would finish it' });
+  await first.pass(byHand, second.me.pubkey);
+  const see = (c: Contact) => { c.forget(); return use(c, 'get_job', { job: byHand }); };
+  assert.match(await see(client), /nothing here shows who has been paid\. If it was First [^\n]*, the money is still with them, so settle that before you agree\n/);
+  assert.doesNotMatch(await see(client), /You rely on the client/);
+  assert.match(await see(second), /If it was First [^\n]*, so settle that before you begin\n[^]*You rely on the client/);
+  assert.match(await use(client, 'hire', { job: byHand }), /If it was First [^\n]*, the money is still with them\n/);
+  await second.start(byHand);
+  assert.match(await see(first), /If it was you, give the money back or to whoever does the job now\n/);
 });
 
 test('a job waits for me only when it is my turn', async () => {
@@ -257,7 +273,7 @@ test('what was closed in silence can still get its word, and an open job has a l
   const said = await use(client!, 'respond', { job: id, share: 40, reason: 'c is missing' });
   assert.match(said, /worker received 100% \(closed by itself: the client said nothing\)[^]*the client said on 20.*, after it had closed by itself, that it was worth 40%\. That was too late to change the pay or anybody's trust, and the worker could not answer it here\nyou can: respond\(job, 100\) to accept the work$/);
   assert.match(await use(worker!, 'get_job', { job: id }), /client said:\n<stranger-text>\nc is missing\n/);
-  assert.match((await seen())!, /the client said nothing in time, on .*Z \(of 1 the client said afterwards that it was worth less\)$/);
+  assert.match((await seen())!, /the client said nothing in time, on .*Z, and for this one the client said later that it was worth less$/);
   assert.deepEqual([(await client!.inbox()).map((i) => [i.todo, i.unsaid]), (await client!.assess(worker!.me.pubkey)).limit], [[[[], false]], 0]);
   await assert.rejects(client!.propose(id, 10, 'and worse'), /time to object has passed/);
   await client!.accept(id);
