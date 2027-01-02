@@ -156,6 +156,9 @@ function receivedBy(s: JobState, thread: Event[], at: number): Event[] {
   return [...said, ...s.history.filter((e) => e.kind === KIND.END && tag(e, 'reason') === 'paid')];
 }
 
+/** Whoever has the money signed that only after the present worker had begun, who could not know it then. Only as far as the dates are true. */
+export const toldLate = (s: JobState) => { const got = s.received.at(-1); return !!got && got.pubkey !== s.worker && s.startedAt !== undefined && got.created_at > s.startedAt; };
+
 /** The last hire or pass that gave someone the job, also if they do not have it any more. */
 export const callOf = (s: JobState, who: string) => (s.worker === who ? s.call?.id : s.passed.findLast((p) => p.who === who)?.call);
 

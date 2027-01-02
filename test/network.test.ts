@@ -249,6 +249,8 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   assert.match(await show(second), /First [^\n]* that all of the money arrived with them\. Nothing here shows that they gave it back or on, so settle that before you begin\n[^]*You rely on the client/);
   assert.doesNotMatch(await show(second), /nothing here shows who has been paid/);
   await second.start(signed);
+  clock += 60;
+  for (const c of [client, second]) assert.doesNotMatch(await show(c), /only after/, 'the second one could read it before');
   assert.match(await show(first), /you signed on 20\S+ that all of the money arrived with you\. Give it back or to whoever does the job now, and ask them to sign that they have it\n/);
   clock += 60;
   assert.ok(!(await second.inbox()).find((i) => i.job === signed)!.todo.includes('confirm_payment'), 'it can be said, and waits for nobody');
@@ -259,6 +261,12 @@ test('whoever hands a job on sees who offers, keeps it until the next one begins
   await client.accept(signed);
   const end = await second.job(signed);
   assert.deepEqual([end.phase, end.paid, end.moves, end.received.length], ['closed', true, [], 2], 'said once is enough');
+  // The first one says so only when somebody else is at work already: perhaps for the client, who would rather not pay twice.
+  assert.match(await see(second), /nothing here shows who has been paid/);
+  await first.end(byHand, 'paid');
+  assert.match(await see(second), /First [^\n]* that all of the money arrived with them\. They signed this only after you had begun, so you could not know it then\. Nothing here shows that they gave it back or on\n/);
+  assert.match(await see(client), /They signed this only after the worker had begun\. Nothing/);
+  assert.doesNotMatch(await see(first), /They signed this/);
   await second.deliver(byHand, 'Nine');
   await client.accept(byHand);
   assert.deepEqual((await second.inbox()).find((i) => i.job === byHand)!.todo, ['confirm_payment']);

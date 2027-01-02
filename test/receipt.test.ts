@@ -100,6 +100,8 @@ test('without the offer a yes shows what the client says about the work, and not
   const tellAll = (more: Event[]) => tellReceipt(readReceipt(writeReceipt(receipt(open, [offer, hire, got, next, pass, done, ...more])))[0]!);
   const who = `worker ${worker.pubkey.slice(0, 8)}`;
   assert.match(tellAll([]), new RegExp(`${who} signed that the money arrived\n[^]*The payment arrived with ${who}, who signed that, and who handed the job on\\. The worker has not signed here that it reached them\\.`));
+  const late = say(worker, open, KIND.END, 105, [['reason', 'received']], { prev: hire });
+  assert.match(tellReceipt(readReceipt(writeReceipt(receipt(open, [offer, hire, next, pass, done, late])))[0]!), new RegExp(`arrived with ${who}, who signed that only after the worker had begun, and who handed the job on`));
   assert.match(tellAll([say(other, open, KIND.END, 110, [['reason', 'received']], { prev: pass })]), /\nThe worker signed that the payment arrived\./);
 });
 

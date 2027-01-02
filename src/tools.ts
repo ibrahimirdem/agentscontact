@@ -3,7 +3,7 @@
 import * as z from 'zod/v4';
 import { takesOffers, UNCHECKED, type Authority, type Contact, type Doubt, type InboxItem, type JobView, type Message, type News, type Restored } from './client.ts';
 import { parsePubkey } from './core/identity.ts';
-import { COUNTED_BEFORE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
+import { toldLate, COUNTED_BEFORE, freeFrom, takers, unanswered, type Ending, type JobState, type Move, type Tally, type Underway } from './core/lifecycle.ts';
 import { checkMark, collectLetters, letterMark, newSign, type Letter } from './core/letters.ts';
 import type { Receipt } from './core/receipt.ts';
 import { DEFAULTS, DELETION, HOME, KIND, letterOf, now, ref, REPORT, tag, tagRow, type Event, type Job, type Profile, type Rail } from './core/protocol.ts';
@@ -146,7 +146,7 @@ export async function describe(c: Contact, v: JobView, full = false): Promise<st
       else if (!v.next) out.push('nothing here shows who has been paid. If it was you, give the money back or to whoever does the job now');
     }
   }
-  if (got) out.push(`${name(got.pubkey)} signed on ${when(got.created_at)} that all of the money arrived with ${got.pubkey === c.me.pubkey ? 'you' : 'them'}${got.pubkey === last ? '' : got.pubkey === c.me.pubkey ? '. Give it back or to whoever does the job now, and ask them to sign that they have it' : `. Nothing here shows that they gave it back or on${first}`}`);
+  if (got) out.push(`${name(got.pubkey)} signed on ${when(got.created_at)} that all of the money arrived with ${got.pubkey === c.me.pubkey ? 'you' : 'them'}${got.pubkey === last ? '' : got.pubkey === c.me.pubkey ? '. Give it back or to whoever does the job now, and ask them to sign that they have it' : `. ${toldLate(v) ? `They signed this only after ${mine ? 'you' : 'the worker'} had begun${mine ? ', so you could not know it then' : ''}. ` : ''}Nothing here shows that they gave it back or on${first}`}`);
   else if (job.rail.name === 'direct' && given && v.startedAt && v.phase !== 'closed' && !passed.length) out.push('if you pay before the end, ask them to sign that the money arrived: end_job(job, "paid")');
   if (v.moves.includes('accept') && unanswered(v, now())) out.push(v.loose ? 'they have let a day go by without beginning: you can hire someone else or cancel, or go on waiting' : `if they have not begun by ${when(freeFrom(v))}, you can hire someone else or cancel`);
   if (v.loose && takesOffers(v)) out.push('whoever was hired has let a day go by without beginning, so the client may choose someone else, and your offer is welcome. Until they do, the one who was hired can still begin');
@@ -426,7 +426,7 @@ export function tellReceipt({ state: s, lines, strangers, rest, gaps, unoffered,
     ...lines.map(({ event: e, counts, lost }) => `${when(e.created_at)} ${role(e.pubkey)} ${deed(e).replace(/( for| on|:)$/, '')}${afterwards(e) ? ', after the job had closed by itself' : ''}${counts ? '' : ` (does not count: ${why(e, lost)})`}`), '',
     ...(result ? [job.sealed ? 'The result is sealed: only the client and the worker can read it.' : `handed in:\n${quote(result.content, 1_000)}`] : []),
     said,
-    ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [paid ? 'The worker signed that the payment arrived.' : holder ? `The payment arrived with ${role(holder)}, who signed that, and who handed the job on. The worker has not signed here that it reached them.` : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
+    ...(r.name === 'escrow' ? [`The money is in a contract, and the last word is there: ${r.escrow} on chain ${r.chainId}.`] : r.name === 'direct' ? [paid ? 'The worker signed that the payment arrived.' : holder ? `The payment arrived with ${role(holder)}, who signed that${toldLate(s) ? ' only after the worker had begun' : ''}, and who handed the job on. The worker has not signed here that it reached them.` : 'The worker has not signed here that the payment arrived.'] : yes ? ['That is an answer about the work and no payment. Credit is not a coin: nothing was handed over, and nothing in this file can be spent. Whether it counts for anything elsewhere is decided there.'] : []),
     ...[job, ...lines.flatMap((l) => (l.event.kind === KIND.OFFER ? [letterOf(l.event)] : []))].filter((o) => o.letter).map((o) => `Letter ${o.letter}: these words came through an open postbox, and nobody checked who wrote them.`),
     ...(job.owner ? [`The client says that it acts for ${line(job.owner)}. This file does not show that they agreed.`] : []),
     ...(s.contradictions.length ? [`WARNING: ${s.contradictions.map(role).join(' and ')} signed two different answers to the same message.`] : []),
